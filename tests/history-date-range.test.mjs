@@ -70,6 +70,10 @@ test('web request decoration changes only supported history requests, retaining 
   const input = JSON.stringify({ action: 'list', Amount: 150, OfferingId: 'unchanged' });
   const result = JSON.parse(api.datedHistoryBody('/api/staff-offerings', input, { fromDate: '2026-10-01', toDate: '2026-10-25' }));
   assert.equal(api.datedHistoryBody('/api/staff-offerings', '{"action":"saveoffering","Amount":150}', {}), '{"action":"saveoffering","Amount":150}');
+  const report = JSON.stringify({ action: 'profitreport', HistoryDateRange: { fromDate: '2026-11-29', toDate: '2026-11-29' } });
+  for (const toolbar of [{}, { fromDate: '2026-10-01', toDate: '2026-10-25' }]) {
+    assert.equal(api.datedHistoryBody('/api/staff-stores', report, toolbar), report);
+  }
   assert.equal(result.Amount, 150); assert.equal(result.OfferingId, 'unchanged');
   assert.equal(result.HistoryDateRange.toDate, '2026-10-25');
   assert.equal(api.datedHistoryBody('/api/staff-students', input, {}), input);

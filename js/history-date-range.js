@@ -22,6 +22,7 @@ function datedHistoryBody(path, body, range) {
   try { payload = JSON.parse(body); } catch { return body; }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return body;
   const action = String(payload.action || payload.Action || 'list').toLowerCase();
+  if (path === '/api/staff-stores' && action === 'profitreport') return body;
   if (!REFRESH_AFTER_MUTATION.has(path) && !['list', 'getchurchdonations', 'getchurchservices', 'getchurchofferings', 'getchurchfunds', 'getchurchmembership'].includes(action) && path !== '/api/admin') return body;
   if (path === '/api/admin' && payload.section !== 'formPurchases') return body;
   return JSON.stringify({ ...payload, HistoryDateRange: range || {} });

@@ -6,6 +6,7 @@ import {
   requireFirestoreEnv
 } from '../lib/firestore.js';
 import { requiredDeploymentIdentity } from '../lib/deployment-identity.js';
+import { missingOrganizationAccountWrites } from '../lib/standard-accounting-chart.js';
 import { hashStaffPassword } from '../lib/staff-auth.js';
 import { readJsonBody } from '../lib/request-security.js';
 
@@ -199,6 +200,10 @@ async function createFirstAdministrator(env, identity, claim, activationId, acco
       }
     }
   ];
+  if (identity.edition === 'organization') {
+    const existingAccounts = await listCollection(env, 'chartOfAccounts');
+    writes.push(...missingOrganizationAccountWrites(existingAccounts, now));
+  }
   await batchCommitDocuments(env, writes);
   return { username: account.username, alreadyCreated: false };
 }

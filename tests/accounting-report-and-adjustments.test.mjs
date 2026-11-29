@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { DEFAULT_CHART_OF_ACCOUNTS } from '../functions/lib/standard-accounting-chart.js';
 import test from 'node:test';
 
 import {
@@ -113,8 +113,9 @@ test('non-school contra revenue and general receivables are included in finance 
   assert.equal(report.dashboard.Equity, 900);
 });
 
-test('new cross-edition accounts are in the seeded chart', async () => {
-  const backend = await readFile(new URL('../functions/api/backend.js', import.meta.url), 'utf8');
-  assert.match(backend, /\['1110', 'Trade and Other Receivables', 'Asset', 'Receivables', 'Debit'\]/);
-  assert.match(backend, /\['4160', 'Revenue Reductions and Refunds', 'Revenue', 'Contra Revenue', 'Debit'\]/);
+test('new cross-edition accounts are in the seeded chart', () => {
+  assert.deepEqual(DEFAULT_CHART_OF_ACCOUNTS.find(([code]) => code === '1110'),
+    ['1110', 'Trade and Other Receivables', 'Asset', 'Receivables', 'Debit']);
+  assert.deepEqual(DEFAULT_CHART_OF_ACCOUNTS.find(([code]) => code === '4160'),
+    ['4160', 'Revenue Reductions and Refunds', 'Revenue', 'Contra Revenue', 'Debit']);
 });
