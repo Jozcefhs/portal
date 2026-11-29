@@ -572,8 +572,15 @@
       return form;
     }
     function issueDialog(row) {
-      const available = (row.Lines || []).map(line => ({ ...line, Remaining: Number(line.Quantity || 0) - Number(line.IssuedQuantity || 0), Stock: items().find(item => key(item) === line.ItemId) })).filter(line => line.Remaining > 0);
-      openDialog('Issue department supplies', `<p class="procurement-section-note procurement-full">${esc(departmentName(row.Department))}: issued stock is deducted centrally and held in transit until confirmed by the department.</p><div class="procurement-lines procurement-full">${available.map(line => `<div class="procurement-line procurement-line-receipt"><div class="procurement-line-info"><strong>${esc(line.ItemName || line.Stock?.ItemName || line.ItemId)}</strong><small>${number(line.Remaining)} requested / ${number(line.Stock?.Quantity)} central stock</small></div><label>Issue now<input data-issue-item="${esc(line.ItemId)}" type="number" min="0" max="${Math.max(0, Math.min(line.Remaining, Number(line.Stock?.Quantity || 0)))}" step="0.001" value="0" required></label></div>`).join('')}</div>${notes('Dispatch / handover notes')}`, (fields, form) => {
+      const stockById = new Map(items().map(item => [key(item), item]));
+      const lines = (row.Lines || []).map(line => {
+        const remaining = Math.round((Number(line.Quantity) - Number(line.IssuedQuantity || 0)) * 1000) / 1000;
+        if (remaining <= 0) return '';
+        const stock = stockById.get(line.ItemId);
+        const issueNow = Math.max(0, Math.min(remaining, Number(stock?.Quantity || 0)));
+        return `<div class="procurement-line procurement-line-receipt"><div class="procurement-line-info"><strong>${esc(line.ItemName || stock?.ItemName || line.ItemId)}</strong><small>${number(remaining)} left to issue / ${number(stock?.Quantity)} central stock</small></div><label>Issue now<input data-issue-item="${esc(line.ItemId)}" type="number" min="0" max="${issueNow}" step="0.001" value="${issueNow}" required></label></div>`;
+      }).join('');
+      openDialog('Issue department supplies', `<p class="procurement-section-note procurement-full">Review the quantities being handed over to ${esc(departmentName(row.Department))}. Reduce a quantity for a partial dispatch or enter zero to skip that item.</p><div class="procurement-lines procurement-full">${lines}</div>${notes('Dispatch / handover notes')}`, (fields, form) => {
         const Lines = [...form.querySelectorAll('[data-issue-item]')].map(element => ({ ItemId: element.dataset.issueItem, Quantity: numeric(element.value, 'Issue quantity', true) })).filter(line => line.Quantity > 0);
         if (!Lines.length) throw new Error('Enter at least one available quantity to issue.');
         return save('issue', { RequisitionId: requestKey(row), ExpectedRevision: row.Revision, Lines, Notes: fields.Notes }, form);

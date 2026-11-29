@@ -98,6 +98,31 @@ function fixture(overrides = {}, options = {}) {
   return { ui: window.DynamaxProcurement, root, nodes, calls, data, controller, modal, modalForm, progress, action, tab, importNodes, downloads, pickerNodes, bulkNodes, departmentChoices: () => departmentChoices, preview: result => { previewResult = result; }, fail: error => { fail = error; }, failList: error => { listFailure = error; }, lookup: result => { lookupResult = result; }, records: result => { recordsResult = result; }, detail: record => { detailResult = record; } };
 }
 
+test('Issue now starts at the remaining approved quantity capped by available central stock', async t => {
+  const cases = [
+    ['cutters', 3, 0, 13, 3], ['switch', 5, 0, 18, 5], ['cable', 2, 0, 24, 2], ['tubing', 7, 0, 74, 7],
+    ['limited', 8, 2, 4, 4], ['fraction', 1.2, 0.9, 10, 0.3], ['empty', 4, 0, 0, 0], ['missing', 2, 0, null, 0],
+    ['completed', 2, 2, 10, null]
+  ];
+  const view = fixture({ edition: 'organization',
+    items: cases.filter(row => row[3] !== null).map(([ItemId, , , Quantity]) => ({ ItemId, Quantity })),
+    requests: [{ RequisitionId: 'REQ-1', Department: 'organizationStore', Status: 'APPROVED', Revision: 2,
+      Lines: cases.map(([ItemId, Quantity, IssuedQuantity]) => ({ ItemId, Quantity, IssuedQuantity })) }]
+  });
+  t.after(() => view.controller.destroy());
+  await tick();
+  await view.root.fire('click', view.action('issue', 'REQ-1'));
+  for (const [id, , , , expected] of cases) {
+    const input = view.modal.innerHTML.match(new RegExp('data-issue-item="' + id + '"[^>]*'))?.[0];
+    if (expected === null) assert.equal(input, undefined);
+    else {
+      assert.ok(input.includes('value="' + expected + '"'));
+      assert.ok(input.includes('max="' + expected + '"'));
+    }
+  }
+  assert.ok(!view.calls.some(call => call.action === 'issue'));
+});
+
 for (const edition of ['school', 'faith', 'organization']) {
   test(edition + ' opens Supply requests first and offers Branch stock requests second', async t => {
     const view = fixture({ edition, scope: { BranchId: 'main', OrganisationEdition: edition } }, {
