@@ -98,6 +98,28 @@ function fixture(overrides = {}, options = {}) {
   return { ui: window.DynamaxProcurement, root, nodes, calls, data, controller, modal, modalForm, progress, action, tab, importNodes, downloads, pickerNodes, bulkNodes, departmentChoices: () => departmentChoices, preview: result => { previewResult = result; }, fail: error => { fail = error; }, failList: error => { listFailure = error; }, lookup: result => { lookupResult = result; }, records: result => { recordsResult = result; }, detail: record => { detailResult = record; } };
 }
 
+test('department receipt defaults to the issued balance after receipts and returns', async t => {
+  const Lines = [
+    { ItemId: 'new', Quantity: 7 },
+    { ItemId: 'partial', Quantity: 5, ReceivedQuantity: 2, ReturnedQuantity: 1 },
+    { ItemId: 'fraction', Quantity: 1.2, ReceivedQuantity: 0.9 },
+    { ItemId: 'finished', Quantity: 0.8, ReceivedQuantity: 0.7, ReturnedQuantity: 0.1 }
+  ];
+  const view = fixture({ transfers: [{ TransferId: 'TR-1', CanReceive: true, Lines }], purchases: [{ PurchaseId: 'P-1', Lines }] });
+  t.after(() => view.controller.destroy());
+  await tick();
+  for (const [action, id] of [['confirmreceipt', 'TR-1'], ['returntransfer', 'TR-1'], ['receivepurchase', 'P-1']]) {
+    await view.root.fire('click', view.action(action, id));
+    for (const [item, remaining] of [['new', 7], ['partial', 2], ['fraction', 0.3]]) {
+      const input = view.modal.innerHTML.match(new RegExp('data-receipt-item="' + item + '"[^>]*'))?.[0];
+      assert.ok(input?.includes('max="' + remaining + '"'));
+      assert.ok(input.includes('value="' + (action === 'confirmreceipt' ? remaining : 0) + '"'));
+    }
+    assert.doesNotMatch(view.modal.innerHTML, /data-receipt-item="finished"/);
+  }
+  assert.deepEqual(view.calls.map(call => call.action), ['list']);
+});
+
 test('Issue now starts at the remaining approved quantity capped by available central stock', async t => {
   const cases = [
     ['cutters', 3, 0, 13, 3], ['switch', 5, 0, 18, 5], ['cable', 2, 0, 24, 2], ['tubing', 7, 0, 74, 7],
