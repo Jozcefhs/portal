@@ -12,12 +12,43 @@ function receipt(row) {
     ({ItemName,Unit,Quantity,UnitPrice,Amount,SaleQuantity,SaleUnit}));
   return {SaleNo,SaleDate,PaidAt,CustomerName,PaymentMethod,PaymentReference,PaymentStatus,Amount,IssuedAt,IssuedBy,Department,Items};
 }
+function eligiblePurchase(r,branch) {
+  return r && r.BranchId===branch && r.OrganisationEdition==='organization' && r.SaleType==='organizationStore'
+    && r.CheckoutSource==='Public Store' && r.PaymentStatus==='Paid' && r.InventoryStatus==='Deducted'
+    && r.Status==='Paid' && !r.RefundedAt && !r.VoidedAt;
+}
+
+async function listCollections(env, branch, cursor, io) {
+  const collection = 'organizationCommerceSales';
+  if (cursor && !/^[\w.-]{1,140}$/.test(cursor)) fail('Invalid collection list cursor.');
+  const filters = Object.entries({ BranchId:branch, CheckoutSource:'Public Store', PaymentStatus:'Paid' })
+    .map(([field,value]) => ({field,op:'==',value}));
+  const pageSize = 50;
+  const rows = await io.queryCollection(env, collection, {
+    filters, orderBy:[{field:'__name__'}], limit:pageSize + 1,
+    select:['BranchId','OrganisationEdition','SaleType','CheckoutSource','PaymentStatus','InventoryStatus','Status',
+      'RefundedAt','VoidedAt','IssuedAt','SaleNo','CustomerName','PaidAt','SaleDate','Amount'],
+    ...(cursor ? {startAfterName:`projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${collection}/${cursor}`} : {})
+  });
+  const page = rows.slice(0,pageSize);
+  const orders = page.filter(row => eligiblePurchase(row,branch) && !row.IssuedAt)
+    .map(({SaleNo,CustomerName,PaidAt,SaleDate,Amount}) => ({SaleNo,CustomerName,PaidAt:PaidAt || SaleDate,Amount}));
+  return {orders,nextCursor:rows.length > pageSize ? page.at(-1).__id : ''};
+}
+
+function matchesBuyer(row, value) {
+  const normalize = s => text(s).normalize('NFKC').replace(/\s+/g,' ').toLowerCase();
+  const entry = normalize(value);
+  if (!entry || entry.length > 240) return false;
+  return entry === normalize(row.CustomerName) && entry !== 'walk-in customer'
+    || entry === normalize(row.CustomerRef)
+    || [row.SaleNo,row.PaymentReference].some(ref => normalize(ref).length >= 6 && normalize(ref).slice(-6) === entry);
+}
+
 async function findPurchase(env,branch,reference,io) {
   if (!reference || reference.length>140 || /[/\\?#]/.test(reference)) fail('Enter the receipt number or payment reference.');
   const collection='organizationCommerceSales';
-  const eligible=r=>r && r.BranchId===branch && r.OrganisationEdition==='organization' && r.SaleType==='organizationStore'
-    && r.CheckoutSource==='Public Store' && r.PaymentStatus==='Paid' && r.InventoryStatus==='Deducted'
-    && r.Status==='Paid' && !r.RefundedAt && !r.VoidedAt;
+  const eligible=r=>eligiblePurchase(r,branch);
   const direct=await io.getDocument(env,collection,reference);
   if(eligible(direct)) return direct;
   if(reference.startsWith('DBT-')) {
@@ -35,6 +66,10 @@ export async function salesCounter(env,user,body,io=db) {
      !user.allowedSections?.includes(section) || !branch || branch.toLowerCase()==='all' || user.subscriptionActive===false) fail('Sales counter access required in the working branch.',403);
   const action=body.action;
   if(action==='catalogue') return {items:await io.salesCounterCatalogue(env,section,user)};
+  if(action==='listCollections') {
+    if(section!=='organizationStore') fail('Choose the retail counter for a QR purchase.',403);
+    return listCollections(env,branch,text(body.cursor),io);
+  }
   if(!['lookup','issue','sell'].includes(action)) fail('Only sales and paid collections are available.',403);
   if(action!=='lookup' && user.subscriptionReadOnly) fail('The subscription is read-only.',403);
   if(action!=='sell') {
@@ -55,6 +90,7 @@ export async function salesCounter(env,user,body,io=db) {
       return { sale, alreadyIssued: !!row.IssuedAt };
     }
     if(body.SaleNo!==row.SaleNo || !row.__updateTime) fail('Look up this receipt again before issuing items.',409);
+    if(!matchesBuyer(row,body.BuyerConfirmation)) fail('The buyer details do not match this order. Check the name or receipt with the buyer.');
     const issue={IssuedAt:new Date().toISOString(),IssuedBy:user.username};
     await io.batchCommitDocuments(env,[{collectionPath:'organizationCommerceSales',documentId:row.__id,literalDocumentId:true,
       updateTime:row.__updateTime,updateMask:Object.keys(issue),data:issue}]);

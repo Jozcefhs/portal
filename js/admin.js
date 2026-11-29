@@ -21659,7 +21659,7 @@ function renderSection(active) {
     host.className = 'config-card';
     panelEl.replaceChildren(host);
     if (!(currentUser.allowedSections || []).includes(active)) return;
-    import('./sales-counter.js?v=20261129-item-cards').then(({mountSalesCounter})=>{
+    import('./sales-counter.js?v=20261129-qr-collections').then(({mountSalesCounter})=>{
       if (host.isConnected) return mountSalesCounter(host,active,async payload=>{
         const response = await staffFetch('/api/staff-sales-counter',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,section:active})});
         const result = await response.json();

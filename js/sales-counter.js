@@ -9,7 +9,14 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
       <label data-bank hidden>Bank payment reference<input name="reference"></label>
       <button type="submit">Complete sale</button>
     </form></div><div data-receipt></div>
-    ${section==='organizationStore'?'<h3>Issue a paid QR order</h3><form data-lookup class="workflow-form"><label>Customer receipt number or payment reference<input name="reference" required></label><button>Find paid purchase</button></form><div data-order></div>':''}
+    ${section==='organizationStore'?`<section aria-label="QR collections"><h3>Paid QR purchases awaiting collection</h3>
+      <label>Find buyer or receipt in loaded orders<input type="search" data-order-search></label>
+      <button type="button" data-refresh-orders>Refresh purchases</button>
+      <ul data-orders></ul><p data-orders-status role="status"></p>
+      <button type="button" data-more-orders hidden>Load more purchases</button>
+      <details><summary>Look up a receipt or payment reference</summary>
+      <form data-lookup class="workflow-form"><label>Customer receipt number or payment reference<input name="reference" required></label><button>Find paid purchase</button></form></details>
+      <div data-order></div></section>`:''}
     <p data-sale-status role="status" aria-live="polite"></p>`;
   const form=host.querySelector('[data-sale]'), fields=form.elements, cart=[], status=host.querySelector('[data-sale-status]');
   let stock=[], requestId=crypto.randomUUID(), lastSale, purchase, lookup='';
@@ -50,13 +57,56 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
   };
   const drawCart=()=>{host.querySelector('[data-cart]').innerHTML=cart.map((l,i)=>'<li>'+escape(l.ItemName)+' × '+escape(l.Quantity)+' '+escape(l.Unit)+' <button type="button" data-remove="'+i+'">Remove</button></li>').join('');};
   const info=s=>'<p>'+escape(s.CustomerName)+' · '+escape(s.SaleNo)+' · '+money(s.Amount)+'</p><ul>'+s.Items.map(i=>'<li>'+escape(i.ItemName)+' × '+escape(i.SaleQuantity ?? i.Quantity)+' '+escape(i.SaleUnit || i.Unit || '')+locationText(i)+'</li>').join('')+'</ul>';
-  const showPurchase=()=>{host.querySelector('[data-order]').innerHTML=info(purchase)+(purchase.IssuedAt?'<p>Already issued by '+escape(purchase.IssuedBy)+' · '+escape(purchase.IssuedAt)+'</p>':'<button type="button" data-issue>Confirm items handed over</button>');};
+  const pendingOrders = new Map();
+  let nextCursor = '';
+  const orderSearch = host.querySelector('[data-order-search]');
+  function drawOrders() {
+    const query = orderSearch.value.trim().toLowerCase();
+    const matches = [...pendingOrders.values()].filter(order =>
+      [order.CustomerName,order.SaleNo].some(value => String(value || '').toLowerCase().includes(query)));
+    host.querySelector('[data-orders]').innerHTML = matches.map(order => `<li>
+      <strong>${escape(order.CustomerName)}</strong> · ${money(order.Amount)} · ${escape(String(order.PaidAt || '').slice(0,10))}
+      · Receipt ending ${escape(order.SaleNo.slice(-6))}
+      <button type="button" data-select-order="${escape(order.SaleNo)}">Select purchase</button></li>`).join('');
+    host.querySelector('[data-orders-status]').textContent = matches.length ? '' : query ? 'No matching purchases on the loaded pages.'
+      : nextCursor ? 'No purchases awaiting collection on the loaded pages.' : 'No paid QR purchases awaiting collection.';
+    host.querySelector('[data-more-orders]').hidden = !nextCursor;
+  }
+  async function loadOrders(cursor = '') {
+    const message = host.querySelector('[data-orders-status]');
+    message.textContent = 'Loading paid purchases…';
+    try {
+      const result = await request({action:'listCollections',cursor});
+      if (!cursor) pendingOrders.clear();
+      result.orders.forEach(order => pendingOrders.set(order.SaleNo,order));
+      nextCursor = result.nextCursor;
+      drawOrders();
+    } catch(error) { message.textContent = 'Could not load paid purchases. '+error.message; }
+  }
+  async function selectPurchase(reference) {
+    purchase=null;lookup=reference;
+    host.querySelector('[data-order]').replaceChildren();
+    purchase=(await request({action:'lookup',Reference:reference})).sale;
+    showPurchase();
+    status.textContent=purchase.IssuedAt?'This order was already handed over.':'';
+    host.querySelector('[data-buyer-confirmation]')?.focus();
+  }
+  function showPurchase() {
+    host.querySelector('[data-order]').innerHTML = info(purchase)+(purchase.IssuedAt
+      ? '<p>Already issued by '+escape(purchase.IssuedBy)+' · '+escape(purchase.IssuedAt)+'</p>'
+      : `<form class="workflow-form" data-handover><label>Confirm the buyer
+          <input data-buyer-confirmation name="buyer" required maxlength="240" autocomplete="off" aria-describedby="buyer-check-help"></label>
+          <small id="buyer-check-help">Ask for the name on the order, customer ID if recorded, or the last six characters of the receipt or payment reference. For buyers with the same name, check the receipt.</small>
+          <button>Confirm items handed over</button></form>`);
+    if(purchase.IssuedAt) {pendingOrders.delete(purchase.SaleNo);drawOrders();}
+  }
   async function run(task) {
     if(host.dataset.busy) return;
     host.dataset.busy='1';
     try {await task();} catch(e) {status.textContent=e.message;} finally {delete host.dataset.busy;}
   }
   search.oninput=filterCards;
+  if(orderSearch) orderSearch.oninput=drawOrders;
   fields.method.onchange=()=>{const bank=fields.method.value==='Bank Transfer';host.querySelector('[data-bank]').hidden=!bank;fields.reference.required=bank;};
   host.querySelector('[data-lookup] input')?.addEventListener('input',()=>{purchase=null;host.querySelector('[data-order]').replaceChildren();});
   host.onclick=e=>{
@@ -80,10 +130,9 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
       } else if(b.hasAttribute('data-remove')) {cart.splice(Number(b.dataset.remove),1);drawCart();}
       else if(b.hasAttribute('data-refresh')) await loadStock();
       else if(b.hasAttribute('data-print')) print(lastSale);
-      else if(b.hasAttribute('data-issue') && purchase) {
-        const r=await request({action:'issue',Reference:lookup,SaleNo:purchase.SaleNo});
-        purchase=r.sale;showPurchase();status.textContent=r.alreadyIssued?'This order was already handed over.':'Handover recorded.';
-      }
+      else if(b.hasAttribute('data-refresh-orders')) await loadOrders();
+      else if(b.hasAttribute('data-more-orders') && nextCursor) await loadOrders(nextCursor);
+      else if(b.hasAttribute('data-select-order')) await selectPurchase(b.dataset.selectOrder);
     });
   };
   host.onsubmit=e=>{
@@ -97,12 +146,13 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
         lastSale=r.sale;requestId=crypto.randomUUID();cart.length=0;form.reset();fields.method.onchange();drawCart();
         host.querySelector('[data-receipt]').innerHTML=info(lastSale)+'<button type="button" data-print>Print receipt</button>';
         status.textContent='Sale recorded.';await loadStock();
-      } else {
-        lookup=e.target.elements.reference.value.trim();purchase=null;host.querySelector('[data-order]').replaceChildren();
-        const r=await request({action:'lookup',Reference:lookup});purchase=r.sale;showPurchase();
-        status.textContent=purchase.IssuedAt?'This order was already handed over.':'Check the items against the customer’s receipt before handing them over.';
+      } else if(e.target.hasAttribute('data-handover') && purchase) {
+        const r=await request({action:'issue',Reference:lookup,SaleNo:purchase.SaleNo,BuyerConfirmation:e.target.elements.buyer.value.trim()});
+        purchase=r.sale;showPurchase();status.textContent=r.alreadyIssued?'This order was already handed over.':'Handover recorded.';
+      } else if(e.target.hasAttribute('data-lookup')) {
+        await selectPurchase(e.target.elements.reference.value.trim());
       }
     });
   };
-  await loadStock();
+  await Promise.all([loadStock(), ...(orderSearch ? [loadOrders()] : [])]);
 }

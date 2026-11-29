@@ -6,7 +6,7 @@ import { rolesForEdition, withRequiredRoleModules, explicitModulesForUser } from
 import { sectionAccessFor } from '../functions/lib/staff-auth.js';
 const user={role:'Sales Personnel',username:'staff',edition:'organization',branchId:'main',allowedSections:['organizationStore','restaurant']};
 const paid={__id:'Q1',__updateTime:'v1',SaleNo:'Q1',BranchId:'main',OrganisationEdition:'organization',SaleType:'organizationStore',
-  CheckoutSource:'Public Store',PaymentStatus:'Paid',Status:'Paid',InventoryStatus:'Deducted',PaymentReference:'PAY1',Items:[{ItemName:'Wire',Quantity:2}],Amount:100};
+  CheckoutSource:'Public Store',PaymentStatus:'Paid',Status:'Paid',InventoryStatus:'Deducted',PaymentReference:'PAY1',CustomerName:'Demo Buyer',Items:[{ItemName:'Wire',Quantity:2}],Amount:100};
 function fixture(row={...paid}) {
   const writes=[];
   const io={getDocument:async(_,p,id)=>id===row.__id?{...row}:null,queryCollection:async(_,p,q)=>q.filters[0].value===row.PaymentReference?[{...row}]:[],
@@ -26,8 +26,45 @@ test('Sales Personnel is a fixed Other Organisation role limited to subscribed c
 test('paid QR lookup and handover use the existing receipt without another sale, charge or stock movement',async()=>{
   const f=fixture();
   assert.equal((await f.act('lookup')).sale.Items[0].Quantity,2);assert.equal(f.writes.length,0);
-  assert.equal((await f.act('issue',{Reference:'Q1'})).sale.IssuedBy,'staff');
+  assert.equal((await f.act('issue',{Reference:'Q1',BuyerConfirmation:'  Demo   BUYER '})).sale.IssuedBy,'staff');
   assert.equal((await f.act('issue')).alreadyIssued,true);assert.equal(f.writes.length,1);
+});
+test('retail collection list scopes reads, pages past collected orders, and returns only pickup details',async()=>{
+  const f=fixture();
+  const rows=Array.from({length:51},(_,i)=>({...paid,__id:'id'+i,SaleNo:'id'+i,IssuedAt:'already collected'}));
+  rows[0]={...paid,CustomerEmail:'private@example.test',CustomerPhone:'private',PaidAt:'2026-11-29'};
+  rows[1]={...paid,BranchId:'other'};
+  rows[2]={...paid,RefundedAt:'today'};
+  rows[3]={...paid,CheckoutSource:'Staff Point of Sale'};
+  rows[4]={...paid,InventoryStatus:'Pending Payment'};
+  rows[5]={...paid,PaymentStatus:'Pending'};
+  rows[50]={...paid,__id:'id50',SaleNo:'id50'};
+  f.io.queryCollection=async(_,collection,options)=>{
+    assert.equal(collection,'organizationCommerceSales');
+    assert.equal(options.filters.find(v=>v.field==='BranchId').value,'main');
+    assert.equal(options.limit,51);
+    if(options.startAfterName) {assert.ok(options.startAfterName.endsWith('/id49')); return rows.slice(50);}
+    return rows;
+  };
+  const page=await f.act('listCollections',{}, {...user,subscriptionReadOnly:true});
+  assert.deepEqual(page.orders,[{SaleNo:'Q1',CustomerName:'Demo Buyer',PaidAt:'2026-11-29',Amount:100}]);
+  assert.equal(page.nextCursor,'id49');
+  const last=await f.act('listCollections',{cursor:page.nextCursor});
+  assert.equal(last.orders[0].SaleNo,'id50');assert.equal(last.nextCursor,'');
+  await assert.rejects(f.act('listCollections',{section:'restaurant'}),{status:403});
+  await assert.rejects(f.act('listCollections',{cursor:'other/path'}),{status:400});
+  assert.equal(f.writes.length,0);
+});
+test('handover accepts the recorded buyer ID or short receipt confirmation and rejects a mismatch',async()=>{
+  for(const proof of ['member-29','ABC123','998877']) {
+    const f=fixture({...paid,__id:'order-abc123',SaleNo:'order-abc123',CustomerRef:'MEMBER-29',PaymentReference:'PAY-998877'});
+    const args={Reference:'order-abc123',SaleNo:'order-abc123'};
+    for(const BuyerConfirmation of ['', 'different buyer']) await assert.rejects(f.act('issue',{...args,BuyerConfirmation}),{status:400});
+    assert.equal(f.writes.length,0);
+    await f.act('issue',{...args,BuyerConfirmation:proof});
+    assert.equal(f.writes.length,1);
+    assert.equal((await f.act('lookup',args)).alreadyIssued,true);
+  }
 });
 test('only verified paid public orders with deducted stock in the current branch can be issued',async()=>{
   for(const fields of [{BranchId:'west'},{PaymentStatus:'Pending'},{InventoryStatus:'Review Required'},{CheckoutSource:'Staff Point of Sale'},{Status:'Refunded'},{OrganisationEdition:'faith'},{SaleType:'restaurant'}]) {
@@ -78,7 +115,7 @@ test('QR lookup shows current branch locations even after sell-out and never cop
   assert.deepEqual(result.sale.Items.map(line => line.StoreLocation), ['B4', 'B4', '', '', '']);
   assert.deepEqual(order, original);
   assert.equal(f.writes.length, 0);
-  await f.act('issue');
+  await f.act('issue',{BuyerConfirmation:'Demo Buyer'});
   await f.act('lookup');
   assert.equal(reads, 1);
 });
