@@ -98,6 +98,28 @@ function fixture(overrides = {}, options = {}) {
   return { ui: window.DynamaxProcurement, root, nodes, calls, data, controller, modal, modalForm, progress, action, tab, importNodes, downloads, pickerNodes, bulkNodes, departmentChoices: () => departmentChoices, preview: result => { previewResult = result; }, fail: error => { fail = error; }, failList: error => { listFailure = error; }, lookup: result => { lookupResult = result; }, records: result => { recordsResult = result; }, detail: record => { detailResult = record; } };
 }
 
+for (const edition of ['school', 'faith', 'organization']) {
+  test(edition + ' opens Supply requests first and offers Branch stock requests second', async t => {
+    const view = fixture({ edition, scope: { BranchId: 'main', OrganisationEdition: edition } }, {
+      handleRequest: async action => {
+        assert.equal(action, 'branchstocklist');
+        return { ok: true, items: [], requests: [] };
+      }
+    });
+    t.after(() => view.controller.destroy());
+    await tick();
+    const tabs = [...view.root.innerHTML.matchAll(/data-proc-tab="([^"]+)" aria-selected="([^"]+)"[^>]*>([^<]+)</g)];
+    assert.deepEqual(tabs.slice(0, 2).map(match => match.slice(1)), [
+      ['requests', 'true', 'Supply requests'],
+      ['branchstock', 'false', 'Branch stock requests']
+    ]);
+    assert.ok(!view.calls.some(call => call.action === 'branchstocklist'));
+    await view.root.fire('click', view.tab('branchstock'));
+    assert.ok(view.calls.some(call => call.action === 'branchstocklist'));
+    assert.match(view.root.innerHTML, /data-proc-tab="branchstock" aria-selected="true"/);
+  });
+}
+
 async function bulkFixture(overrides = {}, options = {}) {
   const view = fixture({ items: [
     { ItemId: 'soap', ItemName: 'Soap <sample>', ItemCode: 'SOAP', Unit: 'bottles', Quantity: 12, Revision: 3 },

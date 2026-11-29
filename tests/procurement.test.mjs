@@ -217,7 +217,7 @@ test('an oversized document fails clearly before any request or stock writes', a
   const f = fixture(), selection = largeSelection(f, 1100);
   for (const line of selection) {
     for (const [collection, id] of [[C.items, line.ItemId], [f.collection, line.InventoryId]])
-      f.put(collection, id, { ...f.get(collection, id), ItemName: '界'.repeat(160) });
+      f.put(collection, id, { ...f.get(collection, id), ItemName: 'ç•Œ'.repeat(160) });
   }
   await assert.rejects(f.run(largeRequest(f, selection), f.receiver), error => error.code === 'PROCUREMENT_DOCUMENT_TOO_LARGE');
   assert.equal(f.commits.length, 0); assert.equal(f.list(C.requests).length, 0);
@@ -842,16 +842,24 @@ test('editing central item pricing preserves stock, allocations and historical i
   assert.equal(f.get(C.items,ItemId).SellingPrice,110);
 });
 
-test('Main Branch supplies another central store once across request, dispatch and receipt', async () => {
-  const f = fixture('organization'), west={...f.manager,branchId:'west'}, east={...f.manager,branchId:'east'};
+for (const edition of ['school', 'faith', 'organization']) test(edition + ' keeps its department route alongside an isolated branch transfer', async () => {
+  const f = fixture(edition), west={...f.manager,branchId:'west'}, east={...f.manager,branchId:'east'};
   const {ItemId} = await f.command('saveitem',{ItemName:'Cable',ItemCode:'CABLE',Unit:'m',CostPrice:30,SellingPrice:50});
   f.put(C.items,ItemId,{...f.get(C.items,ItemId),Quantity:4});
+  f.target('department-item', { Unit: 'm' });
+  const oldRoute = await f.requisition(ItemId, 1);
+  assert.ok(f.get(C.requests, oldRoute));
+  assert.equal((await f.command('branchstocklist')).requests.length, 0);
   const {RequisitionId} = await f.command('requestbranchstock',{ItemId,Quantity:1.5},west);
   assert.equal(f.get(C.items,ItemId).Quantity,4);
   assert.equal((await f.command('branchstocklist',{},east)).requests.length,0);
   assert.equal((await f.command('branchstocklist')).requests.length,1);
   const dispatch={RequisitionId,ExpectedRevision:1,RequestId:'dispatch-request-0001'};
   await assert.rejects(f.command('dispatchbranchstock',dispatch,west),/cannot perform/);
+  const otherEdition = edition === 'faith' ? 'school' : 'faith';
+  const foreignManager = { ...f.manager, edition: otherEdition, featureFlags: featureFlagsForPlan(otherEdition, 'Professional') };
+  assert.equal((await f.command('branchstocklist', {}, foreignManager)).requests.length, 0);
+  await assert.rejects(f.command('dispatchbranchstock', dispatch, foreignManager), /cannot perform/);
   await f.command('dispatchbranchstock',dispatch);
   assert.equal((await f.command('dispatchbranchstock',dispatch)).replayed,true);
   const receipt={RequisitionId,ExpectedRevision:2,RequestId:'receipt-request-0001'};
@@ -862,5 +870,10 @@ test('Main Branch supplies another central store once across request, dispatch a
   const record=f.get('procurementBranchRequests',RequisitionId);
   assert.equal(record.Status,'RECEIVED');
   const received=f.get(C.items,record.DestinationItemId);
-  assert.equal(received.BranchId,'west');assert.equal(received.Quantity,1.5);assert.equal(received.InventoryUnitCost,30);assert.equal(received.SellingPrice,50);
+  assert.equal(received.BranchId, 'west');
+  assert.equal(received.Quantity, 1.5);
+  if (edition === 'organization') {
+    assert.equal(received.InventoryUnitCost, 30);
+    assert.equal(received.SellingPrice, 50);
+  }
 });

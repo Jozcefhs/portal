@@ -195,7 +195,7 @@
     }
     function draw() {
       if (disposed) return;
-      const tabs = [['requests', 'Supply requests'], ...(data.scope?.OrganisationEdition === 'organization' && (cap().canRequest || cap().canManage) ? [['branchstock', 'Branch stock requests']] : []), ['stock', 'Central stock'], ...(cap().canManage || cap().canApprove ? [['purchases', 'Purchases']] : []), ['transfers', 'Deliveries & receipts'], ['departments', 'Department balances'], ...(cap().canConfigure ? [['settings', 'Branch control']] : [])];
+      const tabs = [['requests', 'Supply requests'], ...((cap().canRequest || cap().canManage) ? [['branchstock', 'Branch stock requests']] : []), ['stock', 'Central stock'], ...(cap().canManage || cap().canApprove ? [['purchases', 'Purchases']] : []), ['transfers', 'Deliveries & receipts'], ['departments', 'Department balances'], ...(cap().canConfigure ? [['settings', 'Branch control']] : [])];
       if (!tabs.some(([id]) => id === tab)) tab = 'requests';
       const inTransit = (data.transfers || []).filter(row => ['IN_TRANSIT', 'PARTIALLY_RECEIVED', 'DISCREPANCY'].includes(statusKey(row))).length;
       root.innerHTML = `<section class="procurement-workspace"><header class="procurement-heading"><div><h2>Procurement</h2><p>Purchase centrally, issue supplies and confirm department receipts.</p></div>${options.openStorekeeping ? '<button type="button" data-proc-action="storekeeping">Storekeeping</button>' : ''}<button type="button" data-proc-action="refresh">Refresh</button></header>

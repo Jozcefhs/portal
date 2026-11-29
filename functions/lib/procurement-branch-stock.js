@@ -4,18 +4,19 @@ import { procurementImportKey } from '../../js/procurement-item-import.js';
 import { receivedCost, stockCost } from './store-cost.js';
 
 const collection = 'procurementBranchRequests';
-const main = { BranchId: 'main', OrganisationEdition: 'organization', ScopeKey: 'organization--main' };
+const mainScope = edition => ({ BranchId: 'main', OrganisationEdition: edition, ScopeKey: edition + '--main' });
 const isStock = (row, scope) => sameScope(row, scope) && !vendorOwned(row);
 const queryBy = (field, value) => ({ filters: [{ field, op: '==', value }], pageSize: 250, maxRows: 5000 });
 
 export async function branchStockWorkspace(env, db, scope, cap) {
-  if (scope.OrganisationEdition !== 'organization' || !(cap.canRequest || cap.canManage)) fail('Branch supply access is required.', 403);
+  if (!(cap.canRequest || cap.canManage)) fail('Branch supply access is required.', 403);
+  const main = mainScope(scope.OrganisationEdition);
   const atMain = scope.BranchId === 'main';
   const [records, items] = await Promise.all([
     db.query(env, collection, queryBy(atMain ? 'SourceScope' : 'ScopeKey', atMain ? main.ScopeKey : scope.ScopeKey)),
     atMain ? [] : db.query(env, 'procurementItems', queryBy('ScopeKey', main.ScopeKey))
   ]);
-  return { ok: true, requests: records.filter(row => row.SourceScope === main.ScopeKey && row.OrganisationEdition === 'organization'
+  return { ok: true, requests: records.filter(row => row.SourceScope === main.ScopeKey && row.OrganisationEdition === scope.OrganisationEdition
     && (atMain || sameScope(row, scope))).map(({ RequisitionId, BranchId, ItemName, Unit, Quantity, Status, Revision, CreatedAt, Notes }) =>
     ({ RequisitionId, BranchId, ItemName, Unit, Quantity, Status, Revision, CreatedAt, Notes })).sort((a,b) => b.CreatedAt.localeCompare(a.CreatedAt)),
     items: items.filter(row => isStock(row, main)).map(({ ItemId, ItemName, ItemCode, Unit }) => ({ ItemId, ItemName, ItemCode, Unit }))
@@ -24,7 +25,7 @@ export async function branchStockWorkspace(env, db, scope, cap) {
 
 export async function changeBranchStock(ctx) {
   const { env, db, scope, cap, base, body, action, result, next, stage, stockChange, claimIdentity, now } = ctx;
-  if (scope.OrganisationEdition !== 'organization') fail('Branch supply requests are available in Other Organisation.', 403);
+  const main = mainScope(scope.OrganisationEdition);
   const atMain = scope.BranchId === 'main';
   if (action === 'requestbranchstock') {
     requireCapability(cap, 'canRequest');
@@ -40,7 +41,7 @@ export async function changeBranchStock(ctx) {
   }
   requireCapability(cap, 'canManage');
   const row = await db.get(env, collection, id(body.RequisitionId));
-  if (!row || row.SourceScope !== main.ScopeKey || row.OrganisationEdition !== 'organization' || row.BranchId === 'main'
+  if (!row || row.SourceScope !== main.ScopeKey || row.OrganisationEdition !== scope.OrganisationEdition || row.BranchId === 'main'
     || (action === 'receivebranchstock' ? !sameScope(row, scope) : !atMain)) fail('This branch cannot perform that action on this request.', 403);
   version(body, row);
   const updated = next(row);
