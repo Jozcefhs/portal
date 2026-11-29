@@ -4204,3 +4204,15 @@ html[data-theme="dark"] .external-audit-finding{background:#0d1a29}
 }
 
 .email-provider-card [hidden]{display:none!important}
+
+.staff-page .staff-sidebar .staff-tabs {
+  align-content: start;
+  grid-auto-rows: 48px;
+  overflow-y: auto;
+}
+.staff-page .staff-sidebar .staff-tabs .child-card {
+  box-sizing: border-box;
+  height: 48px;
+  margin: 0;
+  padding-block: 4px;
+}
