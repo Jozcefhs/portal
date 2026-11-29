@@ -71,7 +71,9 @@ export async function planDepartmentAssignments(env, user, scope, cap, body, ite
         LastUpdated: now, UpdatedAt: now, UpdatedBy: clean(user.username).toLowerCase(),
         ProcurementManaged: 'YES', ProcurementItemId: item.ItemId, OwnershipType: 'Organisation' });
     }
-    records.push({ Department, InventoryId, Action: target ? 'reused' : 'created', StockUnchanged: true });
+    records.push({ Department, InventoryId, ItemName: target?.ItemName || item.ItemName, ItemCode: target?.ItemCode || item.ItemCode || '',
+      Unit: target?.Unit || item.Unit, Quantity: target?.Quantity ?? 0, ReorderLevel: target?.ReorderLevel ?? item.ReorderLevel ?? 0,
+      Action: target ? 'reused' : 'created', StockUnchanged: true });
   }
   const before = previous?.AssignedDepartmentsBySection?.[SchoolSection] || [];
   const configured = [...new Set([...before.filter(value => DEPARTMENTS[value] && !cap.departments.includes(value)), ...Departments])].sort();

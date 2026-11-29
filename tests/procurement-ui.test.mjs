@@ -28,7 +28,7 @@ function fixture(overrides = {}, options = {}) {
   const root = element(); root.querySelector = selector => nodes.get(selector); root.querySelectorAll = () => [];
   const modalForm = element(); const progress = element();
   const importNodes = new Map(['[data-proc-import-csv]', '[data-proc-import-results]', '[data-proc-import-confirm]', 'button[type="submit"]', '[data-proc-import-preview]', '[data-proc-import-file]', '[data-proc-import-template]'].map(selector => [selector, element()]));
-  const pickerNodes = new Map(['[data-proc-pick-search]', '[data-proc-choices]', '[data-proc-pick-count]', '[data-proc-pick-status]', '[data-proc-pick-all]', '[data-proc-pick-clear]', '[data-proc-pick-empty]', '[data-proc-lines]'].map(selector => [selector, element()]));
+  const pickerNodes = new Map(['[data-proc-pick-search]', '[data-proc-choices]', '[data-proc-pick-count]', '[data-proc-pick-status]', '[data-proc-pick-all]', '[data-proc-pick-clear]', '[data-proc-pick-empty]', '[data-proc-lines]', '[data-prepare-destinations]'].map(selector => [selector, element()]));
   const bulkNodes = new Map(['[data-proc-bulk-from-item]', '[data-proc-bulk-summary]', '[data-proc-bulk-count]', '[data-proc-bulk-status]', '[data-proc-bulk-search]', '[data-proc-bulk-choices]', '[data-proc-bulk-preview]', '[data-proc-bulk-all]', '[data-proc-bulk-clear]'].map(selector => [selector, element()]));
   const choices = pickerNodes.get('[data-proc-choices]'), holder = pickerNodes.get('[data-proc-lines]');
   const decode = text => text.replaceAll('&quot;', '"').replaceAll('&#39;', "'").replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
@@ -47,7 +47,7 @@ function fixture(overrides = {}, options = {}) {
   } });
   bulkChoices.querySelectorAll = () => bulkChoices.children;
   const makeLine = () => {
-    const line = element(), controls = new Map(['[data-line-quantity]', '[data-line-cost]', '[data-line-inventory]', '[data-remove-line]'].map(selector => [selector, element()]));
+    const line = element(), controls = new Map(['[data-line-quantity]', '[data-line-cost]', '[data-line-inventory]', '[data-destination-help]', '[data-remove-line]'].map(selector => [selector, element()]));
     let markup = '';
     Object.defineProperty(line, 'innerHTML', { get: () => markup, set(value) {
       markup = value; controls.get('[data-line-quantity]').value = decode(value.match(/data-line-quantity[^>]*value="([^"]*)"/)?.[1] || '');
@@ -354,7 +354,7 @@ test('new central items offer enabled department checkboxes without preselecting
   assert.equal(view.modalForm.className, 'procurement-form procurement-request-form');
 });
 
-async function pickerFixture(overrides = {}, purchase = false) {
+async function pickerFixture(overrides = {}, purchase = false, handleRequest) {
   const view = fixture({ items: [
     { ItemId: 'soap', ItemName: 'Soap <sample>', ItemCode: 'SOAP', Unit: 'bottles', Quantity: 12 },
     { ItemId: 'rice', ItemName: 'Rice', ItemCode: 'RICE', Unit: 'kg', Quantity: 90 },
@@ -367,7 +367,7 @@ async function pickerFixture(overrides = {}, purchase = false) {
     { InventoryId: 'soap-wrong-unit', Department: 'kitchen', SchoolSection: 'Secondary', ItemName: 'Soap', Unit: 'pcs', Quantity: 5 },
     { InventoryId: 'soap-wrong-link', Department: 'kitchen', SchoolSection: 'Secondary', ItemName: 'Soap', Unit: 'bottles', ProcurementItemId: 'other', Quantity: 6 },
     { InventoryId: 'soap-vendor', Department: 'kitchen', SchoolSection: 'Secondary', ItemName: 'Soap', Unit: 'bottles', VendorId: 'vendor', Quantity: 7 }
-  ], ...overrides }, { branchId: 'main', department: 'kitchen' });
+  ], ...overrides }, { branchId: 'main', department: 'kitchen', handleRequest });
   await tick();
   if (purchase) {
     delete view.modalForm.elements.Department;
@@ -466,13 +466,61 @@ test('changing receiving department clears destinations, including deselected dr
   assert.match(target.innerHTML, /soap-kitchen/); assert.doesNotMatch(target.innerHTML, /soap-clinic|soap-primary|soap-wrong-unit|soap-wrong-link|soap-vendor/);
   first.querySelector('[data-line-quantity]').value = '5'; target.value = 'soap-kitchen';
   view.modalForm.elements.Department.value = 'clinic'; await view.modalForm.elements.Department.fire('change');
-  assert.equal(target.value, ''); assert.match(target.innerHTML, /soap-clinic/); assert.doesNotMatch(target.innerHTML, /soap-kitchen/);
+  assert.equal(target.value, 'soap-clinic'); assert.match(target.innerHTML, /soap-clinic/); assert.doesNotMatch(target.innerHTML, /soap-kitchen/);
   assert.equal(first.querySelector('[data-line-quantity]').value, '5');
-  await view.modalForm.fire('submit'); assert.ok(!view.calls.some(call => call.action === 'request'));
+  assert.ok(!view.calls.some(call => call.action === 'request'));
   target.value = 'soap-clinic'; await view.choose('soap', false);
   view.modalForm.elements.Department.value = 'kitchen'; await view.modalForm.elements.Department.fire('change'); await view.choose('soap');
-  assert.equal(view.holder.children[0].querySelector('[data-line-inventory]').value, '');
+  assert.equal(view.holder.children[0].querySelector('[data-line-inventory]').value, 'soap-kitchen');
   assert.equal(view.holder.children[0].querySelector('[data-line-quantity]').value, '5');
+});
+
+test('Other Organisation can set up missing destinations in place and retry without submitting the request twice', async t => {
+  const items = ['Cutters', 'Heater switch', 'Armoured cable', 'Heat-shrink tubing'].map((ItemName, i) =>
+    ({ ItemId: 'item-' + i, ItemName, Revision: 1, Unit: 'piece', Quantity: 10 }));
+  const Department = 'organizationStore';
+  const view = await pickerFixture({ edition: 'organization', schoolSection: 'All', items, departmentInventory: [] }, false,
+    (action, payload) => action === 'assignitems' ? { ItemAssignments: payload.Items.map(({ ItemId }) => ({
+      ItemId, Departments: [Department], Records: [{ InventoryId: 'dest-' + ItemId, Department, ItemName: ItemId, Unit: 'piece', Quantity: 0 }]
+    })) } : { ok: true });
+  t.after(() => view.controller.destroy());
+  view.modalForm.elements.Department.value = Department;
+  view.modalForm.values.Department = Department;
+  await view.picker('[data-proc-pick-all]').fire('click');
+  const setup = view.picker('[data-prepare-destinations]');
+  assert.equal(setup.hidden, false);
+  for (const line of view.holder.children) {
+    assert.equal(line.querySelector('[data-line-inventory]').disabled, true);
+    line.querySelector('[data-line-quantity]').value = '2';
+  }
+  view.modalForm.reportValidity = () => false;
+  view.fail(new Error('Connection interrupted'));
+  await setup.fire('click');
+  const first = view.calls.at(-1);
+  view.fail(null);
+  await setup.fire('click');
+  assert.deepEqual(view.calls.at(-1), first);
+  assert.equal(first.action, 'assignitems');
+  assert.deepEqual(first.payload.AssignedDepartments, [Department]);
+  assert.equal(setup.hidden, true);
+  assert.deepEqual(items.map(row => row.Quantity), [10, 10, 10, 10]);
+  assert.ok(view.holder.children.every(line => line.querySelector('[data-line-inventory]').value.startsWith('dest-item-')));
+  assert.ok(!view.calls.some(call => call.action === 'request'));
+  view.modalForm.reportValidity = () => true;
+  await view.modalForm.fire('submit');
+  const requests = view.calls.filter(call => call.action === 'request');
+  assert.equal(requests.length, 1);
+  assert.notEqual(requests[0].payload.RequestId, first.payload.RequestId);
+  assert.ok(requests[0].payload.Lines.every(row => row.Quantity === 2 && row.InventoryId === 'dest-' + row.ItemId));
+});
+
+test('request-only staff see how to obtain a missing destination without being offered manager setup', async t => {
+  const view = await pickerFixture({ capabilities: { canRequest: true }, departmentInventory: [] });
+  t.after(() => view.controller.destroy());
+  await view.choose('soap');
+  assert.doesNotMatch(view.modal.innerHTML, /data-prepare-destinations/);
+  assert.match(view.holder.children[0].querySelector('[data-destination-help]').textContent, /Ask a procurement manager/);
+  assert.equal(view.importNodes.get('button[type="submit"]').disabled, true);
 });
 
 test('multi-item requests retain the original idempotency key after a lost response', async t => {

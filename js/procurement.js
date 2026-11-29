@@ -75,20 +75,20 @@
       root.removeEventListener('change', changeScope);
     }
     mounted = { destroy };
-    async function call(action, payload = {}, form = null) {
+    async function call(action, payload = {}, form = null, state = form?.dataset) {
       if (busy || disposed) return null;
       const progress = form?.querySelector('[role="status"]');
-      if (form && !form.reportValidity()) return null;
+      if (form && state === form.dataset && !form.reportValidity()) return null;
       const serialized = JSON.stringify(payload);
-      if (form?.dataset.uncertain && form.dataset.payload !== serialized) {
+      if (state?.uncertain && state.payload !== serialized) {
         progress.textContent = 'The previous response was not received. Refresh this workspace and check its records before changing or resubmitting these entries.';
         return null;
       }
       const readOnlyAction = ['list', 'lookupinventory', 'records', 'recorddetail', 'previewitemimport', 'branchstocklist'].includes(action);
       if (!readOnlyAction) {
-        const RequestId = form ? (form.dataset.requestId ||= global.crypto.randomUUID()) : global.crypto.randomUUID();
+        const RequestId = state ? (state.requestId ||= global.crypto.randomUUID()) : global.crypto.randomUUID();
         payload = { ...payload, RequestId };
-        if (form) form.dataset.payload = serialized;
+        if (state) state.payload = serialized;
       }
       busy = true;
       const controls = [...(form || root).querySelectorAll('button, input, select, textarea')].map(control => [control, control.disabled]);
@@ -100,14 +100,14 @@
       try {
         const result = await options.request(action, payload, controller.signal);
         if (disposed) return null;
-        if (form) { delete form.dataset.uncertain; delete form.dataset.requestId; }
+        if (state) { delete state.uncertain; delete state.requestId; }
         return result;
       } catch (error) {
         if (disposed) return null;
         const uncertain = !error.responseReceived && !readOnlyAction;
-        if (form) {
-          if (uncertain) form.dataset.uncertain = 'yes';
-          else { delete form.dataset.requestId; delete form.dataset.uncertain; }
+        if (state) {
+          if (uncertain) state.uncertain = 'yes';
+          else { delete state.requestId; delete state.uncertain; }
         }
         const message = `${error.name === 'AbortError' ? 'The request timed out.' : error.message || 'Procurement request failed.'}${uncertain ? ' The server may have saved it. Retry unchanged entries, or refresh and check the records first.' : ''}`;
         if (progress) progress.textContent = message; else feedback(message, true);
@@ -307,6 +307,9 @@
       const count = form.querySelector('[data-proc-pick-count]'), status = form.querySelector('[data-proc-pick-status]');
       const selectMatches = form.querySelector('[data-proc-pick-all]'), clearSelection = form.querySelector('[data-proc-pick-clear]');
       const holder = form.querySelector('[data-proc-lines]'), empty = form.querySelector('[data-proc-pick-empty]');
+      const prepare = !withCost && form.querySelector('[data-prepare-destinations]');
+      const setupStates = new Map();
+      const unresolved = () => [...selected].filter(([, node]) => !node.querySelector('[data-line-inventory]').value);
       const matches = () => {
         const query = clean(searchInput.value).toLowerCase();
         return catalog.filter(row => !query || [itemName(row), row.ItemCode, row.Unit].map(clean).join(' ').toLowerCase().includes(query));
@@ -321,6 +324,11 @@
         selectMatches.disabled = !shown.length || shown.every(row => selected.has(key(row)));
         clearSelection.disabled = !selected.size;
         empty.hidden = selected.size > 0;
+        if (!withCost) {
+          const missing = unresolved();
+          if (prepare) prepare.hidden = !can('canManage') || !form.elements.Department.value || !missing.length;
+          form.querySelector('button[type="submit"]').disabled = !!form.elements.Department.value && missing.some(([, node]) => node.querySelector('[data-line-inventory]').disabled);
+        }
       }
       function showChoices() {
         const rows = matches();
@@ -331,10 +339,16 @@
       function targets(node, item, chosen = '') {
         const target = node.querySelector('[data-line-inventory]'), department = form.elements.Department.value;
         const rows = matchingTargets(item, department);
-        const selectedId = rows.some(row => clean(row.InventoryId || row.__id) === chosen) ? chosen : '';
+        const linked = rows.filter(row => clean(row.ProcurementItemId) === key(item));
+        const selectedId = rows.some(row => clean(row.InventoryId || row.__id) === chosen) ? chosen
+          : linked.length === 1 ? clean(linked[0].InventoryId || linked[0].__id) : '';
         target.innerHTML = option('', !department ? 'Choose receiving department first' : rows.length ? 'Choose matching department item' : 'No matching department stock record')
           + rows.map(row => option(row.InventoryId || row.__id, `${itemName(row)} · ${number(row.Quantity)} ${row.Unit || 'pcs'} available`, selectedId)).join('');
         target.value = selectedId;
+        target.disabled = !rows.length;
+        node.querySelector('[data-destination-help]').textContent = department && !rows.length
+          ? can('canManage') ? 'Use Set up department items below.' : 'Ask a procurement manager to assign this item to the receiving department.'
+          : '';
       }
       function remove(itemId) {
         const node = selected.get(itemId);
@@ -350,8 +364,11 @@
         node.className = `procurement-line procurement-picked-line${withCost ? ' procurement-picked-purchase' : ''}`; node.dataset.procLine = 'yes';
         node.innerHTML = `<div class="procurement-line-info"><strong>${esc(itemName(item))}</strong><small>${esc(item.Unit || 'units')} · ${number(item.Quantity)} available centrally</small></div><label>Quantity<input type="number" data-line-quantity min="0.001" step="0.001" max="1000000000" value="${esc(draft.Quantity || '')}" aria-label="Quantity for ${esc(itemName(item))}" required></label>${withCost
           ? `<label class="procurement-picked-cost">Unit cost<input type="number" data-line-cost min="0" step="0.01" max="1000000000" value="${esc(draft.UnitCost ?? '')}" aria-label="Unit cost for ${esc(itemName(item))}" required></label>`
-          : `<label class="procurement-picked-destination">Destination stock record<select data-line-inventory aria-label="Destination stock record for ${esc(itemName(item))}" required></select></label>`}<button type="button" class="secondary" data-remove-line aria-label="Remove ${esc(itemName(item))} from ${kind}">×</button>`;
-        if (!withCost) targets(node, item, draft.InventoryId);
+          : `<label class="procurement-picked-destination">Destination stock record<select data-line-inventory aria-label="Destination stock record for ${esc(itemName(item))}" required></select><small data-destination-help></small></label>`}<button type="button" class="secondary" data-remove-line aria-label="Remove ${esc(itemName(item))} from ${kind}">×</button>`;
+        if (!withCost) {
+          targets(node, item, draft.InventoryId);
+          node.querySelector('[data-line-inventory]').addEventListener('change', sync);
+        }
         node.querySelector('[data-remove-line]').addEventListener('click', () => {
           if (busy || disposed) return;
           remove(itemId); status.textContent = ''; sync(); searchInput.focus();
@@ -383,7 +400,33 @@
       if (!withCost) form.elements.Department.addEventListener('change', () => {
         drafts.forEach(draft => { draft.InventoryId = ''; });
         selected.forEach((node, itemId) => targets(node, catalog.find(item => key(item) === itemId)));
-        status.textContent = selected.size ? 'Receiving department changed. Choose the destination stock record for each selected item again.' : '';
+        status.textContent = selected.size ? 'Review the destinations for the new receiving department.' : '';
+        sync();
+      });
+      if (prepare) prepare.addEventListener('click', async () => {
+        if (disposed || busy || form.dataset.uncertain || !can('canManage')) return;
+        const Department = form.elements.Department.value, SchoolSection = schoolSection || 'All';
+        const pending = unresolved().map(([itemId]) => catalog.find(item => key(item) === itemId));
+        for (let offset = 0; offset < pending.length; offset += assignmentBatchSize) {
+          const batch = pending.slice(offset, offset + assignmentBatchSize);
+          const payload = { Items: batch.map(item => ({ ItemId: key(item), ExpectedRevision: item.Revision })), SchoolSection, AssignedDepartments: [Department] };
+          const signature = JSON.stringify(payload);
+          if (!setupStates.has(signature)) setupStates.set(signature, {});
+          const result = await call('assignitems', payload, form, setupStates.get(signature));
+          if (!result || disposed) return;
+          for (const assignment of result.ItemAssignments) {
+            const item = batch.find(row => key(row) === assignment.ItemId);
+            const record = assignment.Records.find(row => row.Department === Department);
+            const existing = data.departmentInventory.find(row => row.Department === Department && row.InventoryId === record.InventoryId);
+            if (existing) existing.ProcurementItemId = assignment.ItemId;
+            else data.departmentInventory.push({ ...record, SchoolSection, ProcurementManaged: 'YES', ProcurementItemId: assignment.ItemId });
+            item.AssignedDepartmentsBySection = { ...item.AssignedDepartmentsBySection, [SchoolSection]: assignment.Departments };
+            item.Revision += 1;
+            targets(selected.get(assignment.ItemId), item, record.InventoryId);
+          }
+          sync();
+        }
+        form.querySelector('[role="status"]').textContent = 'Department items are ready. Review the quantities and submit the supply request.';
       });
       showChoices();
       return () => {
@@ -502,7 +545,7 @@
     }
     function requestDialog() {
       let read;
-      const form = openDialog('Request supplies', `${departmentSelect(options.department)}${input('NeededBy', 'Needed by (optional)', '', 'date')}${notes()}<p class="procurement-section-note procurement-full">Current branch${sectionSuffix()}. Select any matching items, or use Select all matches, then enter each quantity and match its existing organisation-owned department stock record with the same unit. If absent, create the department item at zero stock first.</p>${itemPickerFields()}`, (fields, form) => save('request', { ...fields, SchoolSection: schoolSection || 'All', Lines: read() }, form), 'Submit supply request');
+      const form = openDialog('Request supplies', `${departmentSelect(options.department)}${input('NeededBy', 'Needed by (optional)', '', 'date')}${notes()}<p class="procurement-section-note procurement-full">Current branch${sectionSuffix()}. Select items and enter the quantities needed. Linked department records are selected automatically.</p>${itemPickerFields()}${can('canManage') ? '<div class="procurement-full"><button type="button" data-prepare-destinations hidden>Set up department items</button><small> Setup links matching records and creates missing items at zero stock.</small></div>' : ''}`, (fields, form) => save('request', { ...fields, SchoolSection: schoolSection || 'All', Lines: read() }, form), 'Submit supply request');
       if (form) read = itemPicker(form);
     }
     function purchaseDialog() {
