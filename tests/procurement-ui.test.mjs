@@ -74,7 +74,7 @@ function fixture(overrides = {}, options = {}) {
   runInNewContext(source, { window, document, AbortController, Intl, Date, setTimeout, clearTimeout, Blob,
     URL: { createObjectURL(blob) { const url = `blob:fixture-${blobs.size}`; blobs.set(url, blob); return url; }, revokeObjectURL(url) { blobs.delete(url); } },
     FormData: class { constructor(form) { this.values = Object.entries(form.values || {}); } [Symbol.iterator]() { return this.values[Symbol.iterator](); } } });
-  const data = { ok: true, capabilities: { canManage: true, canApprove: true, canReviewRequests: true, canRequest: true, canReceive: true, canConfigure: true, canOverride: true }, schoolSection: 'Secondary', schoolSections: ['Primary', 'Secondary'],
+  const data = { ok: true, scope: { OrganisationEdition: overrides.edition || 'school', BranchId: options.branchId || 'main' }, capabilities: { canManage: true, canApprove: true, canReviewRequests: true, canRequest: true, canReceive: true, canConfigure: true, canOverride: true }, schoolSection: 'Secondary', schoolSections: ['Primary', 'Secondary'],
     items: [{ ItemId: 'rice', ItemName: 'Rice <script>', Unit: 'kg', Quantity: 90, ReorderLevel: 100 }],
     departments: [{ Key: 'kitchen', Name: 'Kitchen' }],
     departmentInventory: [{ InventoryId: 'rice-dept', Department: 'kitchen', SchoolSection: 'Secondary', ItemName: 'Rice', Unit: 'kg', Quantity: 20 }],
@@ -134,6 +134,18 @@ async function bulkFixture(overrides = {}, options = {}) {
     async choose(itemId, checked = true) { const input = choices.children.find(row => row.dataset.procBulkChoice === itemId); assert.ok(input); input.checked = checked; await choices.fire('change', input); },
     async searchItems(value) { bulk('[data-proc-bulk-search]').value = value; await bulk('[data-proc-bulk-search]').fire('input'); }
   };
+}
+
+for (const edition of ['organization', 'faith', 'school']) {
+  test(edition + ' uses its own branch wording when assigning central stock', async t => {
+    const view = await bulkFixture({ edition });
+    t.after(() => view.controller.destroy());
+    await view.selectStock('rice');
+    await view.root.fire('click', view.action('assignitems'));
+    assert.match(view.modal.innerHTML, /Current branch/);
+    assert.equal(view.modal.innerHTML.includes('School section: Secondary'), edition === 'school');
+    assert.equal(view.root.innerHTML.includes('data-proc-school-section'), edition === 'school');
+  });
 }
 
 test('central stock selections survive searching and submit all selected revisions and departments together', async t => {
