@@ -59,7 +59,9 @@ export async function planProcurementItemImport(env, user, body, scope, cap, db)
   requireCapability(cap, 'canManage');
   const mode = body.ImportMode;
   if (!['central', 'department'].includes(mode)) fail('Choose Central stock or Department balances.');
-  if (!Array.isArray(body.Rows) || !body.Rows.length || body.Rows.length > PROCUREMENT_IMPORT_LIMITS.rows) fail('Choose between 1 and 50 item rows.');
+  const limit = mode === 'central' ? PROCUREMENT_IMPORT_LIMITS.centralRows : PROCUREMENT_IMPORT_LIMITS.rows;
+  if (!Array.isArray(body.Rows) || !body.Rows.length || body.Rows.length > limit) fail(`Choose between 1 and ${limit} item rows.`);
+  if (body.PricesOnly !== undefined && (typeof body.PricesOnly !== 'boolean' || mode !== 'central')) fail('Price-only updates apply to central stock.');
   if (new TextEncoder().encode(JSON.stringify(body.Rows)).length > PROCUREMENT_IMPORT_LIMITS.requestBytes - 4096) fail('The item batch is too large. Use a smaller CSV.', 413);
   const Department = mode === 'department' ? clean(body.Department) : '', config = DEPARTMENTS[Department];
   if (mode === 'department' && !cap.departments.includes(Department)) fail('Choose an enabled receiving department.', 403);
@@ -101,7 +103,19 @@ export async function planProcurementItemImport(env, user, body, scope, cap, db)
       await Promise.all(pending);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(4, normalizedRows.length) }, prefetch));
+  if (mode === 'central' && db.getMany) {
+    const valid = normalizedRows.filter(entry => !entry.errors.length).map(entry => entry.row);
+    const prime = async (collection, ids) => {
+      const unique = [...new Set(ids)];
+      const records = await db.getMany(env, collection, unique);
+      if (records.length !== unique.length) fail('Could not load all central stock records. Retry the preview.', 503);
+      unique.forEach((id, index) => gets.set(`${collection}/${id}`, records[index]));
+    };
+    await Promise.all([
+      prime('procurementItems', await Promise.all(valid.map(row => procurementItemId(scope, row)))),
+      prime('procurementOperations', await Promise.all(valid.map(async row => (await procurementIdentityClaim(scope, 'central', row)).documentId)))
+    ]);
+  } else await Promise.all(Array.from({ length: Math.min(4, normalizedRows.length) }, prefetch));
   const rows = [], planned = new Map(), seen = new Map(), targets = new Map(), snapshots = [], centralStaged = new Set(), openingMovements = [];
   const add = (collectionPath, documentId, data, previous = null) => {
     const path = `${collectionPath}/${documentId}`;
@@ -133,12 +147,29 @@ export async function planProcurementItemImport(env, user, body, scope, cap, db)
       if (candidates.size > 1) fail('More than one central item matches. Review existing catalogue duplicates before importing.');
       const existing = [...candidates.values()][0];
       if (existing && (!sameScope(existing, scope) || vendorOwned(existing))) fail('This item conflicts with existing or vendor-owned central stock; no ownership is changed.');
-      if (existing && !equal(centralValues(existing), centralValues(row))) fail('An existing central item has different details. Edit or review that item separately; imports never overwrite it.');
+      if (body.PricesOnly && !existing) fail('No matching central item. Check the item code, name and unit before updating prices.');
+      const pricing = mode === 'central' && (row.SellingPrice !== null || row.OpeningUnitCost !== null || body.PricesOnly);
+      if (existing && (pricing ? ['ItemName','ItemCode','Unit'].some(field => key(existing[field]) !== key(row[field]))
+        : !equal(centralValues(existing), centralValues(row)))) fail('An existing central item has different details. Check the item name, code and unit.');
       const ItemId = existing?.ItemId || existing?.__id || proposedId;
       report.ItemId = ItemId;
       const pendingCentral = planned.get(`procurementItems/${ItemId}`);
       if (pendingCentral && !equal(centralValues(pendingCentral.data), centralValues(row))) fail('Two uploaded rows use the same central item code and unit with conflicting details.');
       if (mode === 'central' && existing) {
+        const changes = {};
+        for (const field of ['SellingPrice', 'OpeningUnitCost']) {
+          if (row[field] !== null && (existing[field] == null || Number(existing[field]) !== row[field])) changes[field] = row[field];
+        }
+        if (Object.keys(changes).length) {
+          report.centralAction = 'price';
+          report.PreviousSellingPrice = existing.SellingPrice ?? null;
+          report.SellingPrice = row.SellingPrice ?? existing.SellingPrice ?? null;
+          report.PreviousOpeningUnitCost = existing.OpeningUnitCost ?? null;
+          report.OpeningUnitCost = row.OpeningUnitCost ?? existing.OpeningUnitCost ?? null;
+          report.message = 'Update pricing only. Opening quantity is ignored.';
+          add('procurementItems', ItemId, { ...plain(existing), ...changes, Revision: Number(existing.Revision || 0) + 1 }, existing);
+          continue;
+        }
         report.status = 'skip'; report.message = 'Matching central item already exists; its stock and details are unchanged. QuantityAvailable is not added or applied again.';
         snapshots.push({ ItemId, version: existing.__updateTime }); continue;
       }
@@ -183,12 +214,14 @@ export async function planProcurementItemImport(env, user, body, scope, cap, db)
         snapshots.push({ ItemId, version: existing.__updateTime });
       } else if (!centralStaged.has(ItemId)) {
         add('procurementItems', ItemId, { ItemId, ItemName: row.ItemName, ItemCode: row.ItemCode, Unit: row.Unit,
-          Category: row.Category, ReorderLevel: row.ReorderLevel, Quantity: mode === 'central' ? row.QuantityAvailable : 0, OwnershipType: 'Organisation' });
+          Category: row.Category, ReorderLevel: row.ReorderLevel, Quantity: mode === 'central' ? row.QuantityAvailable : 0, OwnershipType: 'Organisation',
+          ...(mode === 'central' && row.OpeningUnitCost !== null ? { OpeningUnitCost: row.OpeningUnitCost } : {}),
+          ...(mode === 'central' && row.SellingPrice !== null ? { SellingPrice: row.SellingPrice } : {}) });
         centralStaged.add(ItemId);
       }
       if (mode === 'department') add(config.Collection, InventoryId, { ...scope, SchoolSection, ItemName: existing?.ItemName || row.ItemName,
         Unit: existing?.Unit || row.Unit, ItemCode: row.ItemCode, ...(config.StoreType ? { StoreType: config.StoreType } : {}),
-        Category: row.Category || 'General Item', ReorderLevel: row.ReorderLevel, Quantity: row.QuantityAvailable, Price: row.Price ?? 0, Notes: row.Notes,
+        Category: row.Category || 'General Item', ReorderLevel: row.ReorderLevel, Quantity: row.QuantityAvailable, Price: row.Price ?? (Department === 'organizationStore' ? existing?.SellingPrice : null) ?? 0, Notes: row.Notes,
         Active: 'YES', ProcurementManaged: 'YES', ProcurementItemId: ItemId, OwnershipType: 'Organisation' });
       for (const claim of claims) add('procurementOperations', claim.documentId, claim.data);
       report.OpeningQuantity = row.QuantityAvailable;
@@ -209,7 +242,8 @@ export async function planProcurementItemImport(env, user, body, scope, cap, db)
     newCentral: [...planned.values()].filter(row => row.collectionPath === 'procurementItems' && !row.previous).length,
     newDepartment: [...planned.values()].filter(row => row.collectionPath !== 'procurementItems' && row.collectionPath !== 'procurementOperations').length };
   const writes = [...planned.values()];
-  const PreviewFingerprint = await digest(JSON.stringify({ scope, mode, Department, SchoolSection, rows, snapshots,
+  if (mode === 'central') summary.updatedPrices = rows.filter(row => row.centralAction === 'price').length;
+  const PreviewFingerprint = await digest(JSON.stringify({ scope, mode, pricesOnly: body.PricesOnly === true, Department, SchoolSection, rows, snapshots,
     writes: writes.map(({ collectionPath, documentId, data, previous }) => ({ collectionPath, documentId, data, updateTime: previous?.__updateTime || '' })) }));
   return { preview: { ok: true, canImport: summary.ready > 0 && summary.errors === 0, rows, summary, PreviewFingerprint }, writes, openingMovements, mode, Department, SchoolSection };
 }

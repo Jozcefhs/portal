@@ -59,7 +59,7 @@ function fixture(overrides = {}, options = {}) {
   modalForm.querySelector = selector => importNodes.get(selector) || pickerNodes.get(selector) || bulkNodes.get(selector) || progress;
   let departmentChoices = [];
   modalForm.querySelectorAll = selector => selector === '[data-proc-assign-department]' ? departmentChoices : selector === '[data-proc-assign-department]:checked' ? departmentChoices.filter(input => input.checked) : selector === '[data-proc-import-source]' ? [importNodes.get('[data-proc-import-csv]'), importNodes.get('[data-proc-import-file]')] : selector === 'button, input, select, textarea' ? [...importNodes.values(), ...pickerNodes.values(), ...bulkNodes.values(), ...bulkChoices.children, ...choices.children, ...departmentChoices, ...holder.children.flatMap(line => line.querySelectorAll()), modalForm.elements.Department].filter(Boolean) : [];
-  modalForm.elements = { Department: element(), ItemCode: element(), Discrepancy: { checked: false } };
+  modalForm.elements = { Department: element(), ItemCode: element(), PricesOnly: element(), Discrepancy: { checked: false } };
   const modal = element(); modal.querySelector = () => modalForm;
   let modalMarkup = '';
   Object.defineProperty(modal, 'innerHTML', { get: () => modalMarkup, set(value) {
@@ -947,8 +947,8 @@ test('stock and reorder figures are centred under their headers while purchase a
 
 const importRow = { RowNumber: 2, ItemName: 'Sugar <test>', Unit: 'kg', ItemCode: 'SUGAR', ReorderLevel: '5', QuantityAvailable: '20.125' };
 const importModule = {
-  PROCUREMENT_IMPORT_LIMITS: { rows: 50, bytes: 65536 },
-  PROCUREMENT_IMPORT_COLUMNS: { central: ['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable'], department: ['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable', 'Notes'] },
+  PROCUREMENT_IMPORT_LIMITS: { rows: 50, centralRows: 100, bytes: 65536 },
+  PROCUREMENT_IMPORT_COLUMNS: { central: ['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable','SellingPrice'], department: ['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable', 'Notes'] },
   parseProcurementItemCsv: () => [importRow], normalizeProcurementImportRow: row => ({ row, errors: [] })
 };
 const readyPreview = { ok: true, canImport: true, PreviewFingerprint: 'checked-records-v1', summary: { total: 1, ready: 1, skipped: 0, errors: 0, newCentral: 1, newDepartment: 1 }, rows: [{ ...importRow, status: 'ready', errors: [] }] };
@@ -1016,6 +1016,25 @@ for (const mode of ['central', 'department']) test(`${mode}: downloaded CSV temp
   const csv = await view.downloads[0].blob.text(), columns = csv.trim().replace(/^\uFEFF/, '').split(',');
   assert.deepEqual(columns, importer.PROCUREMENT_IMPORT_COLUMNS[mode]);
   assert.ok(columns.includes('QuantityAvailable')); assert.ok(!columns.includes('Price'));
+  assert.equal(columns.includes('SellingPrice'),mode === 'central');
+  view.controller.destroy();
+});
+
+test('central price-only preview shows the price change and confirms the same price-only request', async () => {
+  const importer = await import('../js/procurement-item-import.js');
+  const view = await importFixture('central', importer);
+  assert.match(view.modal.innerHTML,/Update existing prices only/);
+  view.modalForm.elements.PricesOnly.checked = true;
+  view.importNodes.get('[data-proc-import-csv]').value = 'ItemName,Unit,SellingPrice\nCable,metre,15.50';
+  view.preview({...readyPreview, summary:{...readyPreview.summary,newCentral:0,updatedPrices:1},
+    rows:[{RowNumber:2,ItemName:'Cable',Unit:'metre',status:'ready',centralAction:'price',PreviousSellingPrice:10,OpeningQuantity:0}]});
+  await view.importNodes.get('[data-proc-import-preview]').fire('click');
+  assert.equal(view.calls.at(-1).payload.PricesOnly,true);
+  const html = view.importNodes.get('[data-proc-import-results]').innerHTML;
+  assert.match(html,/10\.00 → .*15\.50/);
+  view.importNodes.get('[data-proc-import-confirm]').checked = true;
+  await view.modalForm.fire('submit');
+  assert.equal(view.calls.find(call=>call.action === 'importitems').payload.PricesOnly,true);
   view.controller.destroy();
 });
 
@@ -1030,8 +1049,8 @@ test('central CSV previews available quantities and confirms opening stock witho
   const html = view.importNodes.get('[data-proc-import-results]').innerHTML;
   assert.match(html, /Available quantity/); assert.match(html, /20\.125/); assert.match(html, /new central items; skipped balances remain unchanged/);
   assert.doesNotMatch(html, /New central stock balances: 0|Price \(optional\)/);
-  assert.equal(view.importNodes.get('button[type="submit"]').textContent, 'Create items with opening stock');
-  assert.match(view.progress.textContent, /with their opening quantities/);
+  assert.equal(view.importNodes.get('button[type="submit"]').textContent, 'Apply reviewed import');
+  assert.match(view.progress.textContent, /apply the changes/);
   await view.modalForm.fire('submit'); assert.equal(view.calls.at(-1).action, 'previewitemimport');
   view.importNodes.get('[data-proc-import-confirm]').checked = true;
   await view.modalForm.fire('submit');

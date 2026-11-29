@@ -86,6 +86,29 @@ test('ordinary counter sale uses server pricing and strips management or payment
   await assert.rejects(f.act('sell',{...payload,Method:'Credit'}));
 });
 
+test('POS sales require a terminal reference and keep the method and reference on both receipt paths', async () => {
+  const f=fixture();
+  const Method='POS / Card', Reference='TERM-0042';
+  const payload={RequestId:crypto.randomUUID(),Method,Reference,Items:[{InventoryDocumentId:'wire',Quantity:1}]};
+  const receiptFields={PaymentMethod:Method,PaymentReference:Reference};
+  f.io.recordManualOrganizationCommerceSale=async(_,section,sale)=>{
+    assert.equal(sale.PaymentMethod,Method);
+    assert.equal(sale.PaymentReference,Reference);
+    return {sale:{...paid,...receiptFields}};
+  };
+  f.io.tradeCounter=async(_,staff,sale)=>{
+    assert.equal(sale.Method,Method);
+    assert.equal(sale.Reference,Reference);
+    return {quote:{...paid,...receiptFields}};
+  };
+  for(const SpecialItems of [false,true]) {
+    await assert.rejects(f.act('sell',{...payload,SpecialItems,Reference:' '}),{status:400});
+    const {sale}=await f.act('sell',{...payload,SpecialItems});
+    assert.equal(sale.PaymentMethod,Method);
+    assert.equal(sale.PaymentReference,Reference);
+  }
+});
+
 test('optional locations can be entered, moved, independently cleared or omitted by an older client', () => {
   const item = { ...storeLocationFields({ StoreArea: ' Cable aisle ', ShelfBin: ' Rack 3 ' }) };
   assert.equal(storeLocationLabel(item), 'Cable aisle / Rack 3');

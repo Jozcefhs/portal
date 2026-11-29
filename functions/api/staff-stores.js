@@ -1,3 +1,4 @@
+import { loadStoreProfit } from '../lib/store-profit.js';
 import { historyDateRange, loadDatedHistory } from '../lib/history-date-range.js';
 import { listBranchCollection } from '../lib/branch-reads.js';
 import { withVendorStorePolicy } from '../lib/vendor-store-policy.js';
@@ -71,6 +72,10 @@ export async function onRequestPost(context) {
     }
     const storeType = storeForSection(section);
     const action = lower(body.action || 'list');
+    if (action === 'profitreport' && section === 'organizationStore') {
+      const report = await loadStoreProfit(env, user, body.HistoryDateRange || {});
+      return Response.json({ok:true, report}, {headers:{'Cache-Control':'no-store'}});
+    }
     if (action === 'tradecounter') {
       if (section !== 'organizationStore') throw Object.assign(new Error('Choose Inventory & Sales.'), { status:403 });
       const result = await tradeCounter(env,user,body);

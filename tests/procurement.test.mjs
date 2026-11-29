@@ -85,6 +85,28 @@ function fixture(edition = 'school') {
     item, purchase, receivePurchase, stocked, requisition, issue, receive, setConflict: value => conflict = value, loseResponse: () => loseResponse = true };
 }
 
+test('organisation store receives the latest imported selling price once without reapplying central opening stock', async () => {
+  const f = fixture('organization');
+  const Rows = [{ ItemName:'Medical supply', ItemCode:'SUP', Unit:'pcs', QuantityAvailable:25, SellingPrice:'31.75' }];
+  const importRows = async (PricesOnly) => {
+    const payload = { ImportMode:'central', Rows, PricesOnly };
+    const { PreviewFingerprint } = await f.command('previewitemimport', payload);
+    return f.command('importitems', { ...payload, PreviewFingerprint });
+  };
+  const created = await importRows(false), item = created.importedItems[0].ItemId;
+  const request = await f.requisition(item, 4), { TransferId } = await f.issue(request, item, 4);
+  Rows[0].SellingPrice = '42.50';
+  const updated = await importRows(true);
+  assert.equal(updated.summary.updatedPrices, 1);
+  assert.equal(f.get(C.items, item).Quantity, 21);
+  const receipt = { RequestId:'one-priced-delivery', ExpectedRevision:1 };
+  await f.receive(TransferId, item, 4, receipt);
+  assert.equal((await f.receive(TransferId, item, 4, receipt)).replayed, true);
+  const target = f.get('storeItems','department-item');
+  assert.equal(target.Quantity, 11);
+  assert.equal(target.Price, 42.5);
+});
+
 function largeSelection(f, count = 110) {
   return Array.from({ length: count }, (_, i) => {
     const ItemId = `bulk-${i}`, InventoryId = `target-${i}`, ItemName = `Supply ${i}`;

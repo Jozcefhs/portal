@@ -5396,6 +5396,7 @@ function bindProcurementDepartmentShortcut(section) {
 function renderStaffStore(section, store) {
   const organisationStore = section === 'organizationStore';
   const tradeEnabled = organisationStore && resolveDashboardEdition(currentUser || {}) === 'organization';
+  const showProfit = tradeEnabled && ['Super Admin','Director','Executive Director'].includes(currentUser?.role);
   const label = organisationStore ? 'Organisation Store' : (section === 'bookstore' ? 'Bookstore' : 'Uniform Store');
   const storeAudience = organisationStore ? 'customers and storekeepers' : 'parents and storekeepers';
   const categories = store.categories || [];
@@ -5405,6 +5406,7 @@ function renderStaffStore(section, store) {
     <div class="workflow-intro"><div><p class="eyebrow">${organisationStore ? 'Retail operations' : 'School store'}</p><h2>${label}</h2><p class="muted">List items and prices, monitor paid orders, and record collection.</p></div></div>
     ${organisationStore ? renderOrganizationCommerceWorkspace(section, store) : ''}
     ${tradeEnabled ? '<section class="config-card" id="tradeCounter"></section>' : ''}
+    ${showProfit ? '<section class="config-card" id="storeProfit"><h3>Branch profit</h3><form class="workflow-form"><label>From <input type="date" name="from" required></label><label>To <input type="date" name="to" required></label><button>View profit</button></form><div role="status"></div></section>' : ''}
     <section class="config-card" id="staffStoreItemWorkspace">
       <header class="config-card-heading"><div><small>Inventory setup</small><h3>Add or update an item</h3><p>Define how this product appears to ${storeAudience}.</p></div>${!organisationStore ? '<button type="button" data-batch-upload-items>Batch upload items</button>' : ''}</header>
     <form id="staffStoreItemForm" class="workflow-form workflow-form-grid config-form"><input type="hidden" name="ItemId">
@@ -5453,12 +5455,34 @@ function renderStaffStore(section, store) {
     }).join('') : '<p class="muted">No paid orders yet.</p>'}</div></section>`;
   mountWorkspaceTabs(section, [
     { key: 'sales', label: organisationStore ? 'Point of sale' : 'Sales', icon: '\u{1F6D2}', nodes: document.getElementById('organizationCommercePOS') },
+    ...(showProfit ? [{key:'profit',label:'Profit',nodes:document.getElementById('storeProfit')}] : []),
     ...(tradeEnabled ? [{key:'trade',label:'Trade counter',nodes:document.getElementById('tradeCounter')}] : []),
     ...(organisationStore ? [{ key: 'transfers', label: 'Transfer verification', icon: '\u{1F50E}', nodes: document.getElementById('organizationStoreDirectTransferVerification') }] : []),
     { key: 'items', label: 'Items', icon: '\u25A6', count: (store.items || []).length, nodes: [document.getElementById('staffStoreItemWorkspace'), workspaceTableNodes(`${label} Items`)] },
     { key: 'categories', label: 'Categories', icon: '\u{1F5C2}', count: categories.length, nodes: document.getElementById('staffStoreCategoryWorkspace') },
     { key: 'orders', label: 'Orders & collection', icon: '\u2713', count: (store.orders || []).length, nodes: document.getElementById('staffStoreOrdersWorkspace') }
   ]);
+  if (showProfit) {
+    const panel = document.getElementById('storeProfit'), form = panel.querySelector('form'), output = panel.querySelector('[role=status]');
+    const today = new Date().toISOString().slice(0,10);
+    form.elements.from.value = today.slice(0,7) + '-01'; form.elements.to.value = today;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const button = form.querySelector('button');
+      button.disabled = true; output.textContent = 'Loading profit…';
+      try {
+        const response = await staffFetch('/api/staff-stores',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({section,action:'profitreport',HistoryDateRange:{fromDate:form.elements.from.value,toDate:form.elements.to.value}})});
+        const result = await response.json();
+        if (!response.ok || !result.ok) throw Error(result.message || 'Could not load profit.');
+        const report = result.report, amount = value => value == null ? 'Incomplete' : escapeHtml(money(value));
+        output.innerHTML = '<h4>Net profit for the period: '+amount(report.net)+'</h4><p>Posted branch income: '+amount(report.income)+' · Expenses excluding merchandise cost: '+amount(report.expenses)+'</p>'
+          +report.issues.map(issue=>'<p>'+escapeHtml(issue)+'</p>').join('')+'<h4>Gross profit by item</h4>'
+          +(report.items.length ? '<table><thead><tr><th>Organisation-owned item</th><th>Sales</th><th>Cost of goods sold</th><th>Gross profit</th></tr></thead><tbody>'
+            +report.items.map(row=>'<tr><td>'+escapeHtml([row.code,row.name].filter(Boolean).join(' · '))+'</td><td>'+amount(row.sales)+'</td><td>'+amount(row.cost)+'</td><td>'+amount(row.gross)+'</td></tr>').join('')+'</tbody></table>' : '<p>No organisation-owned items sold in this period.</p>');
+      } catch (error) { output.textContent = error.message; } finally { button.disabled = false; }
+    };
+  }
   if (tradeEnabled) {
     const panel = document.getElementById('tradeCounter');
     import('./trade-counter.js').then(({mountTradeCounter,tradeCounterForm}) => {
@@ -21659,7 +21683,7 @@ function renderSection(active) {
     host.className = 'config-card';
     panelEl.replaceChildren(host);
     if (!(currentUser.allowedSections || []).includes(active)) return;
-    import('./sales-counter.js?v=20261129-pickup-pin').then(({mountSalesCounter})=>{
+    import('./sales-counter.js?v=20261129-counter-pos').then(({mountSalesCounter})=>{
       if (host.isConnected) return mountSalesCounter(host,active,async payload=>{
         const response = await staffFetch('/api/staff-sales-counter',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,section:active})});
         const result = await response.json();

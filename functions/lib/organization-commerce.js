@@ -1,3 +1,4 @@
+import { saleCostWrites } from './store-cost.js';
 import { storeLocationLabel } from './store-location.js';
 import { usesCollectionPin } from './store-collection-pin.js';
 import { listBranchCollection } from './branch-reads.js';
@@ -600,6 +601,7 @@ export async function recordManualOrganizationCommerceSale(env, section, body = 
   await batchUpsertDocuments(env, [
     ...vendorPosting.writes,
     ...inventoryWrites(section, cart, inventory, timestamp),
+    ...await saleCostWrites(env, sale, inventory),
     ...movementWrites(section, sale, timestamp),
     {
       collectionPath: COMMERCE_CONFIG.organizationStore.sales,
@@ -635,7 +637,7 @@ export async function preparePaidCommerceInventoryCompletion(env, saleNo, user, 
   const section = clean(sale.SaleType), inventory = await scopedInventory(env, section, user);
   const updated = {...withoutMetadata(sale), InventoryStatus:'Deducted', InventoryIssue:'', InventoryReviewedAt:timestamp,
     InventoryReviewedBy:clean(user.displayName || user.username), UpdatedAt:timestamp};
-  return {sale:updated, writes:[...inventoryWrites(section,sale.Items || [],inventory,timestamp), ...movementWrites(section,sale,timestamp),
+  return {sale:updated, writes:[...await saleCostWrites(env, sale, inventory), ...inventoryWrites(section,sale.Items || [],inventory,timestamp), ...movementWrites(section,sale,timestamp),
     {collectionPath:COMMERCE_CONFIG.organizationStore.sales,documentId:safeId(saleNo),data:updated,updateTime:clean(sale.__updateTime)}]};
 }
 
@@ -859,6 +861,7 @@ export async function finalizeOnlineOrganizationCommerceSale(env, intent = {}, s
       await batchUpsertDocuments(env, [
         ...vendorPosting.writes,
         ...stockWrites,
+        ...(stockWrites.length ? await saleCostWrites(env, paidSale, inventory) : []),
         ...(stockWrites.length ? movementWrites(section, paidSale, timestamp) : []),
         {
           collectionPath: COMMERCE_CONFIG.organizationStore.sales,

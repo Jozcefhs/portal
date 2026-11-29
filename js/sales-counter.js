@@ -5,8 +5,8 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
       <div class="commerce-product-list" data-products></div><p data-catalogue-status role="status"></p>
       <button type="button" data-refresh>Refresh catalogue</button></section>
     <form data-sale class="commerce-cart workflow-form"><h3>Current sale</h3><ul data-cart></ul>
-      <label>Customer<input name="customer" placeholder="Walk-in customer"></label><label>Payment method<select name="method"><option>Cash</option><option>Bank Transfer</option></select></label>
-      <label data-bank hidden>Bank payment reference<input name="reference"></label>
+      <label>Customer<input name="customer" placeholder="Walk-in customer"></label><label>Payment method<select name="method"><option>Cash</option><option>Bank Transfer</option><option>POS / Card</option></select></label>
+      <label data-payment-reference hidden>Bank or POS reference<input name="reference" maxlength="140" disabled></label>
       <button type="submit">Complete sale</button>
     </form></div><div data-receipt></div>
     ${section==='organizationStore'?`<section aria-label="QR collections"><h3>Paid QR purchases awaiting collection</h3>
@@ -110,7 +110,12 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
   }
   search.oninput=filterCards;
   if(orderSearch) orderSearch.oninput=drawOrders;
-  fields.method.onchange=()=>{const bank=fields.method.value==='Bank Transfer';host.querySelector('[data-bank]').hidden=!bank;fields.reference.required=bank;};
+  fields.method.onchange=()=>{
+    const needsReference=fields.method.value!=='Cash';
+    host.querySelector('[data-payment-reference]').hidden=!needsReference;
+    fields.reference.required=needsReference;
+    fields.reference.disabled=!needsReference;
+  };
   host.querySelector('[data-lookup] input')?.addEventListener('input',()=>{purchase=null;host.querySelector('[data-order]').replaceChildren();});
   host.onclick=e=>{
     const b=e.target.closest('button');if(!b || b.type==='submit' && b.closest('form')) return;
@@ -143,7 +148,7 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
     run(async()=>{
       if(e.target===form) {
         if(!cart.length) throw Error('Add an item first.');
-        const r=await request({action:'sell',RequestId:requestId,Method:fields.method.value,CustomerName:fields.customer.value,Reference:fields.reference.value,
+        const r=await request({action:'sell',RequestId:requestId,Method:fields.method.value,CustomerName:fields.customer.value,Reference:fields.reference.disabled?'':fields.reference.value.trim(),
           Items:cart.map(({InventoryDocumentId,Quantity,Unit})=>({InventoryDocumentId,Quantity,Unit})),
           Serials:cart.map(l=>l.Serials),SpecialItems:cart.some(l=>l.TradeMode==='cable' || l.TradeMode==='serial')});
         lastSale=r.sale;requestId=crypto.randomUUID();cart.length=0;form.reset();fields.method.onchange();drawCart();

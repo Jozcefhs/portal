@@ -109,15 +109,15 @@ export async function salesCounter(env,user,body,io=db) {
     await saveHandoverFields(issue);
     return {sale:receipt({...row,...issue}),alreadyIssued:false};
   }
-  if(!/^[a-f0-9-]{36}$/i.test(body.RequestId) || !['Cash','Bank Transfer'].includes(body.Method)) fail('Choose cash or bank and start a valid sale.');
+  if(!/^[a-f0-9-]{36}$/i.test(body.RequestId) || !['Cash','Bank Transfer','POS / Card'].includes(body.Method)) fail('Choose Cash, Bank Transfer or POS / Card and start a valid sale.');
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([branch,user.username,section,body.RequestId])))),n=>n.toString(16).padStart(2,'0')).join('');
   const id='POS-'+hash.slice(0,32);
   if(!Array.isArray(body.Items) || !body.Items.length || body.Items.length>30) fail('Choose the items to sell.');
   const customer=text(body.CustomerName)||'Walk-in customer', reference=text(body.Reference);
-  if(customer.length>240 || reference.length>140 || (body.Method==='Bank Transfer' && !reference)) fail('Check the customer and payment reference.');
+  if(customer.length>240 || reference.length>140 || (body.Method!=='Cash' && !reference)) fail('Check the customer and payment reference.');
   if(section==='organizationStore' && body.SpecialItems===true) {
     const result=await io.tradeCounter(env,user,{Operation:'counterSale',QuoteNo:id,CustomerName:customer,Items:body.Items,
-      Serials:body.Serials,Reference:reference,Method:body.Method==='Cash'?'Cash':'Bank'});
+      Serials:body.Serials,Reference:reference,Method:body.Method==='Bank Transfer'?'Bank':body.Method});
     return {sale:receipt({...result.quote,SaleDate:result.quote.CreatedAt,PaymentStatus:'Paid',PaymentMethod:result.quote.PaymentMethod,PaymentReference:result.quote.PaymentReference,Department:'Organisation Store'})};
   }
   const payload={Items:body.Items,SaleRequestId:id,CustomerName:customer,PaymentMethod:body.Method,PaymentReference:reference};

@@ -85,7 +85,7 @@ test('CSV parser and shared row validation fail closed on forged stock/ownership
   for (const csv of ['ItemName,Unit,Quantity\nX,pcs,50', 'ItemName,Unit,VendorId\nX,pcs,vendor', 'ItemName,Unit,unit\nX,pcs,pcs',
     'ItemName\nX', 'ItemName,Unit\n"X,pcs', 'ItemName,Unit\n"X"junk,pcs', 'ItemName,Unit\nX,pcs,extra'])
     assert.throws(() => parseProcurementItemCsv(csv, 'central'));
-  assert.throws(() => parseProcurementItemCsv(`ItemName,Unit\n${Array.from({ length: 51 }, (_, i) => `Item${i},pcs`).join('\n')}`, 'central'), /50/);
+  assert.throws(() => parseProcurementItemCsv(`ItemName,Unit\n${Array.from({ length: 101 }, (_, i) => `Item${i},pcs`).join('\n')}`, 'central'), /100/);
   assert.throws(() => parseProcurementItemCsv('X'.repeat(PROCUREMENT_IMPORT_LIMITS.bytes + 1), 'central'), /64 KB/);
   for (const extra of [{ Quantity: 0 }, { VendorId: '' }, { BranchId: 'other' }, { ItemName: {} }, { Unit: [] }, { ReorderLevel: false },
     { ReorderLevel: -1 }, { ReorderLevel: '1e3' }, { ReorderLevel: '1,000' }, { ReorderLevel: '.1' }, { ReorderLevel: '0.0001' },
@@ -217,7 +217,7 @@ test('central-only upload retains existing single-item IDs and never creates dep
 });
 
 test('central template includes QuantityAvailable and older files default to zero', () => {
-  assert.deepEqual(PROCUREMENT_IMPORT_COLUMNS.central, ['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable']);
+  assert.deepEqual(PROCUREMENT_IMPORT_COLUMNS.central, ['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable', 'SellingPrice', 'OpeningUnitCost']);
   for (const csv of ['ItemName,Unit\nSoap,pcs', 'ItemName,Unit,QuantityAvailable\nSoap,pcs,']) {
     const normalized = normalizeProcurementImportRow(parseProcurementItemCsv(csv, 'central')[0], 'central');
     assert.deepEqual(normalized.errors, []); assert.equal(normalized.row.QuantityAvailable, 0);
@@ -248,6 +248,34 @@ for (const edition of ['school', 'faith', 'organization']) test(`${edition}: cen
     await assert.rejects(f.run(f.importBody(repeated, preview))); assert.equal(f.get(C.items, item.ItemId).Quantity, 7);
   }
   assert.equal(f.commits.length, 1); assert.equal(f.list(C.movements).length, 1);
+});
+
+test('one 100-item file updates reviewed prices, respects blank and zero and preserves stock', async () => {
+  const f = fixture('organization');
+  const csv = 'ItemName,ItemCode,Unit,QuantityAvailable,SellingPrice\n' + Array.from({length:100}, (_,i) => `Cable ${i},C${i},metre,12,35.50`).join('\n');
+  const rows = parseProcurementItemCsv(csv,'central');
+  const body = { ImportMode:'central', Rows:rows };
+  await f.save(body);
+  const priceFile = { ...body, PricesOnly:true, Rows:rows.map((row,i) => ({...row, QuantityAvailable:'800', SellingPrice:i===0?'':i===1?'0':'40.25'})) };
+  const reviewed = await f.preview(priceFile);
+  assert.equal(reviewed.summary.updatedPrices,99);
+  assert.equal(reviewed.summary.skipped,1);
+  assert.ok(reviewed.rows.every(r => r.OpeningQuantity === 0));
+  const command = f.importBody(priceFile,reviewed);
+  await f.run(command);
+  assert.equal((await f.run(command)).replayed,true);
+  const saved = f.list(C.items);
+  assert.equal(saved.length,100);
+  assert.ok(saved.every(row => row.Quantity === 12));
+  assert.equal(saved.find(row => row.ItemCode === 'C0').SellingPrice,35.5);
+  assert.equal(saved.find(row => row.ItemCode === 'C1').SellingPrice,0);
+  assert.equal(saved.find(row => row.ItemCode === 'C2').SellingPrice,40.25);
+  assert.deepEqual(f.list(C.movements).at(-1).Lines,[]);
+  assert.equal((await f.preview(priceFile)).canImport,false);
+  for (const change of [{ItemCode:'UNKNOWN'}, {Unit:'coil'}, {SellingPrice:'1.234'}, {SellingPrice:'-2'}]) {
+    const invalid = {...priceFile, Rows:[{...rows[0], ...change}]};
+    assert.equal((await f.preview(invalid)).canImport,false);
+  }
 });
 
 test('mixed central re-upload skips existing stock and creates only genuinely new items', async () => {
@@ -468,4 +496,27 @@ test('literal route uses streamed bounded JSON and rejects missing or deceptive 
   await assert.rejects(readProcurementJsonBody({ headers: new Headers({ 'Content-Length': '2' }), body }), error => error.status === 413);
   assert.equal(cancelled, true);
   await assert.rejects(readProcurementJsonBody({ headers: new Headers({ 'Content-Length': '999999' }), body: null }), error => error.status === 413);
+});
+
+test('100 demo cost updates preserve every SKU, quantity and movement on replay', async () => {
+  const f = fixture('organization');
+  const csv = await readFile(new URL('../Electrical-Central-Stock-100-Demo-Prices-and-Costs.csv',import.meta.url),'utf8');
+  const rows = parseProcurementItemCsv(csv,'central');
+  assert.equal(new Set(rows.map(r=>r.ItemCode)).size,100);
+  assert.ok(rows.every(r=>Number(r.OpeningUnitCost)>0 && Number(r.OpeningUnitCost)<Number(r.SellingPrice)));
+  await f.save({ImportMode:'central',Rows:rows.map(({OpeningUnitCost,...r})=>r)});
+  const stock = () => f.list(C.items).map(r=>[r.ItemId,r.Quantity]);
+  const movementLines=()=>f.list(C.movements).flatMap(row=>row.Lines);
+  const before=stock(), movements=movementLines();
+  const payload={ImportMode:'central',PricesOnly:true,Rows:rows};
+  const preview=await f.preview(payload);
+  assert.equal(preview.summary.updatedPrices,100);
+  const command=f.importBody(payload,preview);
+  await f.run(command);
+  assert.equal((await f.run(command)).replayed,true);
+  assert.equal((await f.preview(payload)).summary.skipped,100);
+  assert.deepEqual(stock(),before);
+  assert.deepEqual(movementLines(),movements);
+  for (const r of f.list(C.items)) assert.equal(r.OpeningUnitCost,Number(rows.find(x=>x.ItemCode===r.ItemCode).OpeningUnitCost));
+  for (const OpeningUnitCost of ['-1','1.234','bad']) assert.ok(normalizeProcurementImportRow({...rows[0],OpeningUnitCost},'central').errors.length);
 });

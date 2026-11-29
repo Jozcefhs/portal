@@ -67,7 +67,7 @@ export async function planDepartmentAssignments(env, user, scope, cap, body, ite
     } else {
       add(config.Collection, InventoryId, { ...scope, SchoolSection, ItemName: item.ItemName, ItemCode: item.ItemCode, Unit: item.Unit,
         ...(config.StoreType ? { StoreType: config.StoreType } : {}), Category: item.Category || 'General Item',
-        Quantity: 0, Price: 0, ReorderLevel: item.ReorderLevel || 0, Active: 'YES', Notes: '',
+        Quantity: 0, Price: (Department === 'organizationStore' ? item.SellingPrice : null) ?? 0, ReorderLevel: item.ReorderLevel || 0, Active: 'YES', Notes: '',
         LastUpdated: now, UpdatedAt: now, UpdatedBy: clean(user.username).toLowerCase(),
         ProcurementManaged: 'YES', ProcurementItemId: item.ItemId, OwnershipType: 'Organisation' });
     }

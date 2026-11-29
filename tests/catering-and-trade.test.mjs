@@ -117,3 +117,18 @@ test('a paid counter sale issues measured cable and serial goods atomically and 
   assert.equal(f.rows.get('storeItems/cab').Quantity,99.0856);
   const version=f.version();await f.trade('counterSale',inputs);assert.equal(f.version(),version);
 });
+
+test('a POS cable sale stores its terminal reference and replay preserves stock',async()=>{
+  const f=fixture();
+  const inputs={Method:'POS / Card',CustomerName:'Walk-in',Items:[{InventoryDocumentId:'cab',Unit:'yard',Quantity:1}]};
+  await assert.rejects(f.trade('counterSale',inputs),/reference/i);
+  inputs.Reference='TERMINAL-0001';
+  const {quote}=await f.trade('counterSale',inputs);
+  const sale=f.rows.get('organizationCommerceSales/'+quote.SaleNo);
+  assert.equal(sale.PaymentMethod,'POS / Card');
+  assert.equal(sale.PaymentReference,inputs.Reference);
+  assert.equal(sale.PaymentStatus,'Paid');
+  const version=f.version();
+  await f.trade('counterSale',inputs);
+  assert.equal(f.version(),version);
+});

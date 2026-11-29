@@ -1,3 +1,4 @@
+import { saleCostWrites } from './store-cost.js';
 import { procurementManagedItem, procurementMovementBalance, procurementVendorOwned } from './procurement-inventory-guard.js';
 import { getDocument, batchCommitDocuments, queryCollectionPages } from './firestore.js';
 
@@ -109,18 +110,19 @@ export async function tradeCounter(env, user, input, io = db) {
     }
     direct = true;
     saved = {...quote,CounterSale:true,PaymentMethod:input.Method,PaymentReference:clean(input.Reference)};
-    if (!['Cash','Bank'].includes(input.Method)) invalid('Choose cash or bank.');
-    if (input.Method==='Bank' && !clean(input.Reference)) invalid('Enter the bank payment reference.');
+    if (!['Cash','Bank','POS / Card'].includes(input.Method)) invalid('Choose cash, bank or POS / Card.');
+    if (input.Method!=='Cash' && !clean(input.Reference)) invalid('Enter the bank or POS payment reference.');
   }
   if (!saved) invalid('Quote not found.',404);
   const saleNo = 'TRADE-'+branch.length+'-'+branch+'-'+id;
   if (op === 'sell' || direct) {
     if (saved.Status !== 'Quoted') return {quote:plain(saved)};
     const credit = input.Method === 'Credit';
-    if (!['Credit','Cash','Bank'].includes(input.Method)) invalid('Choose cash, bank or credit.');
-    const writes = [], used = new Set();
+    if (!direct && !['Credit','Cash','Bank'].includes(input.Method)) invalid('Choose cash, bank or credit.');
+    const writes = [], inventory = [], used = new Set();
     for (const [index,line] of saved.Items.entries()) {
       const item = await loadItem(line.InventoryDocumentId);
+      inventory.push(item);
       if ((item.TradeMode || 'standard') !== line.TradeMode || (line.SaleUnit === 'coil' && item.CoilMetres * line.SaleQuantity !== line.Quantity)) invalid('Item setup changed. Prepare a fresh quote.',409);
       writes.push(...issue(item,line.Quantity,saleNo,index+1,'Trade sale'));
       if (line.TradeMode === 'serial') {
@@ -138,7 +140,8 @@ export async function tradeCounter(env, user, input, io = db) {
     const changes = {Status:credit?'On credit':'Paid',SaleNo:saleNo,Balance:credit?saved.Amount:0};
     const sale = {...plain(saved),...meta,...changes,SaleType:'organizationStore',SaleDate:meta.CreatedAt,
       Department:'Organisation Store',Currency:'NGN',PaymentReference:clean(input.Reference),PaymentMethod:input.Method,PaymentStatus:credit?'Unpaid':'Paid',InventoryStatus:'Deducted',GrossAmount:saved.Amount};
-    writes.push(direct ? add(quotes,id,{...saved,...changes}) : update(quotes,saved,changes),add('organizationCommerceSales',saleNo,sale),
+    writes.push(...await saleCostWrites(env, sale, inventory, (env, collection, ids) => Promise.all(ids.map(id => io.getDocument(env, collection, id)))),
+      direct ? add(quotes,id,{...saved,...changes}) : update(quotes,saved,changes),add('organizationCommerceSales',saleNo,sale),
       journal(saleNo,saved.Amount,credit?'1110':input.Method==='Cash'?'1010':'1020','4120',{...meta,Source:'Trade sale'}));
     await io.batchCommitDocuments(env,writes);
     return {quote:{...plain(saved),...changes}};

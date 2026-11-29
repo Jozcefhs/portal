@@ -1,3 +1,4 @@
+import { stockCost, receivedCost } from './store-cost.js';
 import { getDocument, getDocuments, queryCollectionPages, batchCommitLiteralDocuments, objectToFirestoreFields } from './firestore.js';
 import { schoolSectionFor } from './school-scope.js';
 import { procurementRecordPage, procurementRecordDetail } from './procurement-history.js';
@@ -56,6 +57,7 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
   // Request-local snapshots avoid one network round trip per selected item.
   // Stock updates still use each document's updateTime in the atomic commit.
   const snapshots = new Map(), getMany = dependencies.getMany || (!dependencies.get ? getDocuments : null);
+  db.getMany = getMany;
   const read = (collection, recordId) => snapshots.has(`${collection}/${recordId}`)
     ? snapshots.get(`${collection}/${recordId}`) : db.get(env, collection, recordId);
   async function preload(lines, Department = '', savedTargets = false) {
@@ -205,9 +207,11 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
     result.summary = plan.preview.summary;
     result.importedItems = plan.preview.rows.filter(row => row.status === 'ready').map(row => ({ RowNumber: row.RowNumber,
       ItemId: row.ItemId, OpeningQuantity: row.OpeningQuantity,
+      ...(row.centralAction === 'price' ? { PreviousSellingPrice: row.PreviousSellingPrice, SellingPrice: row.SellingPrice, PreviousOpeningUnitCost: row.PreviousOpeningUnitCost, OpeningUnitCost: row.OpeningUnitCost } : {}),
       ...(row.InventoryId ? { InventoryId: row.InventoryId, Department: plan.Department, SchoolSection: plan.SchoolSection } : {}) }));
     if (plan.mode === 'department') { result.Department = plan.Department; result.SchoolSection = plan.SchoolSection; }
     result.message = `${result.summary.newCentral} central catalogue and ${result.summary.newDepartment} department items created; ${result.summary.skipped} duplicate rows skipped. `
+      + (result.summary.updatedPrices ? `${result.summary.updatedPrices} item pricing records updated. ` : '')
       + `${plan.openingMovements.length} new ${plan.mode === 'department' ? 'department' : 'central'} items received the opening quantities shown in the preview. Existing balances were unchanged. `
       + (plan.mode === 'department' ? 'Central stock remains unchanged. ' : 'Department stock remains unchanged. ')
       + 'Use purchase receipts and confirmed deliveries for subsequent restocking.';
@@ -365,7 +369,7 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
       const incoming = units(line.Quantity), outstanding = units(line.saved.Quantity) - tally(line.saved, 'ReceivedQuantity');
       if (incoming > outstanding) fail('Received quantity exceeds the outstanding approved purchase.', 409);
       const item = await central(line.ItemId);
-      stockChange(C.items, item.ItemId, item, incoming, { Revision: item.Revision + 1 });
+      stockChange(C.items, item.ItemId, item, incoming, { Revision: item.Revision + 1, InventoryUnitCost: receivedCost(item.Quantity, stockCost(item), line.Quantity, line.saved.UnitCost) });
       Lines.find(saved => saved.ItemId === line.ItemId).ReceivedQuantity = quantity(tally(line.saved, 'ReceivedQuantity') + incoming);
     }
     const receipt = { CreatedAt: now, ReceivedBy: actor(user), DeliveryReference, Lines: linesFor(body.Lines), Notes: text(body.Notes, 'Receipt notes') };
@@ -391,7 +395,7 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
       stockChange(C.items, item.ItemId, item, -outgoing, { Revision: item.Revision + 1 });
       Lines.find(saved => saved.ItemId === line.ItemId).IssuedQuantity = quantity(tally(line.saved, 'IssuedQuantity') + outgoing);
       transferLines.push({ ItemId: line.ItemId, InventoryId: line.saved.InventoryId, DepartmentItemName: target.ItemName,
-        ItemName: item.ItemName, Unit: item.Unit, Quantity: line.Quantity, ReceivedQuantity: 0, ReturnedQuantity: 0 });
+        ItemName: item.ItemName, Unit: item.Unit, DispatchUnitCost: stockCost(item), Quantity: line.Quantity, ReceivedQuantity: 0, ReturnedQuantity: 0 });
     }
     const TransferId = `TRF-${crypto.randomUUID()}`;
     stage(C.transfers, TransferId, { ...base, TransferId, RequisitionId: row.RequisitionId, Department: row.Department, SchoolSection: row.SchoolSection,
@@ -417,14 +421,18 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
       if (amount > outstanding) fail('The quantity exceeds the outstanding delivery. Already received stock cannot be received or returned again.', 409);
       const item = await central(line.ItemId), dest = Lines.find(saved => saved.ItemId === line.ItemId), reqLine = requestLines.find(saved => saved.ItemId === line.ItemId);
       if (!reqLine) fail('The source request is inconsistent. No stock was changed.', 409);
+      const dispatchCost = Object.hasOwn(line.saved, 'DispatchUnitCost') ? line.saved.DispatchUnitCost : item.OpeningUnitCost;
       if (returning) {
-        stockChange(C.items, item.ItemId, item, amount, { Revision: item.Revision + 1 });
+        stockChange(C.items, item.ItemId, item, amount, { Revision: item.Revision + 1, InventoryUnitCost: receivedCost(item.Quantity, stockCost(item), line.Quantity, dispatchCost) });
         dest.ReturnedQuantity = quantity(tally(dest, 'ReturnedQuantity') + amount);
         reqLine.IssuedQuantity = quantity(tally(reqLine, 'IssuedQuantity') - amount);
         if (reqLine.IssuedQuantity < 0) fail('The returned quantity exceeds this request’s issued stock.', 409);
       } else {
         const target = await inventory(row.Department, line.saved.InventoryId, row.SchoolSection, item), config = DEPARTMENTS[row.Department];
         stockChange(config.Collection, target.__id, target, amount, { ...scope, SchoolSection: row.SchoolSection, Unit: target.Unit || config.Unit,
+          ...(row.Department === 'organizationStore' ? {InventoryUnitCost: receivedCost(target.Quantity,
+            Object.hasOwn(target, 'InventoryUnitCost') ? target.InventoryUnitCost : item.OpeningUnitCost, line.Quantity, dispatchCost)} : {}),
+          ...(row.Department === 'organizationStore' && item.SellingPrice != null ? { Price: item.SellingPrice } : {}),
           ProcurementManaged: 'YES', ProcurementItemId: item.ItemId });
         dest.ReceivedQuantity = quantity(tally(dest, 'ReceivedQuantity') + amount);
         reqLine.ReceivedQuantity = quantity(tally(reqLine, 'ReceivedQuantity') + amount);

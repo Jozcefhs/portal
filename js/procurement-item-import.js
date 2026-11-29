@@ -1,8 +1,8 @@
 // Shared by the browser and server. Central and department imports may record opening stock
 // for new items only; existing balances, ownership and financial records stay intact.
-export const PROCUREMENT_IMPORT_LIMITS = Object.freeze({ rows: 50, bytes: 64 * 1024, requestBytes: 256 * 1024 });
+export const PROCUREMENT_IMPORT_LIMITS = Object.freeze({ rows: 50, centralRows: 100, bytes: 64 * 1024, requestBytes: 256 * 1024 });
 export const PROCUREMENT_IMPORT_COLUMNS = Object.freeze({
-  central: Object.freeze(['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable']),
+  central: Object.freeze(['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable', 'SellingPrice', 'OpeningUnitCost']),
   department: Object.freeze(['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable', 'Notes'])
 });
 // Price is optional and remains accepted in older files, but is not needed in
@@ -20,7 +20,7 @@ export function normalizeProcurementImportRow(raw, mode) {
   const unknown = Object.keys(source).filter(key => !columns.includes(key) && key !== 'RowNumber');
   if (unknown.length) errors.push(`Unsupported columns: ${unknown.join(', ')}. Use QuantityAvailable for new item opening stock; direct Quantity, ownership and branch fields cannot be imported.`);
   const row = Object.fromEntries(columns.map(key => [key, clean(source[key])]));
-  const numericColumns = ['ReorderLevel', 'QuantityAvailable', 'Price'];
+  const numericColumns = ['ReorderLevel', 'QuantityAvailable', 'Price', 'SellingPrice', 'OpeningUnitCost'];
   for (const name of columns) if (source[name] != null && typeof source[name] !== 'string' && !(typeof source[name] === 'number' && numericColumns.includes(name)))
     errors.push(`${name} must be ${numericColumns.includes(name) ? 'a number' : 'text'}.`);
   row.RowNumber = Number.isSafeInteger(source.RowNumber) && source.RowNumber > 0 ? source.RowNumber : 0;
@@ -39,9 +39,12 @@ export function normalizeProcurementImportRow(raw, mode) {
   };
   decimal('ReorderLevel', 3);
   decimal('QuantityAvailable', 3);
-  if (mode === 'department') {
-    if (row.Price) decimal('Price', 2);
-    else row.Price = null;
+  const priceColumn = mode === 'department' ? 'Price' : 'SellingPrice';
+  if (row[priceColumn]) decimal(priceColumn, 2);
+  else row[priceColumn] = null;
+  if (mode === 'central') {
+    if (row.OpeningUnitCost) decimal('OpeningUnitCost', 2);
+    else row.OpeningUnitCost = null;
   }
   return { row, errors };
 }
@@ -75,7 +78,8 @@ export function parseProcurementItemCsv(value, mode) {
   const headers = records.shift().fields.map(key => aliases.get(key.toLowerCase()));
   if (headers.some(key => !key) || new Set(headers).size !== headers.length) throw new Error('Unknown or duplicate columns. Use the Procurement template; direct Quantity and vendor fields are not allowed.');
   if (!['ItemName', 'Unit'].every(key => headers.includes(key))) throw new Error('Required columns: ItemName, Unit.');
-  if (records.length > PROCUREMENT_IMPORT_LIMITS.rows) throw new Error('Maximum 50 item rows per CSV.');
+  const limit = mode === 'central' ? PROCUREMENT_IMPORT_LIMITS.centralRows : PROCUREMENT_IMPORT_LIMITS.rows;
+  if (records.length > limit) throw new Error(`Maximum ${limit} item rows per CSV.`);
   return records.map(record => {
     if (record.fields.length !== headers.length) throw new Error(`Line ${record.line}: expected ${headers.length} cells, found ${record.fields.length}.`);
     return { ...Object.fromEntries(headers.map((key, index) => [key, record.fields[index]])), RowNumber: record.line };
