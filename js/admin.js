@@ -2317,6 +2317,7 @@ function showLogin(message = '', type = '') {
   syncSidebarNavigation();
   approvalSettingsButton.hidden = true;
   desktopSetupButton.hidden = true;
+  document.getElementById('organisationBranchSettings').hidden = true;
   document.getElementById('schoolStructureSettings').hidden = true;
   mobileNav.hidden = true;
   loginCard.hidden = false;
@@ -2567,6 +2568,9 @@ function showDashboard(user, options = {}) {
   paymentSettingsButton.hidden = user.role !== 'Super Admin';
   subscriptionButton.hidden = !canManageOrganisationSettings(user);
   desktopSetupButton.hidden = !canManageOrganisationSettings(user);
+  document.getElementById('organisationBranchSettings').hidden = !['faith', 'organization'].includes(user.edition)
+    || !canManageOrganisationSettings(user) || user.branchAccess !== 'all' || user.canSwitchBranches !== true
+    || !user.subscriptionActive || user.subscriptionReadOnly;
   document.getElementById('schoolStructureSettings').hidden = user.edition !== 'school' || !canManageOrganisationSettings(user);
   if (subscriptionAccessBanner) {
     const readOnly = user.subscriptionReadOnly === true;
@@ -25552,6 +25556,19 @@ async function openSchoolStructureSettings() {
     if (!session.aborted) void window.DynamaxDialogs.alert({ title: 'School settings could not be opened', message: error.message || 'Please try again.', tone: 'danger' });
   }
 }
+document.getElementById('organisationBranchSettings').addEventListener('click', async () => {
+  const signal = staffSessionAbortController.signal;
+  try {
+    const { openBranchManager } = await import('./organisation-branches.js');
+    if (signal.aborted) return;
+    openBranchManager(staffFetch, signal, availableBranches, branches => {
+      availableBranches = branches;
+      renderStaffBranchSelector();
+    });
+  } catch (error) {
+    if (!signal.aborted) void window.DynamaxDialogs.alert({ title: 'Could not open branches', message: error.message, tone: 'danger' });
+  }
+});
 document.getElementById('schoolStructureSettings').addEventListener('click', openSchoolStructureSettings);
 document.getElementById('staffDesktopSetupClose').addEventListener('click', () => desktopSetupDialog.close());
 desktopSetupDialog.addEventListener('close', stopDesktopSetupRefresh);

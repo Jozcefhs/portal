@@ -570,6 +570,10 @@ export async function batchCommitDocuments(env, writes, options = {}) {
       const precondition = batchWritePrecondition(item);
       if (precondition) write.currentDocument = precondition;
       if (Array.isArray(item.updateMask) && write.update) write.updateMask = { fieldPaths: item.updateMask };
+      if (item.appendToArray && write.update) {
+        const { fieldPath, values } = item.appendToArray;
+        write.updateTransforms = [{ fieldPath, appendMissingElements: { values: values.map(backupJsonValue) } }];
+      }
       return write;
     })
   };

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { commitWithReadChecks } from '../functions/lib/firestore-checked-commit.js';
-import { objectToFirestoreFields } from '../functions/lib/firestore.js';
+import { backupJsonValue, objectToFirestoreFields } from '../functions/lib/firestore.js';
 const base='https://firestore.googleapis.com/v1/projects/test/databases/(default)/documents';
 const name='projects/test/databases/(default)/documents/ledger/original';
 const checks=[{collectionPath:'ledger',documentId:'original',updateTime:'r1'}];
@@ -39,8 +39,16 @@ test('batch commit forwards the read transaction while preserving existing condi
   const code=source.slice(source.indexOf('function batchWritePrecondition'),source.indexOf('export async function batchCommitLiteralDocuments')).replaceAll('export ','');
   const bodies=[];
   const commit=vm.runInNewContext(`${code}\nbatchCommitDocuments`,{clean:v=>String(v??'').trim(),getFirestoreAccessToken:async()=>'test',firestoreBaseUrl:()=>base,
-    objectToFirestoreFields,fetch:async(_url,init)=>{bodies.push(JSON.parse(init.body));return{ok:true,json:async()=>({writeResults:[]})};}});
+    objectToFirestoreFields,backupJsonValue,fetch:async(_url,init)=>{bodies.push(JSON.parse(init.body));return{ok:true,json:async()=>({writeResults:[]})};}});
   await commit({},writes,{transaction:'test-transaction'}); await commit({},writes);
   assert.equal(bodies[0].transaction,'test-transaction'); assert(!Object.hasOwn(bodies[1],'transaction'));
   assert.deepEqual(bodies[0].writes[0].currentDocument,{exists:false});
+  await commit({}, [{ collectionPath: 'settings', documentId: 'schoolStructure', updateTime: 'r1',
+    data: { UpdatedBy: 'owner' }, updateMask: ['UpdatedBy'], appendToArray: { fieldPath: 'Branches', values: [{ Id: '007', Name: '007' }] } }]);
+  const [append] = bodies[2].writes;
+  assert.deepEqual(append.currentDocument, { updateTime: 'r1' });
+  assert.deepEqual(append.updateMask.fieldPaths, ['UpdatedBy']);
+  assert.deepEqual(append.updateTransforms, [{ fieldPath: 'Branches', appendMissingElements: { values: [
+    { mapValue: { fields: { Id: { stringValue: '007' }, Name: { stringValue: '007' } } } }
+  ] } }]);
 });
