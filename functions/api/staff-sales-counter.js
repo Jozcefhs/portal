@@ -6,8 +6,9 @@ export async function onRequestPost({env,request}) {
   try {
     const user=await requireStaffSession(env,request);
     const body=await readJsonBody(request,{maxBytes:64*1024});
-    return Response.json(await salesCounter(env,user,body),{headers:{'Cache-Control':'no-store'}});
+    const result = await salesCounter(env,user,body);
+    return Response.json({...result, ok:true},{headers:{'Cache-Control':'no-store'}});
   } catch(error) {
-    return Response.json({message:error.message},{status:error.status||500,headers:{'Cache-Control':'no-store'}});
+    return Response.json({ok:false, message:error.message},{status:error.status||500,headers:{'Cache-Control':'no-store'}});
   }
 }

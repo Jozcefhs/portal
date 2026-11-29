@@ -1,28 +1,52 @@
 export async function mountSalesCounter(host,section,request,escape,money,print) {
   host.innerHTML=`<h2>${section==='restaurant'?'Catering sales':'Sales counter'}</h2>
-    <form data-sale class="workflow-form workflow-form-grid">
-      <label>Item<select name="item"></select></label><label>Quantity<input name="quantity" type="number" min="0" step="any" value="1"></label>
-      <label>Unit<select name="unit"></select></label><label data-serial-label hidden>Serial numbers, one per piece<input name="serials"></label>
-      <button type="button" data-add>Add item</button><ul data-cart></ul>
+    <div class="commerce-pos-layout sales-counter-layout"><section class="commerce-catalog" aria-label="Items for sale">
+      <label class="commerce-search-label">Search items<input type="search" data-search placeholder="Item name or store location"></label>
+      <div class="commerce-product-list" data-products></div><p data-catalogue-status role="status"></p>
+      <button type="button" data-refresh>Refresh catalogue</button></section>
+    <form data-sale class="commerce-cart workflow-form"><h3>Current sale</h3><ul data-cart></ul>
       <label>Customer<input name="customer" placeholder="Walk-in customer"></label><label>Payment method<select name="method"><option>Cash</option><option>Bank Transfer</option></select></label>
       <label data-bank hidden>Bank payment reference<input name="reference"></label>
       <button type="submit">Complete sale</button>
-    </form><div data-receipt></div>
+    </form></div><div data-receipt></div>
     ${section==='organizationStore'?'<h3>Issue a paid QR order</h3><form data-lookup class="workflow-form"><label>Customer receipt number or payment reference<input name="reference" required></label><button>Find paid purchase</button></form><div data-order></div>':''}
-    <p role="status" aria-live="polite"></p>`;
-  const form=host.querySelector('[data-sale]'), fields=form.elements, cart=[], status=host.querySelector('[role=status]');
+    <p data-sale-status role="status" aria-live="polite"></p>`;
+  const form=host.querySelector('[data-sale]'), fields=form.elements, cart=[], status=host.querySelector('[data-sale-status]');
   let stock=[], requestId=crypto.randomUUID(), lastSale, purchase, lookup='';
-  const updateUnits=()=>{
-    const item=stock.find(i=>i.InventoryDocumentId===fields.item.value);
-    fields.unit.innerHTML=(item?.TradeMode==='cable'?['metre','yard','coil']:['piece']).map(u=>'<option>'+u+'</option>').join('');
-    fields.serials.value='';
-    host.querySelector('[data-serial-label]').hidden=item?.TradeMode!=='serial';
-  };
   const locationText = item => item.StoreLocation ? ' · ' + escape(item.StoreLocation) : '';
+  const products = host.querySelector('[data-products]'), search = host.querySelector('[data-search]');
+  const catalogueStatus = host.querySelector('[data-catalogue-status]');
+  function filterCards() {
+    const query = search.value.trim().toLowerCase();
+    let matches = 0;
+    for (const card of products.children) {
+      const item = stock[Number(card.dataset.product)];
+      card.hidden = ![item.ItemName,item.StoreLocation].some(value => String(value || '').toLowerCase().includes(query));
+      if (!card.hidden) matches++;
+    }
+    catalogueStatus.textContent = !stock.length ? 'No in-stock items with a selling price are available at this counter.'
+      : matches ? '' : 'No items match your search.';
+  }
+  function productCard(item,index) {
+    const name = escape(item.ItemName), cable = item.TradeMode === 'cable', serial = item.TradeMode === 'serial';
+    return `<article class="commerce-product" data-product="${index}"><div><strong>${name}</strong>
+      <small>${money(item.Price)} / ${cable ? 'metre' : escape(item.Unit)}</small>
+      ${item.StoreLocation ? '<span>'+escape(item.StoreLocation)+'</span>' : ''}</div>
+      <label>Quantity<input data-quantity aria-label="Quantity for ${name}" type="number" min="${cable ? '0' : '1'}" step="${cable ? 'any' : '1'}" value="1"></label>
+      ${cable ? '<label>Unit<select data-unit><option>metre</option><option>yard</option><option>coil</option></select></label>' : ''}
+      ${serial ? '<label>Serial numbers<input data-serials placeholder="Separate with commas"></label>' : ''}
+      <button type="button" data-add aria-label="Add ${name} to cart">Add to cart</button></article>`;
+  }
   const loadStock=async()=>{
-    stock=(await request({action:'catalogue'})).items;
-    fields.item.innerHTML='<option value="">Choose item</option>'+stock.map(i=>'<option value="'+escape(i.InventoryDocumentId)+'">'+escape(i.ItemName)+' · '+money(i.Price)+(i.TradeMode==='cable'?' / metre':'')+locationText(i)+'</option>').join('');
-    updateUnits();
+    catalogueStatus.textContent='Loading items…';
+    try {
+      stock=(await request({action:'catalogue'})).items;
+      products.innerHTML=stock.map(productCard).join('');
+      filterCards();
+    } catch(error) {
+      stock=[];products.replaceChildren();
+      catalogueStatus.textContent='Could not load items. '+error.message;
+    }
   };
   const drawCart=()=>{host.querySelector('[data-cart]').innerHTML=cart.map((l,i)=>'<li>'+escape(l.ItemName)+' × '+escape(l.Quantity)+' '+escape(l.Unit)+' <button type="button" data-remove="'+i+'">Remove</button></li>').join('');};
   const info=s=>'<p>'+escape(s.CustomerName)+' · '+escape(s.SaleNo)+' · '+money(s.Amount)+'</p><ul>'+s.Items.map(i=>'<li>'+escape(i.ItemName)+' × '+escape(i.SaleQuantity ?? i.Quantity)+' '+escape(i.SaleUnit || i.Unit || '')+locationText(i)+'</li>').join('')+'</ul>';
@@ -32,19 +56,29 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
     host.dataset.busy='1';
     try {await task();} catch(e) {status.textContent=e.message;} finally {delete host.dataset.busy;}
   }
-  fields.item.onchange=updateUnits;
+  search.oninput=filterCards;
   fields.method.onchange=()=>{const bank=fields.method.value==='Bank Transfer';host.querySelector('[data-bank]').hidden=!bank;fields.reference.required=bank;};
   host.querySelector('[data-lookup] input')?.addEventListener('input',()=>{purchase=null;host.querySelector('[data-order]').replaceChildren();});
   host.onclick=e=>{
     const b=e.target.closest('button');if(!b || b.type==='submit' && b.closest('form')) return;
     run(async()=>{
       if(b.hasAttribute('data-add')) {
-        const item=stock.find(i=>i.InventoryDocumentId===fields.item.value),qty=Number(fields.quantity.value);
-        if(!item || !(qty>0) || cart.some(l=>l.InventoryDocumentId===item.InventoryDocumentId)) throw Error('Choose an item and quantity. Remove an existing line before changing it.');
-        const serials=fields.serials.value.split(',').map(s=>s.trim()).filter(Boolean);
+        const card=b.closest('[data-product]'), item=stock[Number(card.dataset.product)];
+        const quantity=card.querySelector('[data-quantity]'), qty=Number(quantity.value);
+        if(!item || !quantity.checkValidity() || !(qty>0)) throw Error('Enter a valid quantity.');
+        const unit=card.querySelector('[data-unit]')?.value || 'piece';
+        if(unit==='coil' && !Number.isSafeInteger(qty)) throw Error('Enter a whole number of coils.');
+        const serials=(card.querySelector('[data-serials]')?.value || '').split(',').map(s=>s.trim()).filter(Boolean);
         if(item.TradeMode==='serial' && serials.length!==qty) throw Error('Enter one serial number per piece.');
-        cart.push({...item,Quantity:qty,Unit:fields.unit.value,Serials:serials});drawCart();
+        const line=cart.find(l=>l.InventoryDocumentId===item.InventoryDocumentId);
+        if(line && line.Unit!==unit) throw Error('Remove the existing line before changing its unit.');
+        const allSerials=[...(line?.Serials || []),...serials];
+        if(new Set(allSerials.map(s=>s.toUpperCase())).size!==allSerials.length) throw Error('Each piece needs a distinct serial number.');
+        if(line) {line.Quantity+=qty;line.Serials=allSerials;}
+        else cart.push({...item,Quantity:qty,Unit:unit,Serials:serials});
+        status.textContent='';drawCart();
       } else if(b.hasAttribute('data-remove')) {cart.splice(Number(b.dataset.remove),1);drawCart();}
+      else if(b.hasAttribute('data-refresh')) await loadStock();
       else if(b.hasAttribute('data-print')) print(lastSale);
       else if(b.hasAttribute('data-issue') && purchase) {
         const r=await request({action:'issue',Reference:lookup,SaleNo:purchase.SaleNo});
