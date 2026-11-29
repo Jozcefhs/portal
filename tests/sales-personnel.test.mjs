@@ -142,3 +142,13 @@ test('QR lookup shows current branch locations even after sell-out and never cop
   await f.act('lookup');
   assert.equal(reads, 1);
 });
+
+test('quantity limits use received stock less the cart in equivalent units', async () => {
+  const {remainingSaleLimit} = await import('../js/sales-counter.js');
+  const item = {AvailableQuantity:5, CoilMetres:2};
+  assert.equal(remainingSaleLimit(item,null,'piece').limit,5);
+  assert.equal(remainingSaleLimit(item,{Quantity:3,Unit:'piece'},'piece').limit,2);
+  assert.equal(remainingSaleLimit(item,{Quantity:5,Unit:'piece'},'piece').limit,0);
+  assert.equal(remainingSaleLimit(item,{Quantity:2,Unit:'yard'},'metre').limit,3.1712);
+  assert.equal(remainingSaleLimit(item,{Quantity:1,Unit:'coil'},'coil').limit,1);
+});

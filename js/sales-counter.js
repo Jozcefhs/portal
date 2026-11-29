@@ -1,3 +1,19 @@
+function unitSize(item,unit) {
+  if (unit === 'yard') return 0.9144;
+  if (unit === 'coil') return Number(item.CoilMetres);
+  return 1;
+}
+
+export function remainingSaleLimit(item,line,unit) {
+  const reserved = line ? line.Quantity * unitSize(item,line.Unit) : 0;
+  const remaining = Math.max(0, Math.round((Number(item.AvailableQuantity || 0) - reserved) * 1e6));
+  const size = unitSize(item,unit);
+  const scaledSize = Math.round(size * 1e6);
+  let limit = scaledSize > 0 ? remaining / scaledSize : 0;
+  if (unit === 'piece' || unit === 'coil') limit = Math.floor(limit);
+  return { remaining: remaining / 1e6, limit };
+}
+
 export async function mountSalesCounter(host,section,request,escape,money,print) {
   host.innerHTML=`<h2>${section==='restaurant'?'Catering sales':'Sales counter'}</h2>
     <div class="commerce-pos-layout sales-counter-layout"><section class="commerce-catalog" aria-label="Items for sale">
@@ -39,16 +55,34 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
     return `<article class="commerce-product" data-product="${index}"><div><strong>${name}</strong>
       <small>${money(item.Price)} / ${cable ? 'metre' : escape(item.Unit)}</small>
       ${item.StoreLocation ? '<span>'+escape(item.StoreLocation)+'</span>' : ''}</div>
-      <label>Quantity<input data-quantity aria-label="Quantity for ${name}" type="number" min="${cable ? '0' : '1'}" step="${cable ? 'any' : '1'}" value="1"></label>
+      <small data-remaining></small><label>Quantity<input data-quantity aria-label="Quantity for ${name}" type="number" min="${cable ? '0' : '1'}" step="${cable ? 'any' : '1'}" value="1"></label>
       ${cable ? '<label>Unit<select data-unit><option>metre</option><option>yard</option><option>coil</option></select></label>' : ''}
       ${serial ? '<label>Serial numbers<input data-serials placeholder="Separate with commas"></label>' : ''}
       <button type="button" data-add aria-label="Add ${name} to cart">Add to cart</button></article>`;
   }
+  function updateLimit(card) {
+    const item = stock[Number(card.dataset.product)];
+    const line = cart.find(row => row.InventoryDocumentId === item.InventoryDocumentId);
+    const unit = card.querySelector('[data-unit]')?.value || 'piece';
+    const {remaining,limit} = remainingSaleLimit(item,line,unit);
+    const input = card.querySelector('[data-quantity]');
+    if (input.max === '0' && limit > 0 && input.value === '0') input.value = String(Math.min(1,limit));
+    input.max = String(limit);
+    if (Number(input.value) > limit) input.value = String(limit);
+    card.querySelector('[data-add]').disabled = !(limit > 0);
+    card.querySelector('[data-remaining]').textContent = remaining + ' ' + (item.TradeMode === 'cable' ? 'metre' : item.Unit) + ' remaining';
+    return limit;
+  }
+  const updateLimits = () => { for (const card of products.children) updateLimit(card); };
+  products.oninput = event => {
+    if (event.target.matches('[data-quantity], [data-unit]')) updateLimit(event.target.closest('[data-product]'));
+  };
   const loadStock=async()=>{
     catalogueStatus.textContent='Loading items…';
     try {
       stock=(await request({action:'catalogue'})).items;
       products.innerHTML=stock.map(productCard).join('');
+      updateLimits();
       filterCards();
     } catch(error) {
       stock=[];products.replaceChildren();
@@ -123,6 +157,7 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
       if(b.hasAttribute('data-add')) {
         const card=b.closest('[data-product]'), item=stock[Number(card.dataset.product)];
         const quantity=card.querySelector('[data-quantity]'), qty=Number(quantity.value);
+        if(item && qty > updateLimit(card)) throw Error('The quantity exceeds the remaining stock.');
         if(!item || !quantity.checkValidity() || !(qty>0)) throw Error('Enter a valid quantity.');
         const unit=card.querySelector('[data-unit]')?.value || 'piece';
         if(unit==='coil' && !Number.isSafeInteger(qty)) throw Error('Enter a whole number of coils.');
@@ -134,8 +169,8 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
         if(new Set(allSerials.map(s=>s.toUpperCase())).size!==allSerials.length) throw Error('Each piece needs a distinct serial number.');
         if(line) {line.Quantity+=qty;line.Serials=allSerials;}
         else cart.push({...item,Quantity:qty,Unit:unit,Serials:serials});
-        status.textContent='';drawCart();
-      } else if(b.hasAttribute('data-remove')) {cart.splice(Number(b.dataset.remove),1);drawCart();}
+        status.textContent='';drawCart();updateLimits();
+      } else if(b.hasAttribute('data-remove')) {cart.splice(Number(b.dataset.remove),1);drawCart();updateLimits();}
       else if(b.hasAttribute('data-refresh')) await loadStock();
       else if(b.hasAttribute('data-print')) print(lastSale);
       else if(b.hasAttribute('data-refresh-orders')) await loadOrders();
@@ -148,6 +183,11 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
     run(async()=>{
       if(e.target===form) {
         if(!cart.length) throw Error('Add an item first.');
+        for (const line of cart) {
+          const item = stock.find(row => row.InventoryDocumentId === line.InventoryDocumentId);
+          if (!item || Math.round(line.Quantity * unitSize(item,line.Unit) * 1e6) > Math.round(item.AvailableQuantity * 1e6))
+            throw Error('Stock has changed for ' + line.ItemName + '. Remove the line and select the available quantity.');
+        }
         const r=await request({action:'sell',RequestId:requestId,Method:fields.method.value,CustomerName:fields.customer.value,Reference:fields.reference.disabled?'':fields.reference.value.trim(),
           Items:cart.map(({InventoryDocumentId,Quantity,Unit})=>({InventoryDocumentId,Quantity,Unit})),
           Serials:cart.map(l=>l.Serials),SpecialItems:cart.some(l=>l.TradeMode==='cable' || l.TradeMode==='serial')});

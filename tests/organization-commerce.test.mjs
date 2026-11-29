@@ -14,7 +14,7 @@ const [
   storeApi,
   departmentApi,
   verifyApi,
-  backendApi,
+  standardChart,
   backupSource,
   adminJs,
   portalCss,
@@ -24,7 +24,7 @@ const [
   readFile(new URL('functions/api/staff-stores.js', portalRoot), 'utf8'),
   readFile(new URL('functions/api/staff-departments.js', portalRoot), 'utf8'),
   readFile(new URL('functions/api/verify-payment.js', portalRoot), 'utf8'),
-  readFile(new URL('functions/api/backend.js', portalRoot), 'utf8'),
+  readFile(new URL('functions/lib/standard-accounting-chart.js', portalRoot), 'utf8'),
   readFile(new URL('functions/lib/organization-backup.js', portalRoot), 'utf8'),
   readFile(new URL('js/admin.js', portalRoot), 'utf8'),
   readFile(new URL('css/style.css', portalRoot), 'utf8'),
@@ -119,8 +119,8 @@ test('organisation commerce Paystack verification bypasses student fees and fina
 });
 
 test('commerce accounting and complete backup include the new records', () => {
-  assert.match(backendApi, /\['4120', 'Organisation Store Revenue'/);
-  assert.match(backendApi, /\['4130', 'Restaurant and Catering Revenue'/);
+  assert.match(standardChart, /\['4120', 'Organisation Store Revenue'/);
+  assert.match(standardChart, /\['4130', 'Restaurant and Catering Revenue'/);
   assert.match(backupSource, /listRootCollectionIds\(env\)/);
   assert.match(backupSource, /\.filter\(\(collection\) => !EXCLUDED_ROOT_COLLECTIONS\.has\(collection\)\)/);
 });
