@@ -1,5 +1,6 @@
 import { requireFirestoreEnv } from '../lib/firestore.js';
 import { requiredDeploymentIdentity } from '../lib/deployment-identity.js';
+import { deviceOrderId } from '../lib/store-collection-pin.js';
 import {
   initializeDirectTransferOrganizationCommerceSale,
   initializeOnlineOrganizationCommerceSale,
@@ -53,7 +54,7 @@ export async function onRequestGet(context) {
     const url = new URL(request.url);
     const branchId = publicBranch(url.searchParams.get('branch'));
     const items = await listPublicOrganizationStoreItems(env, branchId, identity.edition);
-    return Response.json({ ok: true, branchId, currency: 'NGN', items }, {
+    return Response.json({ ok: true, branchId, collectionPinEnabled:identity.edition === 'organization', currency: 'NGN', items }, {
       headers: responseHeaders('public, max-age=30')
     });
   } catch (error) {
@@ -87,6 +88,12 @@ export async function onRequestPost(context) {
       return tooManyRequests('Too many store checkout requests. Please wait and try again.', allowance.retryAfter);
     }
     const branchId = publicBranch(body.BranchId || body.branchId);
+    if (identity.edition === 'organization') {
+      const id = await deviceOrderId(request.headers.get('X-Store-Device'));
+      if (!id || id !== body.SaleRequestId) {
+        return Response.json({ok:false,message:'Reload the store to start a checkout with a private collection PIN.'}, {status:400,headers:responseHeaders()});
+      }
+    }
     const customerEmail = clean(body.CustomerEmail || body.customerEmail).toLowerCase();
     idempotency = await beginIdempotentRequest(env, request, body, {
       scope: 'public-organization-store',

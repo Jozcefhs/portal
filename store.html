@@ -22,7 +22,7 @@
       <div>
         <p>Self-service shopping</p>
         <h1>Choose items and pay securely</h1>
-        <span>Build your order here. After payment is confirmed, your receipt will be sent to your email.</span>
+        <span>Choose your items, then continue to payment.</span>
         <button type="button" id="publicStoreCartShortcut" class="public-store-cart-shortcut" aria-label="Cart is empty" disabled>
           <span aria-hidden="true">&#128722;</span>
           <strong id="publicStoreCartBadge" aria-hidden="true">0</strong>
@@ -56,7 +56,7 @@
           <input type="hidden" id="publicStoreBranch" name="BranchId" value="main">
           <label class="public-store-honeypot" aria-hidden="true">Website<input name="CompanyWebsite" tabindex="-1" autocomplete="off"></label>
           <label>Full name<input name="CustomerName" autocomplete="name" maxlength="160" required></label>
-          <label>Email address<input name="CustomerEmail" type="email" autocomplete="email" maxlength="254" required><small>Your paid receipt will be sent here.</small></label>
+          <label>Email address<input name="CustomerEmail" type="email" autocomplete="email" maxlength="254" required><small id="storeEmailHelp">Your paid receipt will be sent here.</small></label>
           <label>Phone number <span>(optional)</span><input name="CustomerPhone" type="tel" autocomplete="tel" maxlength="40"></label>
           <div class="public-store-payment-note"><span aria-hidden="true">&#128274;</span><div><strong>Secure payment choices</strong><small>Choose online payment or direct bank transfer. Stock is deducted only after payment is verified.</small></div></div>
           <p id="publicStoreStatus" class="public-store-status" role="status" aria-live="polite"></p>
@@ -68,6 +68,6 @@
   <script src="js/site-config.js?v=20260809-branded-app-icon"></script>
   <script src="js/payment-methods.js?v=20260809-direct-transfer-sharp-text"></script>
   <script src="js/app-dialogs.js?v=20261016-grouped-form-validation"></script>
-  <script src="js/store.js?v=20260930-identifier-search"></script>
+  <script src="js/store.js?v=20261129-pickup-pin"></script>
 </body>
 </html>

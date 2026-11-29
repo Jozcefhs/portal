@@ -62,6 +62,55 @@ function publicVerificationError(error, reference) {
   return `Payment confirmation is temporarily unavailable. If you were charged, do not pay again. Refresh this page or contact the Accounts Office with reference ${reference}.`;
 }
 
+async function showCollectionPass(orderId, transfer = false) {
+  const panel = document.createElement('section');
+  panel.className = 'receipt-box';
+  panel.setAttribute('aria-live','polite');
+  box.prepend(panel);
+  const message = document.createElement('p');
+  const digits = document.createElement('strong');
+  const refresh = document.createElement('button');
+  refresh.type = 'button';
+  refresh.textContent = 'Check collection status';
+  panel.append(message,digits,refresh);
+  let token;
+  try { token = localStorage.getItem('storePickup:'+orderId); } catch {}
+  if (!token) {
+    message.textContent = 'Open this receipt in the browser used to place the order, or use the PIN in your receipt email.';
+    refresh.hidden = true;
+    return;
+  }
+  let timer;
+  async function check() {
+    window.clearTimeout(timer);
+    refresh.disabled = true;
+    try {
+      const response = await fetch('/api/store-collection-pass',{method:'POST',cache:'no-store',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({token})});
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      digits.textContent = '';
+      if (data.status === 'paid' && /^\d{4}$/.test(data.pin)) {
+        message.textContent = data.ready ? 'Show this PIN to Sales Personnel when collecting your items.' : 'Payment confirmed. Please wait for staff to confirm stock before collection.';
+        digits.textContent = 'Collection PIN: '+data.pin;
+        if (transfer) setStatus('Store payment confirmed.','ok');
+        refresh.hidden = true;
+      } else if (data.status === 'collected') {
+        message.textContent = 'This order was already handed over.';
+        if (transfer) setStatus('Store payment confirmed.','ok');
+        refresh.hidden = true;
+      } else {
+        message.textContent = data.status === 'pending' ? 'Awaiting payment confirmation. Check again here for your collection PIN.' : 'This order is unavailable for collection. Contact the store.';
+        if (data.status === 'pending' && !document.hidden) timer = window.setTimeout(check,30000);
+      }
+    } catch {
+      message.textContent = 'Could not load the collection PIN. Check again on this device.';
+    } finally { refresh.disabled = false; }
+  }
+  refresh.onclick = check;
+  await check();
+}
+
 async function verifyPayment() {
   const params = new URLSearchParams(window.location.search);
   const reference = params.get('reference') || params.get('trxref');
@@ -115,6 +164,12 @@ async function verifyPayment() {
   }
 
   try {
+    if (isPublicStore && params.get('transfer') === '1' && /^QR-[a-f0-9]{64}$/.test(params.get('order'))) {
+      setLead('Direct bank transfer · '+reference);
+      setStatus('Transfer submitted for verification.');
+      await showCollectionPass(params.get('order'),true);
+      return;
+    }
     const isFormPurchase = paymentType.toLowerCase() === 'form';
     const idempotency = verificationIdempotency(reference, isFormPurchase);
     const response = await fetch(isFormPurchase ? '/api/verify-form-payment' : '/api/verify-payment', {
@@ -229,6 +284,8 @@ async function verifyPayment() {
       details.appendChild(link);
     }
     box.appendChild(details);
+    const pickupOrder = data.commerceSale?.SaleNo || params.get('order') || '';
+    if (isPublicStore && /^QR-[a-f0-9]{64}$/.test(pickupOrder)) await showCollectionPass(pickupOrder);
   } catch (error) {
     setLead('We could not confirm your payment automatically.');
     const internalFailure = Number(error?.status || 0) >= 500

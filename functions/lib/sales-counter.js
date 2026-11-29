@@ -2,15 +2,16 @@ import { storeLocationLabel } from './store-location.js';
 import { getDocument, getDocuments, queryCollection, batchCommitDocuments } from './firestore.js';
 import { salesCounterCatalogue, recordManualOrganizationCommerceSale } from './organization-commerce.js';
 import { tradeCounter } from './trade-counter.js';
+import { collectionPin, usesCollectionPin } from './store-collection-pin.js';
 
-const db={getDocument,getDocuments,queryCollection,batchCommitDocuments,salesCounterCatalogue,recordManualOrganizationCommerceSale,tradeCounter};
+const db={getDocument,getDocuments,queryCollection,batchCommitDocuments,salesCounterCatalogue,recordManualOrganizationCommerceSale,tradeCounter,collectionPin};
 function fail(message,status=400) {throw Object.assign(new Error(message),{status});}
 const text=value=>String(value??'').trim();
 function receipt(row) {
   const {SaleNo,SaleDate,PaidAt,CustomerName,PaymentMethod,PaymentReference,PaymentStatus,Amount,IssuedAt,IssuedBy,Department}=row;
   const Items=(row.Items||[]).map(({ItemName,Unit,Quantity,UnitPrice,Amount,SaleQuantity,SaleUnit})=>
     ({ItemName,Unit,Quantity,UnitPrice,Amount,SaleQuantity,SaleUnit}));
-  return {SaleNo,SaleDate,PaidAt,CustomerName,PaymentMethod,PaymentReference,PaymentStatus,Amount,IssuedAt,IssuedBy,Department,Items};
+  return {SaleNo,SaleDate,PaidAt,CustomerName,PaymentMethod,PaymentReference,PaymentStatus,Amount,IssuedAt,IssuedBy,Department,Items,RequiresCollectionPin:usesCollectionPin(row)};
 }
 function eligiblePurchase(r,branch) {
   return r && r.BranchId===branch && r.OrganisationEdition==='organization' && r.SaleType==='organizationStore'
@@ -90,10 +91,22 @@ export async function salesCounter(env,user,body,io=db) {
       return { sale, alreadyIssued: !!row.IssuedAt };
     }
     if(body.SaleNo!==row.SaleNo || !row.__updateTime) fail('Look up this receipt again before issuing items.',409);
-    if(!matchesBuyer(row,body.BuyerConfirmation)) fail('The buyer details do not match this order. Check the name or receipt with the buyer.');
+    const saveHandoverFields = data => io.batchCommitDocuments(env,[{collectionPath:'organizationCommerceSales',
+      documentId:row.__id,literalDocumentId:true,updateTime:row.__updateTime,updateMask:Object.keys(data),data}]);
+    if (usesCollectionPin(row)) {
+      const pin = body.CollectionPin;
+      if (typeof pin !== 'string' || !/^\d{4}$/.test(pin)) fail('Enter the four-digit collection PIN from the buyer.');
+      const now = Date.now();
+      const recent = now - Date.parse(row.PinAttemptWindow || '') < 15 * 60 * 1000;
+      const attempts = recent ? Number(row.PinAttempts || 0) : 0;
+      if (attempts >= 5) fail('Too many incorrect PINs for this order. Try again after 15 minutes.',429);
+      if (pin !== await io.collectionPin(env,row)) {
+        await saveHandoverFields({PinAttempts:attempts+1,PinAttemptWindow:recent ? row.PinAttemptWindow : new Date(now).toISOString()});
+        fail('Incorrect collection PIN. Check the four digits with the buyer.');
+      }
+    } else if(!matchesBuyer(row,body.BuyerConfirmation)) fail('The buyer details do not match this order. Check the name or receipt with the buyer.');
     const issue={IssuedAt:new Date().toISOString(),IssuedBy:user.username};
-    await io.batchCommitDocuments(env,[{collectionPath:'organizationCommerceSales',documentId:row.__id,literalDocumentId:true,
-      updateTime:row.__updateTime,updateMask:Object.keys(issue),data:issue}]);
+    await saveHandoverFields(issue);
     return {sale:receipt({...row,...issue}),alreadyIssued:false};
   }
   if(!/^[a-f0-9-]{36}$/i.test(body.RequestId) || !['Cash','Bank Transfer'].includes(body.Method)) fail('Choose cash or bank and start a valid sale.');

@@ -1,4 +1,5 @@
 import { storeLocationLabel } from './store-location.js';
+import { usesCollectionPin } from './store-collection-pin.js';
 import { listBranchCollection } from './branch-reads.js';
 import { loadWorkspaceHistoryPage } from './workspace-history.js';
 import {
@@ -711,6 +712,7 @@ export async function initializeOnlineOrganizationCommerceSale(env, request, sec
   if (publicCheckout) {
     callbackParams.set('source', 'public-store');
     callbackParams.set('branch', sale.BranchId);
+    if (usesCollectionPin(sale)) callbackParams.set('order', sale.SaleNo);
   }
   const response = await fetch('https://api.paystack.co/transaction/initialize', {
     method: 'POST',
@@ -764,10 +766,10 @@ export async function initializeOnlineOrganizationCommerceSale(env, request, sec
 
 export async function initializeDirectTransferOrganizationCommerceSale(env, section, body = {}, user = {}) {
   const email = lower(body.CustomerEmail || body.customerEmail || body.Email || body.email);
-  if (!email || !validEmail(email)) throw error('Enter the customer email for the payment confirmation and receipt.');
   const id = saleId(body, section);
   const cart = await authoritativeCart(env, section, body, user);
   const sale = baseSale(section, body, user, cart, id, 'Bank Transfer');
+  if (!validEmail(email) && !(usesCollectionPin(sale) && !email)) throw error('Enter the customer email for the payment confirmation and receipt.');
   const reference = safeId(`DBT-${id}`);
   const result = await createDirectTransferRequest(env, {
     reference,

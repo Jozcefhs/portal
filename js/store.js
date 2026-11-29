@@ -15,6 +15,8 @@ const storeCartBadge = document.getElementById('publicStoreCartBadge');
 const storeCheckout = document.getElementById('publicStoreCheckout');
 const cart = new Map();
 let inventory = [];
+let collectionPinEnabled = false;
+let deviceToken = '';
 
 function syncStoreStickyOffset() {
   const height = Math.ceil(storeHeader.getBoundingClientRect().height);
@@ -49,6 +51,7 @@ function setStatus(message = '', tone = '') {
 
 function invalidateCheckout() {
   delete storeForm.dataset.idempotencyKey;
+  deviceToken = '';
 }
 
 function cartTotal() {
@@ -122,6 +125,11 @@ async function loadStore() {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) throw new Error(data.message || 'Could not load the organisation store.');
+    collectionPinEnabled = data.collectionPinEnabled === true;
+    storeForm.elements.CustomerEmail.required = !collectionPinEnabled;
+    if (collectionPinEnabled) {
+      document.getElementById('storeEmailHelp').textContent = 'Required for Paystack. Optional for direct transfer. Your collection PIN also appears on this device.';
+    }
     inventory = Array.isArray(data.items) ? data.items : [];
     renderProducts();
     renderCart();
@@ -143,6 +151,10 @@ storeForm.addEventListener('submit', async (event) => {
   try {
     paymentChoice = await window.DynamaxPaymentMethods.choose({ branchId: storeBranch.value, currency: 'NGN', amount: cartTotal() });
     if (!paymentChoice) return;
+    if (paymentChoice.paymentMethod === 'paystack' && !storeForm.elements.CustomerEmail.value.trim()) {
+      storeForm.elements.CustomerEmail.focus();
+      throw new Error('Paystack requires an email address. Enter one, or choose direct bank transfer if available.');
+    }
   } catch (error) {
     setStatus(error.message || String(error), 'bad');
     return;
@@ -156,18 +168,26 @@ storeForm.addEventListener('submit', async (event) => {
     const turnstile = window.DynamaxPublicApi?.getTurnstileToken
       ? await window.DynamaxPublicApi.getTurnstileToken('organization_store')
       : {};
+    let saleId = idempotencyKey;
+    if (collectionPinEnabled) {
+      deviceToken ||= Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2,'0')).join('');
+      const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(deviceToken));
+      saleId = 'QR-' + Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2,'0')).join('');
+      try { localStorage.setItem('storePickup:'+saleId, deviceToken); }
+      catch { throw new Error('Enable browser storage so you can retrieve your collection PIN on this device.'); }
+    }
     const payload = {
       ...Object.fromEntries(new FormData(storeForm).entries()),
       ...turnstile,
       ...paymentChoice,
       PaymentMethod: paymentChoice.paymentMethod,
       Items: [...cart.entries()].map(([Reference, entry]) => ({ Reference, Quantity: entry.quantity })),
-      SaleRequestId: idempotencyKey,
+      SaleRequestId: saleId,
       idempotencyKey
     };
     const response = await fetch('/api/public-organization-store', {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey, ...(collectionPinEnabled ? {'X-Store-Device':deviceToken} : {}) },
       body: JSON.stringify(payload)
     });
     const data = await response.json().catch(() => ({}));
@@ -177,6 +197,10 @@ storeForm.addEventListener('submit', async (event) => {
       throw error;
     }
     if (data.directTransfer) {
+      if (collectionPinEnabled) {
+        window.location.assign('payment-success.html?' + new URLSearchParams({commerce:'1',source:'public-store',transfer:'1',order:saleId,branch:storeBranch.value,reference:data.reference}));
+        return;
+      }
       setStatus(window.DynamaxPaymentMethods.directTransferMessage(data), 'ok');
       cart.clear();
       renderProducts();

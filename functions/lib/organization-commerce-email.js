@@ -1,5 +1,6 @@
 import { escapeEmailHtml, sendConfiguredEmail } from './email-service.js';
 import { formatDateTime } from './display-time.js';
+import { collectionPin } from './store-collection-pin.js';
 
 const clean = (value) => String(value ?? '').trim();
 const validEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean(value));
@@ -69,7 +70,7 @@ export async function sendOrganizationCommercePaymentLinkEmail(env, sale = {}) {
   return { ...delivery, type: 'payment-link' };
 }
 
-export async function sendOrganizationCommerceReceiptEmail(env, sale = {}) {
+export async function sendOrganizationCommerceReceiptEmail(env, sale = {}, io = {collectionPin, sendConfiguredEmail}) {
   const email = clean(sale.CustomerEmail).toLowerCase();
   if (!validEmail(email)) return { ok: false, skipped: true, message: 'Customer email was not provided.' };
   const lines = saleLines(sale);
@@ -80,12 +81,14 @@ export async function sendOrganizationCommerceReceiptEmail(env, sale = {}) {
   const paidAt = formatDateTime(sale.PaidAt || sale.SaleDate);
   const reference = clean(sale.PaymentReference);
   const subject = `Organisation store receipt - ${clean(sale.SaleNo)}`;
-  const delivery = await sendConfiguredEmail(env, {
+  const pin = await io.collectionPin(env, sale);
+  const pickup = pin ? `Collection PIN: ${pin}. Give this code to Sales Personnel when you collect your items.` : '';
+  const delivery = await io.sendConfiguredEmail(env, {
     toEmail: email,
     toName: customer,
     subject,
-    textContent: `Dear ${customer},\n\nPayment received with thanks.\n\n${itemText}\n\nTotal paid: ${total}\nReceipt: ${clean(sale.SaleNo)}\nPayment: ${clean(sale.PaymentMethod)}${reference ? `\nReference: ${reference}` : ''}${paidAt ? `\nDate: ${paidAt}` : ''}\n\nPlease retain this receipt for your records.`,
-    htmlContent: emailFrame(`<p style="margin:0;color:#0b8f76;font-size:12px;font-weight:bold;letter-spacing:1px;text-transform:uppercase">Payment receipt</p><h1 style="margin:6px 0 10px;color:#123f6d;font-size:23px">Payment received</h1><p>Dear ${escapeEmailHtml(customer)},</p><p>Thank you. Your organisation store purchase has been paid and recorded.</p><div style="margin:16px 0;padding:12px;background:#edf5fb"><strong>Receipt:</strong> ${escapeEmailHtml(sale.SaleNo)}<br><strong>Payment:</strong> ${escapeEmailHtml(sale.PaymentMethod)}${reference ? `<br><strong>Reference:</strong> ${escapeEmailHtml(reference)}` : ''}${paidAt ? `<br><strong>Date:</strong> ${escapeEmailHtml(paidAt)}` : ''}</div>${itemHtml}${totalSummary('Total paid', total)}<p style="color:#63788d;font-size:12px">Please retain this email as your receipt.</p>`),
+    textContent: `Dear ${customer},\n\nPayment received with thanks.\n\n${itemText}\n\nTotal paid: ${total}\nReceipt: ${clean(sale.SaleNo)}\nPayment: ${clean(sale.PaymentMethod)}${reference ? `\nReference: ${reference}` : ''}${paidAt ? `\nDate: ${paidAt}` : ''}${pickup ? '\n\n' + pickup : ''}\n\nPlease retain this receipt for your records.`,
+    htmlContent: emailFrame(`<p style="margin:0;color:#0b8f76;font-size:12px;font-weight:bold;letter-spacing:1px;text-transform:uppercase">Payment receipt</p><h1 style="margin:6px 0 10px;color:#123f6d;font-size:23px">Payment received</h1><p>Dear ${escapeEmailHtml(customer)},</p><p>Thank you. Your organisation store purchase has been paid and recorded.</p><div style="margin:16px 0;padding:12px;background:#edf5fb"><strong>Receipt:</strong> ${escapeEmailHtml(sale.SaleNo)}<br><strong>Payment:</strong> ${escapeEmailHtml(sale.PaymentMethod)}${reference ? `<br><strong>Reference:</strong> ${escapeEmailHtml(reference)}` : ''}${paidAt ? `<br><strong>Date:</strong> ${escapeEmailHtml(paidAt)}` : ''}</div>${itemHtml}${totalSummary('Total paid', total)}${pickup ? '<p><strong>Collection PIN: '+pin+'</strong><br>Give this code to Sales Personnel when you collect your items.</p>' : ''}<p style="color:#63788d;font-size:12px">Please retain this email as your receipt.</p>`),
     branchId: sale.BranchId || sale.branchId
   });
   return { ...delivery, type: 'receipt' };

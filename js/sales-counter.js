@@ -94,6 +94,9 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
   function showPurchase() {
     host.querySelector('[data-order]').innerHTML = info(purchase)+(purchase.IssuedAt
       ? '<p>Already issued by '+escape(purchase.IssuedBy)+' · '+escape(purchase.IssuedAt)+'</p>'
+      : purchase.RequiresCollectionPin ? `<form class="workflow-form" data-handover><label>Buyer’s four-digit collection PIN
+          <input data-buyer-confirmation name="pin" inputmode="numeric" pattern="[0-9]{4}" minlength="4" maxlength="4" required autocomplete="off"></label>
+          <button>Confirm items handed over</button></form>`
       : `<form class="workflow-form" data-handover><label>Confirm the buyer
           <input data-buyer-confirmation name="buyer" required maxlength="240" autocomplete="off" aria-describedby="buyer-check-help"></label>
           <small id="buyer-check-help">Ask for the name on the order, customer ID if recorded, or the last six characters of the receipt or payment reference. For buyers with the same name, check the receipt.</small>
@@ -147,7 +150,8 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
         host.querySelector('[data-receipt]').innerHTML=info(lastSale)+'<button type="button" data-print>Print receipt</button>';
         status.textContent='Sale recorded.';await loadStock();
       } else if(e.target.hasAttribute('data-handover') && purchase) {
-        const r=await request({action:'issue',Reference:lookup,SaleNo:purchase.SaleNo,BuyerConfirmation:e.target.elements.buyer.value.trim()});
+        const confirmation = purchase.RequiresCollectionPin ? {CollectionPin:e.target.elements.pin.value} : {BuyerConfirmation:e.target.elements.buyer.value.trim()};
+        const r=await request({action:'issue',Reference:lookup,SaleNo:purchase.SaleNo,...confirmation});
         purchase=r.sale;showPurchase();status.textContent=r.alreadyIssued?'This order was already handed over.':'Handover recorded.';
       } else if(e.target.hasAttribute('data-lookup')) {
         await selectPurchase(e.target.elements.reference.value.trim());
