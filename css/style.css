@@ -4235,3 +4235,9 @@ html[data-theme="dark"] .external-audit-finding{background:#0d1a29}
 .sales-counter-layout .commerce-product :is(input, select, button) { width: 100%; margin: 0; }
 .sales-counter-layout .commerce-product[hidden] { display: none; }
 .sales-counter-layout .commerce-cart { align-self: start; }
+.counter-drawer { padding: 5px 10px; border-bottom: 1px solid #dce7ef; }
+.counter-drawer > summary { padding: 4px 0; cursor: pointer; font-weight: 650; }
+.sales-counter-layout .commerce-product-list { max-height: max(350px, 62dvh); }
+@media (min-width: 900px) {
+  .commerce-pos-layout.sales-counter-layout { grid-template-columns: minmax(0,1fr) minmax(240px,25%); }
+}

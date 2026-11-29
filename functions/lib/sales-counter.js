@@ -1,10 +1,11 @@
+import { cashierCash } from './cashier-cash.js';
 import { storeLocationLabel } from './store-location.js';
-import { getDocument, getDocuments, queryCollection, batchCommitDocuments } from './firestore.js';
+import { getDocument, getDocuments, queryCollectionPages, queryCollection, batchCommitDocuments } from './firestore.js';
 import { salesCounterCatalogue, recordManualOrganizationCommerceSale } from './organization-commerce.js';
 import { tradeCounter } from './trade-counter.js';
 import { collectionPin, usesCollectionPin } from './store-collection-pin.js';
 
-const db={getDocument,getDocuments,queryCollection,batchCommitDocuments,salesCounterCatalogue,recordManualOrganizationCommerceSale,tradeCounter,collectionPin};
+const db={getDocument,getDocuments,queryCollectionPages,queryCollection,batchCommitDocuments,salesCounterCatalogue,recordManualOrganizationCommerceSale,tradeCounter,collectionPin};
 function fail(message,status=400) {throw Object.assign(new Error(message),{status});}
 const text=value=>String(value??'').trim();
 function receipt(row) {
@@ -66,6 +67,10 @@ export async function salesCounter(env,user,body,io=db) {
   if(user.role!=='Sales Personnel' || user.edition!=='organization' || !['organizationStore','restaurant'].includes(section) ||
      !user.allowedSections?.includes(section) || !branch || branch.toLowerCase()==='all' || user.subscriptionActive===false) fail('Sales counter access required in the working branch.',403);
   const action=body.action;
+  if (action === 'cashSummary' || action === 'remitCash') {
+    if (action === 'remitCash' && user.subscriptionReadOnly) fail('The subscription is read-only.',403);
+    return cashierCash(env,user,body,io);
+  }
   if(action==='catalogue') return {items:await io.salesCounterCatalogue(env,section,user)};
   if(action==='listCollections') {
     if(section!=='organizationStore') fail('Choose the retail counter for a QR purchase.',403);

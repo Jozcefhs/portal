@@ -25,17 +25,50 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
       <label data-payment-reference hidden>Bank or POS reference<input name="reference" maxlength="140" disabled></label>
       <button type="submit">Complete sale</button>
     </form></div><div data-receipt></div>
-    ${section==='organizationStore'?`<section aria-label="QR collections"><h3>Paid QR purchases awaiting collection</h3>
+    ${section==='organizationStore'?`<details class="counter-drawer" aria-label="QR collections"><summary>Paid QR purchases awaiting collection <span data-order-count></span></summary>
       <label>Find buyer or receipt in loaded orders<input type="search" data-order-search></label>
       <button type="button" data-refresh-orders>Refresh purchases</button>
       <ul data-orders></ul><p data-orders-status role="status"></p>
       <button type="button" data-more-orders hidden>Load more purchases</button>
       <details><summary>Look up a receipt or payment reference</summary>
       <form data-lookup class="workflow-form"><label>Customer receipt number or payment reference<input name="reference" required></label><button>Find paid purchase</button></form></details>
-      <div data-order></div></section>`:''}
+      <div data-order></div></details>`:''}
+    <details class="counter-drawer" data-cash><summary>My cash sales and remittance</summary>
+      <form data-cash-form class="workflow-form"><label>From (WAT)<input name="from" type="date" required></label>
+      <label>Through (WAT)<input name="to" type="date" required></label><button type="button" data-cash-refresh>Show cash totals</button>
+      <output data-cash-totals aria-live="polite"></output><label>Cash handed to or deposit reference<input name="recipient" maxlength="120" required></label>
+      <label>Amount handed over<input name="amount" type="number" min="0.01" step="0.01" required></label>
+      <button data-remit disabled>Record cash handover</button></form></details>
     <p data-sale-status role="status" aria-live="polite"></p>`;
   const form=host.querySelector('[data-sale]'), fields=form.elements, cart=[], status=host.querySelector('[data-sale-status]');
   let stock=[], requestId=crypto.randomUUID(), lastSale, purchase, lookup='';
+  const cashForm = host.querySelector('[data-cash-form]'), cash = cashForm.elements;
+  const today = new Date(Date.now()+3600000).toISOString().slice(0,10);
+  cash.from.value = cash.to.value = today;
+  const remitButton = cashForm.querySelector('[data-remit]');
+  let cashSnapshot;
+  function clearCash() {
+    cashSnapshot = null;
+    remitButton.disabled = true;
+    cashForm.querySelector('output').textContent = '';
+    cash.amount.value = '';
+  }
+  cash.from.onchange = cash.to.onchange = clearCash;
+  async function cashAction(action) {
+    const from = cash.from.value, to = cash.to.value;
+    const amount = Number(cash.amount.value);
+    const snapshot = cashSnapshot;
+    clearCash();
+    const result = await request({action,from,to,amount,snapshot,recipient:cash.recipient.value.trim()});
+    if (cash.from.value !== from || cash.to.value !== to) return;
+    cashForm.querySelector('output').textContent = 'Cash sales ' + money(result.collected) + ' · Remitted ' + money(result.remitted) + ' · To remit ' + money(result.outstanding);
+    cashSnapshot = result.snapshot;
+    remitButton.disabled = !(result.outstanding > 0);
+    if (result.handover) status.textContent = 'Cash handover recorded.';
+  }
+  host.querySelector('[data-cash]').ontoggle = event => {
+    if (event.target.open) run(()=>cashAction('cashSummary'));
+  };
   const locationText = item => item.StoreLocation ? ' · ' + escape(item.StoreLocation) : '';
   const products = host.querySelector('[data-products]'), search = host.querySelector('[data-search]');
   const catalogueStatus = host.querySelector('[data-catalogue-status]');
@@ -96,6 +129,7 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
   const orderSearch = host.querySelector('[data-order-search]');
   function drawOrders() {
     const query = orderSearch.value.trim().toLowerCase();
+    host.querySelector('[data-order-count]').textContent = '(' + pendingOrders.size + (nextCursor ? '+' : '') + ')';
     const matches = [...pendingOrders.values()].filter(order =>
       [order.CustomerName,order.SaleNo].some(value => String(value || '').toLowerCase().includes(query)));
     host.querySelector('[data-orders]').innerHTML = matches.map(order => `<li>
@@ -172,7 +206,8 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
         status.textContent='';drawCart();updateLimits();
       } else if(b.hasAttribute('data-remove')) {cart.splice(Number(b.dataset.remove),1);drawCart();updateLimits();}
       else if(b.hasAttribute('data-refresh')) await loadStock();
-      else if(b.hasAttribute('data-print')) print(lastSale);
+      else if(b.hasAttribute('data-print')) print(lastSale,b.dataset.print);
+      else if(b.hasAttribute('data-cash-refresh')) await cashAction('cashSummary');
       else if(b.hasAttribute('data-refresh-orders')) await loadOrders();
       else if(b.hasAttribute('data-more-orders') && nextCursor) await loadOrders(nextCursor);
       else if(b.hasAttribute('data-select-order')) await selectPurchase(b.dataset.selectOrder);
@@ -192,8 +227,10 @@ export async function mountSalesCounter(host,section,request,escape,money,print)
           Items:cart.map(({InventoryDocumentId,Quantity,Unit})=>({InventoryDocumentId,Quantity,Unit})),
           Serials:cart.map(l=>l.Serials),SpecialItems:cart.some(l=>l.TradeMode==='cable' || l.TradeMode==='serial')});
         lastSale=r.sale;requestId=crypto.randomUUID();cart.length=0;form.reset();fields.method.onchange();drawCart();
-        host.querySelector('[data-receipt]').innerHTML=info(lastSale)+'<button type="button" data-print>Print receipt</button>';
-        status.textContent='Sale recorded.';await loadStock();
+        host.querySelector('[data-receipt]').innerHTML='<details class="counter-drawer"><summary>Last receipt · '+money(lastSale.Amount)+'</summary>'+info(lastSale)+'<button type="button" data-print="standard">Print full receipt</button> <button type="button" data-print="pos">Print POS receipt (80 mm)</button></details>';
+        clearCash();status.textContent='Sale recorded.';await loadStock();
+      } else if(e.target===cashForm) {
+        await cashAction('remitCash');
       } else if(e.target.hasAttribute('data-handover') && purchase) {
         const confirmation = purchase.RequiresCollectionPin ? {CollectionPin:e.target.elements.pin.value} : {BuyerConfirmation:e.target.elements.buyer.value.trim()};
         const r=await request({action:'issue',Reference:lookup,SaleNo:purchase.SaleNo,...confirmation});
