@@ -5415,7 +5415,8 @@ function renderStaffStore(section, store) {
       ${organisationStore ? '' : '<label>Gender<select name="Gender"><option>All</option><option>Male</option><option>Female</option></select></label><label>Class<input name="ClassName" value="All"></label>'}
       ${tradeEnabled ? '<label>Store area (optional)<input name="StoreArea" maxlength="80" placeholder="e.g. Cable aisle"></label><label>Shelf or bin (optional)<input name="ShelfBin" maxlength="80" placeholder="e.g. Rack B, shelf 3"></label>' : ''}
       ${tradeEnabled ? '<label>Stock mode<select name="TradeMode"><option value="standard">Pieces</option><option value="cable">Cable · stock and price per metre</option><option value="serial">Pieces with serial warranty</option></select></label><label>Metres per coil (cable)<input name="CoilMetres" type="number" step="any" min="0" value="100"></label><label>Warranty days (serial items)<input name="WarrantyDays" type="number" min="1" value="365"></label>' : ''}
-      <label>Price<input name="Price" type="number" min="0" step="0.01" data-finance-input required></label><label>Stock quantity<input name="Quantity" type="number" min="0" step="${tradeEnabled ? 'any' : '1'}" required></label>
+      ${showProfit ? '<label>Cost price per stock unit (NGN)<input name="InventoryUnitCost" type="number" min="0" step="any"></label>' : ''}
+      <label>${tradeEnabled ? 'Selling price per stock unit (NGN)' : 'Price'}<input name="Price" type="number" min="0" step="0.01" data-finance-input required></label><label>Stock quantity<input name="Quantity" type="number" min="0" step="${tradeEnabled ? 'any' : '1'}" required></label>
       <div class="config-actionbar"><label class="check-row"><input name="Active" type="checkbox" checked> ${organisationStore ? 'Available for sale' : 'Available to parents'}</label><p class="status" data-store-status></p><span class="inline-action-group"><button type="button" data-cancel-store-edit hidden>Cancel edit</button><button type="submit">Save item</button></span></div>
     </form>
     </section>
@@ -5477,9 +5478,9 @@ function renderStaffStore(section, store) {
         if (!response.ok || !result.ok) throw Error(result.message || 'Could not load profit.');
         const report = result.report, amount = value => value == null ? 'Incomplete' : escapeHtml(money(value));
         output.innerHTML = '<h4>Net profit for the period: '+amount(report.net)+'</h4><p>Posted branch income: '+amount(report.income)+' · Expenses excluding merchandise cost: '+amount(report.expenses)+'</p>'
-          +report.issues.map(issue=>'<p>'+escapeHtml(issue)+'</p>').join('')+'<h4>Gross profit by item</h4>'
-          +(report.items.length ? '<table><thead><tr><th>Organisation-owned item</th><th>Sales</th><th>Cost of goods sold</th><th>Gross profit</th></tr></thead><tbody>'
-            +report.items.map(row=>'<tr><td>'+escapeHtml([row.code,row.name].filter(Boolean).join(' · '))+'</td><td>'+amount(row.sales)+'</td><td>'+amount(row.cost)+'</td><td>'+amount(row.gross)+'</td></tr>').join('')+'</tbody></table>' : '<p>No organisation-owned items sold in this period.</p>');
+          +report.issues.map(issue=>'<p>'+escapeHtml(issue)+'</p>').join('')
+          +(report.items.length ? '<div class="store-profit-table-wrap" tabindex="0" role="region" aria-label="Gross profit by item"><table class="store-profit-table"><caption>Gross profit by item</caption><thead><tr><th scope="col">Item code</th><th scope="col">Item name</th><th scope="col">Sales</th><th scope="col">Cost of goods sold</th><th scope="col">Gross profit</th></tr></thead><tbody>'
+            +report.items.map(row=>'<tr><td>'+escapeHtml(row.code || '—')+'</td><td>'+escapeHtml(row.name)+'</td><td>'+amount(row.sales)+'</td><td>'+amount(row.cost)+'</td><td>'+amount(row.gross)+'</td></tr>').join('')+'</tbody></table></div>' : '<p>No organisation-owned items sold in this period.</p>');
       } catch (error) { output.textContent = error.message; } finally { button.disabled = false; }
     };
   }
@@ -5507,7 +5508,9 @@ function renderStaffStore(section, store) {
     if (!itemForm) return;
     itemForm.reset();
     itemForm.elements.ItemId.value = '';
+    delete itemForm.dataset.stockVersion;
     itemForm.elements.Active.checked = true;
+    if (itemForm.elements.InventoryUnitCost) itemForm.elements.InventoryUnitCost.disabled = false;
     procurementInventoryFields(itemForm, {}, store.procurementControlled === true);
     itemForm.querySelector('button[type="submit"]').textContent = 'Save item';
     itemForm.querySelector('[data-cancel-store-edit]').hidden = true;
@@ -5518,6 +5521,7 @@ function renderStaffStore(section, store) {
     const button = event.submitter || form.querySelector('button[type="submit"]');
     if (button?.disabled) return;
     const payload = Object.fromEntries(new FormData(form).entries()); payload.Active = form.elements.Active.checked;
+    if (form.dataset.stockVersion) payload.ExpectedUpdateTime = form.dataset.stockVersion;
     const match = activeCategories.find((row) => clean(row.Name).toLowerCase() === clean(payload.Category).toLowerCase());
     if (!match && !await window.DynamaxDialogs.confirm({ title: 'Create new category', message: `Create "${payload.Category}" as a new ${label} category?`, confirmText: 'Create category' })) return;
     payload.CategoryId = match?.CategoryId || ''; payload.CreateCategoryIfMissing = !match;
@@ -5538,10 +5542,15 @@ function renderStaffStore(section, store) {
     const row = (store.items || []).find((item) => clean(item.__id) === clean(button.dataset.editStoreItem));
     if (!row || !itemForm) return;
     itemForm.elements.ItemId.value = clean(row.__id);
+    itemForm.dataset.stockVersion = clean(row.__updateTime);
     itemForm.elements.ItemCode.value = clean(row.ItemCode);
     itemForm.elements.ItemName.value = clean(row.ItemName);
     itemForm.elements.Category.value = clean(row.Category);
     itemForm.elements.Size.value = clean(row.Size);
+    if (itemForm.elements.InventoryUnitCost) {
+      itemForm.elements.InventoryUnitCost.value = row.InventoryUnitCost ?? row.OpeningUnitCost ?? '';
+      itemForm.elements.InventoryUnitCost.disabled = Boolean(row.VendorId) || clean(row.OwnershipType).toLowerCase() === 'vendor';
+    }
     setFinancialInputValue(itemForm.elements.Price, commerceNumber(row.Price));
     itemForm.elements.Quantity.value = tradeEnabled ? Number(row.Quantity || 0) : commerceItemStock(row);
     if (tradeEnabled) {

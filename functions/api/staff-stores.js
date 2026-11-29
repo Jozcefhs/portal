@@ -1,3 +1,4 @@
+import { unitCost as priceInCents } from '../lib/procurement-rules.js';
 import { loadStoreProfit } from '../lib/store-profit.js';
 import { historyDateRange, loadDatedHistory } from '../lib/history-date-range.js';
 import { listBranchCollection } from '../lib/branch-reads.js';
@@ -135,6 +136,8 @@ export async function onRequestPost(context) {
         .filter((row) => clean(row.StoreType) === storeType);
       const existing = itemId ? scopedItems.find((row) => clean(row.__id) === itemId) : null;
       if (itemId && !existing) { const err = new Error('Store item not found or is outside your permitted workspace.'); err.status = 404; throw err; }
+      if (existing && body.ExpectedUpdateTime && body.ExpectedUpdateTime !== existing.__updateTime)
+        throw Object.assign(new Error('The item changed while you were editing. Refresh and review the current stock and prices.'), {status:409});
       const duplicate = scopedItems.find((row) => lower(row.ItemCode) === lower(itemCode) && clean(row.__id) !== clean(existing?.__id));
       if (duplicate) { const err = new Error(`Item code ${itemCode} is already in use. Edit that item instead.`); err.status = 409; throw err; }
       const itemBranch = clean(existing?.BranchId || user.branchId) || 'main';
@@ -155,6 +158,12 @@ export async function onRequestPost(context) {
         UpdatedAt: new Date().toISOString(), UpdatedBy: user.displayName || user.username
       };
       if (section === 'organizationStore' && user.edition === 'organization') {
+        if (clean(body.InventoryUnitCost)) {
+          if (!['Super Admin', 'Director', 'Executive Director'].includes(user.role) || existing?.VendorId || lower(existing?.OwnershipType || existing?.OwnerType) === 'vendor')
+            throw Object.assign(new Error('Only owners and directors may set costs on organisation-owned items.'), { status: 403 });
+          if (Number(body.InventoryUnitCost) !== (existing?.InventoryUnitCost ?? existing?.OpeningUnitCost))
+            payload.InventoryUnitCost = priceInCents(body.InventoryUnitCost) / 100;
+        }
         Object.assign(payload, tradeItemSetup(body, existing), storeLocationFields(body));
         if (existing?.TradeMode && existing.TradeMode !== 'standard' && lower(itemCode) !== lower(existing.ItemCode))
           throw Object.assign(new Error('Keep the item code linked to existing trade documents.'),{status:409});

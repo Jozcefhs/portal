@@ -143,3 +143,11 @@ html[data-theme="dark"] .procurement-dialog { background: #0c2132; color: #e1edf
 .storekeeping-navigation { justify-content: flex-start; align-items: flex-end; margin: .8rem 0; }
 .storekeeping-navigation label { display: grid; gap: .25rem; max-width: 100%; }
 .storekeeping-navigation select { width: auto; max-width: 100%; }
+
+.store-profit-table-wrap { max-width: 100%; overflow-x: auto; margin: 1rem 0; }
+.store-profit-table { width: 100%; min-width: 38rem; border-collapse: collapse; }
+.store-profit-table caption { text-align: left; font-weight: 700; padding-bottom: .6rem; }
+.store-profit-table th, .store-profit-table td { padding: .65rem .9rem; text-align: left; border-bottom: 1px solid var(--line, #d2dce6); }
+.store-profit-table th { background: var(--surface-alt, #edf3f7); }
+.store-profit-table tbody tr:nth-child(even) { background: var(--surface-alt, #f5f8fb); }
+.store-profit-table :is(th, td):nth-child(n+3) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }

@@ -1,3 +1,4 @@
+import { branchStockWorkspace, changeBranchStock } from './procurement-branch-stock.js';
 import { stockCost, receivedCost } from './store-cost.js';
 import { getDocument, getDocuments, queryCollectionPages, batchCommitLiteralDocuments, objectToFirestoreFields } from './firestore.js';
 import { schoolSectionFor } from './school-scope.js';
@@ -49,6 +50,8 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
   if (workspace === 'storekeeping' && !(body.action === 'issue' || (body.action === 'records' && body.Kind === 'requests')))
     fail('Choose a Storekeeping requisition action.',403);
   const action = lower(body.action || 'list'), C = PROCUREMENT_COLLECTIONS;
+  if (action === 'branchstocklist') return branchStockWorkspace(env, db, scope, cap);
+  const branchActions = ['requestbranchstock', 'dispatchbranchstock', 'declinebranchstock', 'receivebranchstock'];
   const readOnly = user.subscriptionActive === false || user.subscriptionReadOnly === true;
   if (!['list', 'lookupinventory', 'records', 'recorddetail'].includes(action) && readOnly) fail('This workspace is read-only. Stock and Procurement records cannot be changed.', 403);
   const now = new Date().toISOString();
@@ -140,7 +143,7 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
       requests: requests.rows, purchases: purchases.rows, transfers: receiveFlags(transfers.rows),
       paging: { requests: requests.paging, purchases: purchases.paging, transfers: transfers.paging } };
   }
-  const actions = new Set(['settings', 'saveitem', 'assignitems', 'savedestination', 'importitems', 'request', 'reviewrequest', 'createpurchase', 'reviewpurchase', 'receivepurchase', 'issue', 'confirmreceipt', 'returntransfer']);
+  const actions = new Set([...branchActions, 'settings', 'saveitem', 'assignitems', 'savedestination', 'importitems', 'request', 'reviewrequest', 'createpurchase', 'reviewpurchase', 'receivepurchase', 'issue', 'confirmreceipt', 'returntransfer']);
   if (!actions.has(action)) fail('Unknown Procurement action.');
   const requestId = id(body.RequestId, 'operation reference');
   if (requestId.length < 8) fail('The operation reference is too short.');
@@ -185,7 +188,9 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
     });
   }
   try {
-  if (action === 'importitems') {
+  if (branchActions.includes(action)) {
+    await changeBranchStock({ env, db, scope, cap, base, body, action, result, next, stage, stockChange, claimIdentity, movements, now });
+  } else if (action === 'importitems') {
     requireCapability(cap, 'canManage');
     const plan = await planProcurementItemImport(env, user, body, scope, cap, db);
     if (!plan.preview.canImport) fail('No items were imported. Preview the CSV and resolve conflicting or invalid rows before importing.', 409, 'PROCUREMENT_IMPORT_REVIEW');
@@ -231,12 +236,21 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
     const ItemId = clean(body.ItemId) || await procurementItemId(scope, { ItemCode, ItemName, Unit });
     const existing = clean(body.ItemId) ? await central(ItemId) : await db.get(env, C.items, ItemId);
     if (existing && !body.ItemId) fail('This central catalogue item already exists. Edit it instead of adding a duplicate.', 409);
-    if (existing) { version(body, existing); if (lower(existing.Unit) !== lower(Unit)) fail('A central item’s stock unit cannot change. Create a separate item for the new unit.'); }
+    if (existing) { version(body, existing); if (lower(existing.Unit) !== lower(Unit)) fail('A central itemâ€™s stock unit cannot change. Create a separate item for the new unit.'); }
     if (vendorOwned(body) || (body.Quantity !== undefined && Number(body.Quantity) !== 0)) fail('Central stock starts at zero. Use approved purchase receipts; vendor stock is not supported.');
     await claimIdentity('central', { ItemId, ItemCode, ItemName, Unit });
     const item = { ...(existing ? next(existing) : base), ItemId, ItemName, ItemCode, Unit,
       Category: text(body.Category, 'Category', false, 100), ReorderLevel: quantity(units(body.ReorderLevel ?? 0, 'Reorder level', true)),
       Quantity: existing?.Quantity || 0, OwnershipType: 'Organisation' };
+    if (scope.OrganisationEdition === 'organization') {
+      if (clean(body.SellingPrice)) item.SellingPrice = unitCost(body.SellingPrice) / 100;
+      if (clean(body.CostPrice) && (!existing || stockCost(existing) !== Number(body.CostPrice))) {
+        const cost = unitCost(body.CostPrice) / 100;
+        item.InventoryUnitCost = cost;
+        if (item.OpeningUnitCost == null) item.OpeningUnitCost = cost;
+        result.CostChange = { Previous: existing ? stockCost(existing) : null, Current: cost };
+      }
+    }
     if (body.AssignedDepartments !== undefined) {
       const plan = await planDepartmentAssignments(env, user, scope, cap, body, item, existing, db, now);
       item.AssignedDepartmentsBySection = plan.assignments;
@@ -426,7 +440,7 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
         stockChange(C.items, item.ItemId, item, amount, { Revision: item.Revision + 1, InventoryUnitCost: receivedCost(item.Quantity, stockCost(item), line.Quantity, dispatchCost) });
         dest.ReturnedQuantity = quantity(tally(dest, 'ReturnedQuantity') + amount);
         reqLine.IssuedQuantity = quantity(tally(reqLine, 'IssuedQuantity') - amount);
-        if (reqLine.IssuedQuantity < 0) fail('The returned quantity exceeds this request’s issued stock.', 409);
+        if (reqLine.IssuedQuantity < 0) fail('The returned quantity exceeds this requestâ€™s issued stock.', 409);
       } else {
         const target = await inventory(row.Department, line.saved.InventoryId, row.SchoolSection, item), config = DEPARTMENTS[row.Department];
         stockChange(config.Collection, target.__id, target, amount, { ...scope, SchoolSection: row.SchoolSection, Unit: target.Unit || config.Unit,
@@ -457,6 +471,7 @@ export async function handleProcurementAction(env, user, body = {}, dependencies
   // A timeout after commit can be retried with the same RequestId without moving stock twice.
   stage(C.movements, operationId, { ...base, Action: action, RequestId: requestId, Lines: movements, EntityId: result.TransferId || result.PurchaseId || result.RequisitionId || result.InventoryId || result.ItemId || scope.ScopeKey,
     Notes: clean(body.Notes), OverrideReason: clean(body.OverrideReason),
+    ...(result.CostChange ? { CostChange: result.CostChange } : {}),
     ...(result.DepartmentAssignments ? { DepartmentAssignments: result.DepartmentAssignments } : {}),
     ...(result.ItemAssignments ? { ItemAssignments: result.ItemAssignments, AssignmentSummary: result.summary } : {}),
     ...(result.importedItems ? { ImportedItems: result.importedItems, ImportSummary: result.summary,

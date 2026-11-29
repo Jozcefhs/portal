@@ -46,6 +46,7 @@
   function mount(root, options) {
     mounted?.destroy();
     let data = {}, tab = 'requests', query = '', schoolSection = '', disposed = false, busy = false, dialog = null, notice = '';
+    let branchData = { requests: [], items: [] };
     const stockSelection = new Set();
     // The API's atomic write limit is per request, not a selection limit.
     const assignmentBatchSize = 20;
@@ -81,7 +82,7 @@
         progress.textContent = 'The previous response was not received. Refresh this workspace and check its records before changing or resubmitting these entries.';
         return null;
       }
-      const readOnlyAction = ['list', 'lookupinventory', 'records', 'recorddetail', 'previewitemimport'].includes(action);
+      const readOnlyAction = ['list', 'lookupinventory', 'records', 'recorddetail', 'previewitemimport', 'branchstocklist'].includes(action);
       if (!readOnlyAction) {
         const RequestId = form ? (form.dataset.requestId ||= global.crypto.randomUUID()) : global.crypto.randomUUID();
         payload = { ...payload, RequestId };
@@ -118,6 +119,7 @@
       const result = await call('list', requestedSchoolSection ? { SchoolSection: requestedSchoolSection } : {});
       if (!result || disposed) return false;
       data = result;
+      if (tab === 'branchstock' && !await loadBranchStock()) return false;
       schoolSection = clean(data.schoolSection || requestedSchoolSection || (data.schoolSections || [])[0]);
       stockSelection.clear();
       draw();
@@ -140,17 +142,32 @@
       if (assign) assign.disabled = busy || !stockSelection.size || !departments().length;
       if (clear) clear.disabled = busy || !stockSelection.size;
     }
+    async function loadBranchStock() {
+      const response = await call('branchstocklist');
+      if (response) branchData = response;
+      return Boolean(response);
+    }
     function drawBody() {
       let rows, html, headers;
-      if (tab === 'settings') {
+      if (tab === 'branchstock') {
+        const main = data.scope.BranchId === 'main';
+        rows = filterRows(branchData.requests, query);
+        html = (!main && can('canRequest') ? button('requestbranchstock', '', 'Request from Main Branch') : '') +
+          table(['Branch', 'Item', 'Quantity', 'Status', 'Action'], rows, row => {
+            const controls = [];
+            if (can('canManage') && main && row.Status === 'PENDING') controls.push(button('dispatchbranchstock', row.RequisitionId, 'Approve & dispatch'), button('declinebranchstock', row.RequisitionId, 'Decline'));
+            if (can('canManage') && !main && row.Status === 'DISPATCHED') controls.push(button('receivebranchstock', row.RequisitionId, 'Confirm receipt'));
+            return `<tr><td>${esc(row.BranchId)}</td><td>${esc(row.ItemName)}<small>${esc(row.Notes)}</small></td><td>${number(row.Quantity)} ${esc(row.Unit)}</td><td>${state(row.Status)}</td><td>${actions(controls)}</td></tr>`;
+          }, 'No branch requests match.');
+      } else if (tab === 'settings') {
         root.querySelector('[data-proc-count]').textContent = '';
         root.querySelector('[data-proc-body]').innerHTML = `<h3>Central procurement control</h3><p class="procurement-section-note">${data.settings?.Enabled === true ? 'Enabled: organisation-owned stock additions must go through Procurement.' : 'Not enabled: existing department stock controls remain available.'} Existing quantities and historical records are preserved. Vendor-owned stock remains separate. Once an item is linked to Procurement, its direct quantity and unit edits remain protected even if this branch setting is later disabled.</p>${can('canConfigure') ? button('settings', '', 'Configure this branch') : ''}`;
         return;
       } else if (tab === 'stock') {
         rows = filterRows(items(), query);
-        headers = [...(can('canManage') ? ['Select'] : []), 'Item', 'Unit', { label: 'Central stock', numeric: true, quantity: true }, { label: 'Selling price', numeric: true }, { label: 'Reorder level', numeric: true, quantity: true }, 'Action'];
+        headers = [...(can('canManage') ? ['Select'] : []), 'Item', 'Unit', { label: 'Central stock', numeric: true, quantity: true }, ...(data.scope?.OrganisationEdition === 'organization' ? [{ label: 'Cost price', numeric: true }] : []), { label: 'Selling price', numeric: true }, { label: 'Reorder level', numeric: true, quantity: true }, 'Action'];
         html = (can('canManage') ? `<div class="procurement-bulk-toolbar"><span data-proc-stock-selection-count aria-live="polite">${stockSelection.size} items selected. Selections are kept while searching.</span><div class="procurement-actions">${button('selectstockmatches', '', 'Select all matches')}${button('clearstockselection', '', 'Clear selection')}${button('assignitems', '', 'Assign departments')}</div></div>` : '')
-          + table(headers, rows, row => `<tr>${can('canManage') ? `<td class="procurement-select-cell"><label><input type="checkbox" data-proc-stock-item="${esc(key(row))}" aria-label="Select ${esc(itemName(row))}"${stockSelection.has(key(row)) ? ' checked' : ''}></label></td>` : ''}<td><strong>${esc(itemName(row))}</strong><small>${esc(row.ItemCode || key(row))}${row.Category ? ` · ${esc(row.Category)}` : ''}</small></td><td>${esc(row.Unit)}</td><td class="procurement-number procurement-quantity">${number(row.Quantity)}</td><td class="procurement-number">${row.SellingPrice == null ? '—' : money(row.SellingPrice)}</td><td class="procurement-number procurement-quantity">${number(row.ReorderLevel)}</td><td>${can('canManage') ? button('edititem', key(row), 'Edit item') : ''}</td></tr>`, 'No central items match. Procurement can add an organisation-owned item to begin.');
+          + table(headers, rows, row => `<tr>${can('canManage') ? `<td class="procurement-select-cell"><label><input type="checkbox" data-proc-stock-item="${esc(key(row))}" aria-label="Select ${esc(itemName(row))}"${stockSelection.has(key(row)) ? ' checked' : ''}></label></td>` : ''}<td><strong>${esc(itemName(row))}</strong><small>${esc(row.ItemCode || key(row))}${row.Category ? ` · ${esc(row.Category)}` : ''}</small></td><td>${esc(row.Unit)}</td><td class="procurement-number procurement-quantity">${number(row.Quantity)}</td>${data.scope?.OrganisationEdition === 'organization' ? '<td class="procurement-number">' + ((row.InventoryUnitCost ?? row.OpeningUnitCost) == null ? '—' : money(row.InventoryUnitCost ?? row.OpeningUnitCost)) + '</td>' : ''}<td class="procurement-number">${row.SellingPrice == null ? '—' : money(row.SellingPrice)}</td><td class="procurement-number procurement-quantity">${number(row.ReorderLevel)}</td><td>${can('canManage') ? button('edititem', key(row), 'Edit item') : ''}</td></tr>`, 'No central items match. Procurement can add an organisation-owned item to begin.');
       } else if (tab === 'purchases') {
         rows = filterRows(data.purchases || [], query);
         headers = ['Purchase / supplier', 'Items', { label: 'Amount', numeric: true }, 'Status', 'Action'];
@@ -168,7 +185,7 @@
         headers = ['Request / department', 'Items', 'Status', 'Action'];
         html = table(headers, rows, row => `<tr><td><strong>${esc(departmentName(row.Department))}</strong><small>${esc(requestKey(row))} · ${esc(row.RequestedBy || row.CreatedBy)}</small><small>${esc(date(row.CreatedAt))}</small></td><td>${lineSummary(row)}</td><td>${state(row.Status)}</td><td>${actions([button('viewrequest', requestKey(row), 'Details'), ...(can('canReviewRequests') && statusKey(row) === 'PENDING' ? [button('reviewrequest', requestKey(row), 'Review')] : []), ...(can('canManage') && ['APPROVED', 'PARTIALLY_ISSUED'].includes(statusKey(row)) ? [button('issue', requestKey(row), 'Issue stock')] : [])])}</td></tr>`, 'No supply requests match. Departments can request replenishment from the central stock catalogue.');
       }
-      const total = tab === 'stock' ? items().length : tab === 'purchases' ? (data.purchases || []).length : tab === 'transfers' ? (data.transfers || []).length : tab === 'departments' ? (data.departmentInventory || []).filter(row => !isVendorItem(row)).length : (data.requests || []).length;
+      const total = tab === 'branchstock' ? branchData.requests.length : tab === 'stock' ? items().length : tab === 'purchases' ? (data.purchases || []).length : tab === 'transfers' ? (data.transfers || []).length : tab === 'departments' ? (data.departmentInventory || []).filter(row => !isVendorItem(row)).length : (data.requests || []).length;
       const paging = data.paging?.[tab];
       root.querySelector('[data-proc-count]').textContent = paging
         ? `${rows.length} of ${total} loaded ${paging.mode === 'history' ? 'history' : 'active'} records shown. ${paging.hasMore ? 'More records are available.' : 'End of this record list.'} Search covers loaded records only.`
@@ -178,7 +195,7 @@
     }
     function draw() {
       if (disposed) return;
-      const tabs = [['requests', 'Supply requests'], ['stock', 'Central stock'], ...(cap().canManage || cap().canApprove ? [['purchases', 'Purchases']] : []), ['transfers', 'Deliveries & receipts'], ['departments', 'Department balances'], ...(cap().canConfigure ? [['settings', 'Branch control']] : [])];
+      const tabs = [['requests', 'Supply requests'], ...(data.scope?.OrganisationEdition === 'organization' && (cap().canRequest || cap().canManage) ? [['branchstock', 'Branch stock requests']] : []), ['stock', 'Central stock'], ...(cap().canManage || cap().canApprove ? [['purchases', 'Purchases']] : []), ['transfers', 'Deliveries & receipts'], ['departments', 'Department balances'], ...(cap().canConfigure ? [['settings', 'Branch control']] : [])];
       if (!tabs.some(([id]) => id === tab)) tab = 'requests';
       const inTransit = (data.transfers || []).filter(row => ['IN_TRANSIT', 'PARTIALLY_RECEIVED', 'DISCREPANCY'].includes(statusKey(row))).length;
       root.innerHTML = `<section class="procurement-workspace"><header class="procurement-heading"><div><h2>Procurement</h2><p>Purchase centrally, issue supplies and confirm department receipts.</p></div>${options.openStorekeeping ? '<button type="button" data-proc-action="storekeeping">Storekeeping</button>' : ''}<button type="button" data-proc-action="refresh">Refresh</button></header>
@@ -470,7 +487,7 @@
         .filter(target => !isVendorItem(target) && key(row) && target.ProcurementItemId === key(row)
           && clean(target.SchoolSection || 'All') === section).map(target => clean(target.Department)));
       const choices = assignmentDepartmentChoices(assigned);
-      const form = openDialog(row.ItemId ? 'Edit central item' : 'Add central item', `${row.ItemId ? '<div class="procurement-bulk-toolbar procurement-full"><span>Assign several existing items together. Unsaved edits in this form will not be applied.</span><button type="button" class="secondary" data-proc-bulk-from-item>Assign multiple items</button></div>' : ''}${input('ItemName', 'Item name', row.ItemName, 'text', 'required maxlength="160"')}${input('ItemCode', 'Item code', row.ItemCode, 'text', 'maxlength="80"')}${input('Unit', 'Stock unit', row.Unit || 'pcs', 'text', 'required maxlength="40"')}${input('Category', 'Category', row.Category, 'text', 'maxlength="100"')}${input('ReorderLevel', 'Reorder level', row.ReorderLevel || 0, 'number', 'min="0" step="0.001" required')}
+      const form = openDialog(row.ItemId ? 'Edit central item' : 'Add central item', `${row.ItemId ? '<div class="procurement-bulk-toolbar procurement-full"><span>Assign several existing items together. Unsaved edits in this form will not be applied.</span><button type="button" class="secondary" data-proc-bulk-from-item>Assign multiple items</button></div>' : ''}${input('ItemName', 'Item name', row.ItemName, 'text', 'required maxlength="160"')}${input('ItemCode', 'Item code', row.ItemCode, 'text', 'maxlength="80"')}${input('Unit', 'Stock unit', row.Unit || 'pcs', 'text', 'required maxlength="40"')}${input('Category', 'Category', row.Category, 'text', 'maxlength="100"')}${data.scope?.OrganisationEdition === 'organization' ? input('CostPrice', 'Cost price per unit (NGN)', row.InventoryUnitCost ?? row.OpeningUnitCost ?? '', 'number', 'min="0" step="any"') + input('SellingPrice', 'Selling price per unit (NGN)', row.SellingPrice ?? '', 'number', 'min="0" step="0.01"') : ''}${input('ReorderLevel', 'Reorder level', row.ReorderLevel || 0, 'number', 'min="0" step="0.001" required')}
         <fieldset class="procurement-item-picker procurement-full"><legend>Assign to departments — multiple selection</legend><p class="procurement-section-note">Current branch · School section: ${esc(section)}. Selected departments receive a zero-stock item only when no matching item exists. Existing items are reused without changing their stock or price. An item code is required for stores.</p><div class="procurement-department-choices">${choices || '<p>No receiving departments are enabled for this account.</p>'}</div><p class="procurement-section-note">Unticking a department removes this selection only; its existing item, stock and history are kept. This does not transfer stock or change staff permissions.</p></fieldset>
         <p class="procurement-section-note procurement-full">Central stock starts at zero. Record actual purchases received to add stock. Existing department quantities are not moved or overwritten.</p>`, (fields, form) => save('saveitem', { ...fields, ItemId: key(row), ReorderLevel: numeric(fields.ReorderLevel, 'Reorder level', true), ExpectedRevision: row.Revision || '',
           SchoolSection: section, AssignedDepartments: [...form.querySelectorAll('[data-proc-assign-department]:checked')].map(input => input.value) }, form), 'Save item');
@@ -659,8 +676,21 @@
     async function click(event) {
       const target = event.target.closest('[data-proc-action], [data-proc-tab]');
       if (!target || !root.contains(target) || busy) return;
-      if (target.dataset.procTab) { tab = target.dataset.procTab; query = ''; draw(); root.querySelector(`[data-proc-tab="${tab}"]`)?.focus(); return; }
+      if (target.dataset.procTab) {
+        if (target.dataset.procTab === 'branchstock' && !await loadBranchStock()) return;
+        tab = target.dataset.procTab; query = ''; draw(); root.querySelector(`[data-proc-tab="${tab}"]`)?.focus(); return;
+      }
       const id = target.dataset.id, action = target.dataset.procAction;
+      if (action === 'requestbranchstock') {
+        if (!branchData.items.length) return feedback('Main Branch has no central catalogue items available to request.');
+        return openDialog('Request from Main Branch', `<label>Item<select name="ItemId" required>${option('', 'Choose item')}${branchData.items.map(row => option(row.ItemId, [row.ItemName, row.ItemCode, row.Unit].filter(Boolean).join(' · '))).join('')}</select></label>${input('Quantity', 'Quantity', '', 'number', 'min="0.001" step="0.001" required')}${notes('Request notes', false)}`, (fields, form) => save(action, fields, form), 'Send request');
+      }
+      if (['dispatchbranchstock','declinebranchstock','receivebranchstock'].includes(action)) {
+        const row = branchData.requests.find(r => r.RequisitionId === id);
+        if (!row) return;
+        return openDialog(target.textContent, `<p>${esc(row.BranchId)} · ${esc(row.ItemName)} · ${number(row.Quantity)} ${esc(row.Unit)}</p>`,
+          (_, form) => save(action, { RequisitionId: id, ExpectedRevision: row.Revision }, form), target.textContent);
+      }
       if (action === 'storekeeping') return options.openStorekeeping?.();
       if (action === 'refresh') { notice = ''; await reload(); return; }
       if (action === 'more' && data.paging?.[tab]?.hasMore) return loadRecords(tab, data.paging[tab].mode, true);

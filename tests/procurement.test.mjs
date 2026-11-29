@@ -824,3 +824,43 @@ test('purchase approval fails closed for missing, zero, negative or invalid acco
   await f.command('reviewpurchase', review, { ...f.approver, approvalMaxAmount: 20 });
   assert.equal(f.get(C.purchases, PurchaseId).Status, 'APPROVED');
 });
+
+test('editing central item pricing preserves stock, allocations and historical issue costs', async () => {
+  const f = fixture('organization');
+  const data = {ItemCode:'MTR', ItemName:'Meter', Unit:'piece', ReorderLevel:2};
+  const {ItemId} = await f.command('saveitem',{...data, CostPrice:75, SellingPrice:100});
+  const original = f.get(C.items,ItemId);
+  assert.equal(original.InventoryUnitCost,75);
+  f.put(C.items,ItemId,{...original, Quantity:8});
+  await f.command('saveitem',{...data, ItemId, ExpectedRevision:1, CostPrice:85, SellingPrice:110});
+  const updated = f.get(C.items,ItemId);
+  assert.equal(updated.Quantity,8); assert.equal(updated.SellingPrice,110); assert.equal(updated.InventoryUnitCost,85);
+  assert.equal(updated.OpeningUnitCost,75);
+  await assert.rejects(f.command('saveitem',{...data, ItemId, ExpectedRevision:2, CostPrice:'-3'}),/non-negative/);
+  await f.command('saveitem',{...data, ItemId, ExpectedRevision:2, CostPrice:'', SellingPrice:''});
+  assert.equal(f.get(C.items,ItemId).InventoryUnitCost,85);
+  assert.equal(f.get(C.items,ItemId).SellingPrice,110);
+});
+
+test('Main Branch supplies another central store once across request, dispatch and receipt', async () => {
+  const f = fixture('organization'), west={...f.manager,branchId:'west'}, east={...f.manager,branchId:'east'};
+  const {ItemId} = await f.command('saveitem',{ItemName:'Cable',ItemCode:'CABLE',Unit:'m',CostPrice:30,SellingPrice:50});
+  f.put(C.items,ItemId,{...f.get(C.items,ItemId),Quantity:4});
+  const {RequisitionId} = await f.command('requestbranchstock',{ItemId,Quantity:1.5},west);
+  assert.equal(f.get(C.items,ItemId).Quantity,4);
+  assert.equal((await f.command('branchstocklist',{},east)).requests.length,0);
+  assert.equal((await f.command('branchstocklist')).requests.length,1);
+  const dispatch={RequisitionId,ExpectedRevision:1,RequestId:'dispatch-request-0001'};
+  await assert.rejects(f.command('dispatchbranchstock',dispatch,west),/cannot perform/);
+  await f.command('dispatchbranchstock',dispatch);
+  assert.equal((await f.command('dispatchbranchstock',dispatch)).replayed,true);
+  const receipt={RequisitionId,ExpectedRevision:2,RequestId:'receipt-request-0001'};
+  await assert.rejects(f.command('receivebranchstock',receipt,east),/cannot perform/);
+  await f.command('receivebranchstock',receipt,west);
+  assert.equal((await f.command('receivebranchstock',receipt,west)).replayed,true);
+  assert.equal(f.get(C.items,ItemId).Quantity,2.5);
+  const record=f.get('procurementBranchRequests',RequisitionId);
+  assert.equal(record.Status,'RECEIVED');
+  const received=f.get(C.items,record.DestinationItemId);
+  assert.equal(received.BranchId,'west');assert.equal(received.Quantity,1.5);assert.equal(received.InventoryUnitCost,30);assert.equal(received.SellingPrice,50);
+});
