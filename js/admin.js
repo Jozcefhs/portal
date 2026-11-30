@@ -5431,7 +5431,11 @@ function salesCashOfficeTab() {
       status.textContent = '';
       register.querySelectorAll('[data-receive]').forEach(button=>button.onclick=async()=>{
         const handover=report.handovers.find(row=>row.id===button.dataset.receive);
-        if (!window.confirm('Confirm you received '+money(handover.amount)+' from '+handover.seller+' for '+handover.recipient+'?')) return;
+        if (!await window.DynamaxDialogs.confirm({
+          title: 'Confirm cash handover',
+          message: 'Confirm you received '+money(handover.amount)+' from '+handover.seller+' for '+handover.recipient+'?',
+          confirmText: 'Confirm receipt'
+        })) return;
         button.disabled=true;
         try { await request({action:'confirmReceipt',id:handover.id}); await load(); }
         catch(error) { status.textContent=error.message; button.disabled=false; }
