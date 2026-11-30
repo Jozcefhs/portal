@@ -1,8 +1,8 @@
 {
-  "version": "3.1.75",
+  "version": "3.1.76",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.75.exe",
-  "sha256": "ea86368b748a115554bc41605bb186f25400bf914c90583a4c5d04968770d98b",
-  "notes": "Local CBT password reset has working Continue and Cancel buttons. Reset selected pupils or a whole test roster with individual four-digit temporary codes."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.76.exe",
+  "sha256": "8d207d93baa4dad29143974a81f3aaf4b628497f41cc0b3ff54ef70de3e3023d",
+  "notes": "Choose the validity period for individual and roster CBT reset PINs. The reset screen and printable slips show the expiry date and time."
 }
