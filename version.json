@@ -1,8 +1,8 @@
 {
-  "version": "3.1.74",
+  "version": "3.1.75",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.74.exe",
-  "sha256": "688da7c868e707489dfa0508a18f1ec71f03edb4feaa7a174f1170ed93105842",
-  "notes": "Student accounts highlights selected pupils in blue with white text. Click a selected pupil to deselect just that pupil. Double-click still opens the pupil's ledger."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.75.exe",
+  "sha256": "ea86368b748a115554bc41605bb186f25400bf914c90583a4c5d04968770d98b",
+  "notes": "Local CBT password reset has working Continue and Cancel buttons. Reset selected pupils or a whole test roster with individual four-digit temporary codes."
 }
