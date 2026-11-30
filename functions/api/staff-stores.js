@@ -60,6 +60,22 @@ function visible(rows, user) {
     && (!clean(row.OrganisationEdition) || lower(row.OrganisationEdition) === edition));
 }
 
+async function loadCollectionQueue(env, user, section, storeType, body) {
+  if (section === 'organizationStore') {
+    return loadDatedHistory(env, 'storeOrders', body, 'CreatedAt', user.branchId);
+  }
+  const rows = await listBranchCollection(env, 'storeOrders', user.branchId, {
+    compatibleFilters: [{ field: 'StoreType', value: storeType, knownValues: ['Bookstore', 'Uniform Store', 'Organisation Store'] }]
+  });
+  return rows.filter(row => schoolOrderInCollectionView(row, body.HistoryDateRange));
+}
+
+export function schoolOrderInCollectionView(row, range = {}) {
+  if (lower(row.Status) !== 'collected') return true;
+  const date = clean(row.CreatedAt || row.PaidAt).slice(0, 10);
+  return Boolean(range.fromDate && range.toDate && date >= range.fromDate && date <= range.toDate);
+}
+
 export async function onRequestPost(context) {
   let idempotency = null;
   try {
@@ -249,7 +265,7 @@ export async function onRequestPost(context) {
     }
     const [{ categories, items }, orders, sales, procurementControlled] = await Promise.all([
       ensureStoreCategories(env, { readOnly: true, branchId: user.branchId, storeType }),
-      loadDatedHistory(env, 'storeOrders', body, 'CreatedAt', user.branchId),
+      loadCollectionQueue(env, user, section, storeType, body),
       section === 'organizationStore'
         ? listOrganizationCommerceSales(env, section, user)
         : Promise.resolve([]),

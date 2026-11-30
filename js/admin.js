@@ -5397,6 +5397,51 @@ function bindProcurementDepartmentShortcut(section) {
   heading.append(button);
 }
 
+function salesCashOfficeTab() {
+  if (resolveDashboardEdition(currentUser || {}) !== 'organization' ||
+      !['Super Admin','Director','Executive Director','Accounts Officer','Accountant','Treasurer','Finance Officer'].includes(currentUser?.role)) return [];
+  const panel = document.createElement('section');
+  panel.className = 'config-card';
+  panel.innerHTML = '<h3>Cash handovers</h3><form class="workflow-form"><label>From (WAT)<input name="from" type="date" required></label><label>Through (WAT)<input name="to" type="date" required></label><button>View cash register</button></form><p role="status"></p><div data-register></div>';
+  panelEl.append(panel);
+  const form = panel.querySelector('form'), status = panel.querySelector('[role=status]'), register = panel.querySelector('[data-register]');
+  const today = new Date(Date.now()+3600000).toISOString().slice(0,10);
+  form.elements.from.value = form.elements.to.value = today;
+  const request = async body => {
+    const response = await staffFetch('/api/staff-sales-counter',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const result = await response.json();
+    if (!response.ok) throw Error(result.message || 'Cash register unavailable.');
+    return result;
+  };
+  let generation = 0;
+  const clear = () => { generation++; register.replaceChildren(); status.textContent = ''; };
+  form.oninput = clear;
+  async function load() {
+    clear();
+    const version = generation;
+    status.textContent = 'Loading cash register…';
+    try {
+      const report = await request({action:'cashOfficeReport',from:form.elements.from.value,to:form.elements.to.value});
+      if (version !== generation) return;
+      const grid = (title,head,rows) => '<h4>'+title+'</h4>'+(rows.length ? '<div class="store-profit-table-wrap"><table class="store-profit-table"><thead><tr>'+head.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>' : '<p>No records for this period.</p>');
+      register.innerHTML = grid('Cash sales by salesperson',['Salesperson','Cash sales','Remitted','Left to remit'],report.totals.map(r=>[escapeHtml(r.name),money(r.sales),money(r.remitted),money(r.balance)]))+
+        grid('Handovers recorded in the period',['Date (WAT)','Salesperson','Recipient or reference','Amount','Receipt'],report.handovers.map(r=>[
+          escapeHtml(new Date(r.date).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})),escapeHtml(r.seller),escapeHtml(r.recipient),money(r.amount),
+          r.receivedAt ? 'Received by '+escapeHtml(r.receivedBy) : r.canConfirm ? '<button type="button" data-receive="'+escapeHtml(r.id)+'">Confirm receipt</button>' : 'Awaiting receipt']));
+      status.textContent = '';
+      register.querySelectorAll('[data-receive]').forEach(button=>button.onclick=async()=>{
+        const handover=report.handovers.find(row=>row.id===button.dataset.receive);
+        if (!window.confirm('Confirm you received '+money(handover.amount)+' from '+handover.seller+' for '+handover.recipient+'?')) return;
+        button.disabled=true;
+        try { await request({action:'confirmReceipt',id:handover.id}); await load(); }
+        catch(error) { status.textContent=error.message; button.disabled=false; }
+      });
+    } catch(error) { if(version===generation) status.textContent=error.message; }
+  }
+  form.onsubmit=event=>{event.preventDefault();load();};
+  return [{key:'cashHandovers',label:'Cash handovers',nodes:panel}];
+}
+
 function renderStaffStore(section, store) {
   const organisationStore = section === 'organizationStore';
   const tradeEnabled = organisationStore && resolveDashboardEdition(currentUser || {}) === 'organization';
@@ -5439,7 +5484,7 @@ function renderStaffStore(section, store) {
       { label: 'Actions', render: (row) => `<button type="button" class="compact-icon-action compact-edit-action" data-edit-store-item="${escapeHtml(row.__id)}" aria-label="Edit ${escapeHtml(row.ItemName || row.ItemCode || 'store item')}" title="Edit item"><span aria-hidden="true">&#9998;</span></button>` }
     ])}
     ${organisationStore ? directTransferVerificationWorkspace('organizationStoreDirectTransferVerification', 'Store transfers awaiting verification') : ''}
-    <section id="staffStoreOrdersWorkspace"><h2>Paid Orders & Collection</h2><div class="workflow-record-list">${(store.orders || []).length ? (store.orders || []).map((order) => {
+    <section id="staffStoreOrdersWorkspace"><h2>Paid Orders & Collection</h2>${organisationStore ? '' : '<p>Purchases stay here until collected. Choose a purchase date range to include collected orders.</p>'}<div class="workflow-record-list">${(store.orders || []).length ? (store.orders || []).map((order) => {
       const orderStatus = clean(order.Status || 'Paid - Awaiting Collection');
       const statusKey = orderStatus.toLowerCase();
       const collected = statusKey === 'collected';
@@ -5460,6 +5505,7 @@ function renderStaffStore(section, store) {
     }).join('') : '<p class="muted">No paid orders yet.</p>'}</div></section>`;
   mountWorkspaceTabs(section, [
     { key: 'sales', label: organisationStore ? 'Point of sale' : 'Sales', icon: '\u{1F6D2}', nodes: document.getElementById('organizationCommercePOS') },
+    ...(tradeEnabled ? salesCashOfficeTab() : []),
     ...(showProfit ? [{key:'profit',label:'Profit',nodes:document.getElementById('storeProfit')}] : []),
     ...(tradeEnabled ? [{key:'trade',label:'Trade counter',nodes:document.getElementById('tradeCounter')}] : []),
     ...(organisationStore ? [{ key: 'transfers', label: 'Transfer verification', icon: '\u{1F50E}', nodes: document.getElementById('organizationStoreDirectTransferVerification') }] : []),
@@ -21970,6 +22016,7 @@ function renderSection(active) {
     const clubMembers = mountClubMemberRegister(panelEl);
     mountWorkspaceTabs('accounts', [
       { key: 'payments', label: 'Payments', icon: '\u2713', count: payments.length, nodes: [panelEl.querySelector(':scope > .records-desk-handoff'), workspaceTableNodes('Payments')] },
+      ...salesCashOfficeTab(),
       { key: 'invoices', label: 'Invoices', icon: '\u{1F9FE}', count: invoices.length, nodes: workspaceTableNodes('Invoices') },
       { key: 'wallet', label: 'Wallet setup', icon: '\u{1F4B3}', nodes: document.getElementById('accountWalletSetupWorkspace') },
       { key: 'transfers', label: 'Transfer verification', icon: '\u{1F50E}', nodes: document.getElementById('schoolDirectTransferVerification') },
@@ -22999,6 +23046,7 @@ function renderFinanceWorkflow() {
   const financeLists = [...panelEl.querySelectorAll(':scope > .workflow-list-section')];
   mountWorkspaceTabs('financeRequests', [
     { key: 'overview', label: 'Overview', icon: '\u25A6', nodes: [[...panelEl.querySelectorAll(':scope > p.status')], panelEl.querySelector(':scope > .workflow-kpis'), panelEl.querySelector(':scope > .workflow-ledger-heading')] },
+    ...salesCashOfficeTab(),
     { key: 'requisitions', label: 'Requisitions', icon: '\u{1F4CB}', count: requisitions.length, nodes: financeLists[0] },
     { key: 'bills', label: 'Supplier bills', icon: '\u{1F9FE}', count: bills.length, nodes: financeLists[1] },
     { key: 'imprest', label: 'Imprest & petty cash', icon: '\u{1F4B5}', count: imprests.length, nodes: [[panelEl.querySelector(':scope > .imprest-kpis')], financeLists[2]] }

@@ -38,3 +38,19 @@ test('cash handover counts only own paid counter receipts and cannot remit the s
   assert.equal((await run()).remitted,210.25);
   assert.equal(batches,1);
 });
+test('cash office lists legacy handovers and acknowledges one without posting money again',async()=>{
+ const owner={username:'owner',role:'Super Admin',edition:'organization',branchId:'main',allowedSections:['organizationStore']};
+ const staff={...owner,role:'Accounts Officer',username:'cashoffice',allowedSections:['financeRequests']};
+ const id=crypto.randomUUID();
+ const row={__id:id,__updateTime:'v1',BranchId:'main',RecordedByUsername:'sales1',Amount:17400,Recipient:'Demo Cash Office',RecordedAt:'2026-11-29T18:00:00Z'};
+ const sale={BranchId:'main',OrganisationEdition:'organization',SaleType:'organizationStore',PaymentMethod:'Cash',PaymentStatus:'Paid',Status:'Paid',Amount:17400,RecordedByUsername:'sales1',CashHandoverId:id};
+ let commits=0;
+ const io={queryCollectionPages:async(e,c)=>c==='salesCashHandovers'?[row,{...row,BranchId:'other'}]:[sale,{...sale,PaymentMethod:'Bank Transfer'}],
+ getDocument:async()=>row,batchCommitDocuments:async(e,w)=>{assert.equal(w.length,1);assert.equal(w[0].collectionPath,'salesCashHandovers');assert.equal(w[0].updateTime,'v1');Object.assign(row,w[0].data);commits++;}};
+ const report=()=>salesCounter({},owner,{action:'cashOfficeReport',from:'2026-11-29',to:'2026-11-29'},io);
+ const confirm=u=>salesCounter({},u,{action:'confirmReceipt',id},io);
+ assert.deepEqual((await report()).totals,[{name:'sales1',sales:17400,remitted:17400,balance:0}]);
+ assert.equal((await report()).handovers.length,1);
+ for(const u of [{...staff,role:'Sales Personnel'},{...staff,branchId:'other'},{...staff,username:'sales1'},{...staff,subscriptionReadOnly:true}])await assert.rejects(confirm(u));
+ await confirm(staff);await confirm(staff);assert.equal(commits,1);assert.equal((await report()).handovers[0].receivedBy,'cashoffice');
+});

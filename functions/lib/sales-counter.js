@@ -1,4 +1,4 @@
-import { cashierCash } from './cashier-cash.js';
+import { cashierCash, cashOffice } from './cashier-cash.js';
 import { storeLocationLabel } from './store-location.js';
 import { getDocument, getDocuments, queryCollectionPages, queryCollection, batchCommitDocuments } from './firestore.js';
 import { salesCounterCatalogue, recordManualOrganizationCommerceSale } from './organization-commerce.js';
@@ -63,6 +63,7 @@ async function findPurchase(env,branch,reference,io) {
   return matches[0];
 }
 export async function salesCounter(env,user,body,io=db) {
+  if (['cashOfficeReport','confirmReceipt'].includes(body.action)) return cashOffice(env,user,body,io);
   const section=body.section, branch=text(user.branchId);
   if(user.role!=='Sales Personnel' || user.edition!=='organization' || !['organizationStore','restaurant'].includes(section) ||
      !user.allowedSections?.includes(section) || !branch || branch.toLowerCase()==='all' || user.subscriptionActive===false) fail('Sales counter access required in the working branch.',403);
