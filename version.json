@@ -1,8 +1,8 @@
 {
-  "version": "3.1.78",
+  "version": "3.1.79",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.78.exe",
-  "sha256": "25fdf53c998a11e0acf0865b6503a857e6cb72fecd74117af0e834c99a4899bb",
-  "notes": "Delete all practice tests in the current list, including attempted tests. Pupil passwords and pending password syncs are preserved."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.79.exe",
+  "sha256": "fb9c6a9f339a23fb49b136883986b36d98550cd6e37ac7095034c09a1eb344ee",
+  "notes": "Emergency admission by arm or pupil, repeatable entry requests, and separate teacher class test codes. Existing password sign-in remains available."
 }

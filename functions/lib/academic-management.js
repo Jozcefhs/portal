@@ -9928,6 +9928,57 @@ export async function acknowledgeAcademicCbtImport(env, user = {}, input = {}) {
   }
 }
 
+const classCodeCollection = 'academicPrivateClassCodeSettings';
+
+async function classCodeSettingsId(scope, session, term) {
+  return generationDigest([scope.branchId, scope.section, session, term]);
+}
+
+async function pupilClassCode(key, reference) {
+  const encoder = new TextEncoder();
+  const cryptoKey = await crypto.subtle.importKey('raw', encoder.encode(key), {name:'HMAC',hash:'SHA-256'}, false, ['sign']);
+  const signature = await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(lower(reference)));
+  return Array.from(new Uint8Array(signature).slice(0,5), byte => byte.toString(16).padStart(2,'0')).join('').toUpperCase();
+}
+
+async function classCodeDigest(code) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,'0')).join('');
+}
+
+async function classroomTestCodes(env,user,input,save) {
+  const context = await academicOperationalContext(env,user,input,'canEnterScores',{
+    stateKeys:['sessions','terms','arms','teacherAllocations','studentMemberships']
+  });
+  const {state,scope} = context;
+  const admin = lower(user.assignedRole || user.role || user.Role) === 'super admin';
+  const arm = assertReference(findById(state.arms,input.ArmId),'Choose an active classroom.');
+  const matches = row => statusActive(row) && row.SessionId === input.SessionId && row.TermId === input.TermId
+    && row.ClassId === arm.ClassId && row.ArmId === arm.ArmId;
+  const teacher = state.teacherAllocations.some(row => matches(row) && lower(row.AllocationRole)==='form teacher'
+    && lower(row.TeacherUsername) === actorUsername(user));
+  if ((!admin && !teacher) || (save && !admin)) throw failure('Class test codes require the assigned form teacher or Super Admin.',403);
+  const id = await classCodeSettingsId(scope,input.SessionId,input.TermId);
+  let config = await getDocument(env,classCodeCollection,id);
+  if (save) {
+    if (typeof input.Enabled !== 'boolean') throw failure('Choose whether to enable class codes.');
+    const active = Boolean(config?.Key && Date.parse(config.ExpiresAt)>Date.now());
+    if (active !== input.Enabled) {
+      const next = input.Enabled ? {Key:crypto.randomUUID(),ExpiresAt:new Date(Date.now()+7*86400000).toISOString()} : {Key:'',ExpiresAt:''};
+      await commitAcademicBatch(env,[{collectionPath:classCodeCollection,documentId:id,data:next,
+        ...writePrecondition(config,config?.__updateTime)},auditWrite(user,'SET_CLASS_TEST_CODES','classroom',arm,
+        input.Enabled ? 'Enabled class codes for this academic period.' : 'Disabled class codes for this academic period.')],
+        'Class code settings changed. Refresh and try again.');
+      config=next;
+    }
+  }
+  const enabled=Boolean(config?.Key && Date.parse(config.ExpiresAt)>Date.now());
+  const roster=state.studentMemberships.filter(matches);
+  return {ok:true,enabled,expiresAt:config?.ExpiresAt || '',canManage:admin,
+    codes:enabled ? await Promise.all(roster.map(async row => ({StudentRef:row.StudentRef,
+      DisplayName:clean(row.StudentName || row.DisplayName),Code:await pupilClassCode(config.Key,row.StudentRef)}))) : []};
+}
+
 export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {}) {
   requireWritableSubscription(user);
   const readiness = lower(input.ExamKind) === 'readiness';
@@ -10073,6 +10124,14 @@ export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {})
     identities.push(identity);
   }
 
+  if (input.ClassTestCodesSupported === true) {
+    const setting = await getDocument(env,classCodeCollection,await classCodeSettingsId(scope,input.SessionId,input.TermId));
+    const enabled = setting?.Key && Date.parse(setting.ExpiresAt)>Date.now();
+    await Promise.all(identities.map(async identity => {
+      identity.ClassTestCode = enabled ? {Hash:await classCodeDigest(await pupilClassCode(setting.Key,identity.StudentRef)),
+        ExpiresAt:setting.ExpiresAt} : null;
+    }));
+  }
   const aad = [
     'dynamax-local-cbt-identity-v1',
     clean(env.DYNAMAX_WORKSPACE_ID || env.FIREBASE_PROJECT_ID),
@@ -10088,11 +10147,13 @@ export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {})
     FaceModelId: STUDENT_FACE_MODEL_ID,
     Identities: identities
   }, aad);
-  const readyCount = identities.filter((identity) => identity.Password || identity.Face).length;
+  const codeReady = new Set(identities.filter(identity=>identity.ClassTestCode).map(identity=>lower(identity.StudentRef)));
+  const unresolved = missing.filter(row=>!codeReady.has(lower(row.StudentRef)));
+  const readyCount = identities.filter(identity => identity.Password || identity.Face || identity.ClassTestCode).length;
   return {
     ok: true,
-    message: missing.length
-      ? `${readyCount} student login${readyCount === 1 ? '' : 's'} ready; ${missing.length} require a password or face enrollment.`
+    message: unresolved.length
+      ? `${readyCount} student login${readyCount === 1 ? '' : 's'} ready; ${unresolved.length} still require a login.`
       : `${identities.length} student login${identities.length === 1 ? '' : 's'} secured for offline CBT.`,
     envelope,
     summary: {
@@ -10103,7 +10164,7 @@ export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {})
       TeacherUsername: context.allocation.TeacherUsername,
       PasswordReady: identities.filter((identity) => identity.Password).length,
       FaceReady: identities.filter((identity) => identity.Face).length,
-      Missing: missing
+      Missing: unresolved
     }
   };
 }
@@ -10398,6 +10459,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
     } else context = await academicOperationalContext(env, user, input, 'canEnterScores', { stateKeys: keys });
     return handleDiary(context, env, user, input, action);
   }
+  if (['getclassroomtestcodes','setclassroomtestcodes'].includes(action)) return classroomTestCodes(env,user,input,action==='setclassroomtestcodes');
   if (['bootstrap', 'list', 'getacademicmanagement'].includes(action)) return bootstrapAcademicManagement(env, user, input);
   if (['save', 'saverecord', 'saveacademicsession', 'saveacademicterm', 'saveacademicclass', 'saveacademicarmtemplate', 'saveacademicarm', 'saveacademicsubject', 'saveacademicdepartment', 'saveacademicoffering', 'saveacademicteacherallocation', 'saveacademicstudentmembership'].includes(action)) {
     const inferredType = ({
