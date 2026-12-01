@@ -1,8 +1,8 @@
 {
-  "version": "3.1.76",
+  "version": "3.1.77",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.76.exe",
-  "sha256": "8d207d93baa4dad29143974a81f3aaf4b628497f41cc0b3ff54ef70de3e3023d",
-  "notes": "Choose the validity period for individual and roster CBT reset PINs. The reset screen and printable slips show the expiry date and time."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.77.exe",
+  "sha256": "a52a9dea087c9880cc866ced4e699c72993692863f3c61d71af54ccff6a47699",
+  "notes": "Fix Release Active Session controls, resize and scroll Edit CBT Schedule, and prevent released or archived attempts blocking the next test."
 }
