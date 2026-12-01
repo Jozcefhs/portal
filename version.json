@@ -1,8 +1,8 @@
 {
-  "version": "3.1.77",
+  "version": "3.1.78",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.77.exe",
-  "sha256": "a52a9dea087c9880cc866ced4e699c72993692863f3c61d71af54ccff6a47699",
-  "notes": "Fix Release Active Session controls, resize and scroll Edit CBT Schedule, and prevent released or archived attempts blocking the next test."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.78.exe",
+  "sha256": "25fdf53c998a11e0acf0865b6503a857e6cb72fecd74117af0e834c99a4899bb",
+  "notes": "Delete all practice tests in the current list, including attempted tests. Pupil passwords and pending password syncs are preserved."
 }
