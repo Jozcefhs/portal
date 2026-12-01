@@ -21131,7 +21131,7 @@ function bindAcademicManagement() {
           SchoolSection:academicManagementFilters.section,SessionId:academicManagementFilters.sessionId,
           TermId:academicManagementFilters.termId,ArmId:room.dataset.classCodeRoom,Enabled:enabled});
         if (!room.open || current!==revision) return;
-        const rows=result.codes.map(r=>`<tr><td>${escapeHtml(r.DisplayName)}</td><td>${escapeHtml(r.StudentRef)}</td><td>${escapeHtml(r.Code)}</td></tr>`).join('');
+        const rows=result.codes.map(r=>`<tr><td>${escapeHtml(r.DisplayName)}</td><td>${escapeHtml(r.StudentRef)}</td><td><details><summary>Reveal PIN</summary>${escapeHtml(r.Code)}</details></td></tr>`).join('');
         const table=`<table><thead><tr><th>Pupil</th><th>Admission number</th><th>Class test code</th></tr></thead><tbody>${rows}</tbody></table>`;
         out.innerHTML=(result.canManage ? `<button data-switch-codes type="button">${result.enabled?'Disable':'Enable'} codes for this branch, section and period</button>`:'')
           +(result.enabled ? `<p>Valid until ${escapeHtml(new Date(result.expiresAt).toLocaleString())}. Pull Online Tests on each CBT server after changing this setting.</p>${table}<button data-print-codes type="button">Print this arm</button>`:'<p>Class codes are off. Pull Online Tests to refresh cached codes on each server.</p>');
@@ -21142,6 +21142,7 @@ function bindAcademicManagement() {
           popup.opener=null;
           popup.document.write('<title>Class test codes</title><h1>Class test codes</h1>'+table);
           popup.document.close();
+          popup.document.querySelectorAll('details').forEach(detail => { detail.open = true; });
           popup.print();
         });
       } catch(error) { if (room.open && current===revision) out.textContent=error.message; }

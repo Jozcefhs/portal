@@ -9938,7 +9938,7 @@ async function pupilClassCode(key, reference) {
   const encoder = new TextEncoder();
   const cryptoKey = await crypto.subtle.importKey('raw', encoder.encode(key), {name:'HMAC',hash:'SHA-256'}, false, ['sign']);
   const signature = await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(lower(reference)));
-  return Array.from(new Uint8Array(signature).slice(0,5), byte => byte.toString(16).padStart(2,'0')).join('').toUpperCase();
+  return String(new DataView(signature).getUint32(0) % 10000).padStart(4, '0');
 }
 
 async function classCodeDigest(code) {
@@ -9974,9 +9974,12 @@ async function classroomTestCodes(env,user,input,save) {
   }
   const enabled=Boolean(config?.Key && Date.parse(config.ExpiresAt)>Date.now());
   const roster=state.studentMemberships.filter(matches);
+  const missing=enabled ? roster.filter(row=>!clean(row.StudentName || row.DisplayName)) : [];
+  const profiles=missing.length ? displayStudents(await academicResultBatchRecipients(env,scope,missing)) : [];
+  const names=new Map(profiles.map(row=>[lower(row.StudentRef),row.StudentName]));
   return {ok:true,enabled,expiresAt:config?.ExpiresAt || '',canManage:admin,
     codes:enabled ? await Promise.all(roster.map(async row => ({StudentRef:row.StudentRef,
-      DisplayName:clean(row.StudentName || row.DisplayName),Code:await pupilClassCode(config.Key,row.StudentRef)}))) : []};
+      DisplayName:clean(row.StudentName || row.DisplayName || names.get(lower(row.StudentRef))),Code:await pupilClassCode(config.Key,row.StudentRef)}))) : []};
 }
 
 export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {}) {
@@ -10126,7 +10129,7 @@ export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {})
 
   if (input.ClassTestCodesSupported === true) {
     const setting = await getDocument(env,classCodeCollection,await classCodeSettingsId(scope,input.SessionId,input.TermId));
-    const enabled = setting?.Key && Date.parse(setting.ExpiresAt)>Date.now();
+    const enabled = input.ClassPinPortalSupported === true && setting?.Key && Date.parse(setting.ExpiresAt)>Date.now();
     await Promise.all(identities.map(async identity => {
       identity.ClassTestCode = enabled ? {Hash:await classCodeDigest(await pupilClassCode(setting.Key,identity.StudentRef)),
         ExpiresAt:setting.ExpiresAt} : null;
