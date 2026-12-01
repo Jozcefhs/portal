@@ -898,7 +898,7 @@ const VERIFIED_ACTOR_ACTIONS = new Set([
   'terminalPayments',
   'getSecurityAudit',
   'entranceCbt',
-  'getAcademicSubmissionSettings', 'saveAcademicSubmissionSettings', 'listAcademicSubmissions', 'payAcademicSubmission', 'verifyAcademicSubmission',
+  'getAcademicSubmissionSettings', 'saveAcademicSubmissionSettings', 'listAcademicSubmissions','pardonAcademicSubmission','completeRelievedSubmission', 'payAcademicSubmission', 'verifyAcademicSubmission',
   'requisitionApprovalSettings',
   'manualPaymentCorrection',
   'getFeeCollectionSummary', 'getClubMembers',
@@ -1016,7 +1016,7 @@ const BRANCH_BOUND_DEVICE_ACTIONS = new Set([
   'saveAcademicTimetableSubstitution', 'cancelAcademicTimetableSubstitution',
   'changeAcademicTimetableVersionStatus', 'saveAcademicStudentAttendance', 'decideAcademicAttendanceCorrection',
   'getAcademicScorebookContext', 'getAcademicClassScoreRegister', 'applyActiveAcademicScoreLayout', 'saveAcademicScoreDraft',
-  'getAcademicSubmissionSettings', 'saveAcademicSubmissionSettings', 'listAcademicSubmissions', 'payAcademicSubmission', 'verifyAcademicSubmission',
+  'getAcademicSubmissionSettings', 'saveAcademicSubmissionSettings', 'listAcademicSubmissions','pardonAcademicSubmission','completeRelievedSubmission', 'payAcademicSubmission', 'verifyAcademicSubmission',
   'getAcademicDiary', 'saveAcademicDiaryScheme', 'saveAcademicDiaryEntry', 'submitAcademicDiaryEntry',
   'returnAcademicDiaryEntry', 'submitAcademicDiary', 'approveAcademicDiary', 'returnAcademicDiary',
   'reactivateAcademicScoreEditing', 'reactivateAcademicClassScoreEditing', 'changeAcademicScoreSheetStatus', 'previewAcademicScoreImport',
@@ -12142,6 +12142,8 @@ async function routeAction(env, action, body = {}, deploymentIdentity = null, pu
     case 'getAcademicClassScoreRegister':
     case 'getAcademicSubmissionSettings':
     case 'saveAcademicSubmissionSettings':
+    case 'pardonAcademicSubmission':
+    case 'completeRelievedSubmission':
     case 'listAcademicSubmissions':
     case 'payAcademicSubmission':
     case 'verifyAcademicSubmission':

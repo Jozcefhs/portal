@@ -245,3 +245,23 @@ test('Primary deadlines accept the sole branch calendar and keep section-specifi
   assert.deepEqual(submissionCalendarState({ ...state, sessions: [period,primary] },scope).sessions, [primary]);
   assert.deepEqual(submissionCalendarState(state,{ ...scope,branchId:'other' }).sessions, []);
 });
+
+test('individual pardon and rule extension complete unpaid reservations without recording payments', async()=>{
+  for (const pardon of [true,false]) {
+    const f=fixture(), saved=await f.enable(), pending=await f.reserve();
+    const input={Reference:pending.Reference,Reason:'CBT disruption'};
+    if (pardon) {
+      await assert.rejects(submissionPaymentAction(f.env,{...context,permissions:{}},user,input,'pardonacademicsubmission',f.io),{status:403});
+      await submissionPaymentAction(f.env,context,{username:'reviewer'},input,'pardonacademicsubmission',f.io);
+    } else {
+      await submissionSettings(f.env,context,{username:'reviewer'},{Enabled:true,RevisionToken:saved.settings.RevisionToken,PostponeRule:'rule-1',NewDeadline:'2090-01-01T12:00:00+01:00',Reason:input.Reason},true,f.io);
+    }
+    const list=await submissionPaymentAction(f.env,context,user,{},'listacademicsubmissions',f.io);
+    assert.equal(list.submissions[0].Status,pardon?'Waived':'Deadline extended');
+    await assert.rejects(submissionPaymentAction(f.env,context,user,input,'payacademicsubmission',f.io),{status:409});
+    for(let i=0;i<2;i++) assert.equal((await submissionPaymentAction(f.env,context,user,input,'completerelievedsubmission',f.io)).submission.Status,'Submitted');
+    assert.equal(f.docs.get('academicScoreSheets/sheet').Score,75);
+    assert.equal(f.docs.has(C.receipts+'/'+pending.Reference),false);
+    assert.equal(f.calls.length,0);
+  }
+});

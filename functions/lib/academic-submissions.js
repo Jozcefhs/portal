@@ -74,6 +74,13 @@ export async function listActiveSubmissionDeadlines(env, scope, state, user, io 
       Subject: label('subjects', 'SubjectId', rule.SubjectId)
     }))).sort((a, b) => Date.parse(a.Deadline) - Date.parse(b.Deadline));
 }
+const ruleKey = rule => JSON.stringify([rule.RecordType,...selectorFields.map(key=>clean(rule[key]))]);
+function relieved(row, settings) {
+  if (row.PaidAt || row.Status !== 'Awaiting payment' || !row.Rule) return row;
+  const extension = (settings?.Extensions || []).find(item=>item.Key === ruleKey(row.Rule)
+    && Date.parse(row.Deadline) < Date.parse(item.Deadline) && Date.parse(row.CreatedAt) <= Date.parse(item.Deadline));
+  return extension ? {...row,Status:'Deadline extended',Message:extension.Reason} : row;
+}
 export async function submissionSettings(env, context, user, input, save = false, io = ioDefault) {
   const scope = scopeOf(context), id = await submissionHash(fields.map(key => scope[key]));
   const previous = await io.getDocument(env, SUBMISSION_COLLECTIONS.settings, id);
@@ -93,7 +100,17 @@ export async function submissionSettings(env, context, user, input, save = false
   if (!canManage) throw fail('Only authorised Academic Management reviewers can configure submission deadlines.', 403);
   if (input.Enabled === true && !/^sk_(live|test)_/.test(clean(env.PAYSTACK_SECRET_KEY))) throw fail('Connect the school Paystack account before enabling surcharges.', 409);
   if (previous && (!input.RevisionToken || input.RevisionToken !== previous.__updateTime)) throw fail('These settings changed. Reload before saving.', 409);
-  const next = { ...scope, Enabled: input.Enabled === true, Rules: normalizeSubmissionRules(input.Rules),
+  let extensions = previous?.Extensions || [];
+  if (input.PostponeRule) {
+    const old = previous?.Rules.find(rule=>rule.RuleId === input.PostponeRule);
+    const deadline = Date.parse(input.NewDeadline);
+    if (!previous?.Enabled || !old?.Enabled || !Number.isFinite(deadline) || deadline <= Math.max(Date.now(),Date.parse(old.Deadline))) throw fail("Choose a later future deadline.");
+    const reason = clean(input.Reason).slice(0,500);
+    if (!reason) throw fail("Enter a reason for the extension.");
+    input = {...input,Enabled:true,Rules:previous.Rules.map(rule=>rule===old ? {...rule,Deadline:new Date(deadline).toISOString()} : rule)};
+    extensions = [...extensions.filter(item=>item.Key !== ruleKey(old)),{Key:ruleKey(old),Deadline:new Date(deadline).toISOString(),Reason:reason}];
+  }
+  const next = { Extensions:extensions, ...scope, Enabled: input.Enabled === true, Rules: normalizeSubmissionRules(input.Rules),
     UpdatedBy: actor(user), UpdatedAt: new Date().toISOString() };
   await io.batchCommitDocuments(env, [
     { collectionPath: SUBMISSION_COLLECTIONS.settings, documentId: id, data: next, ...(previous ? { updateTime: previous.__updateTime } : { exists: false }) },
@@ -112,10 +129,10 @@ export async function commitAcademicSubmission(env, context, user, input, type, 
   const scope = scopeOf(context), id = await submissionHash(fields.map(key => scope[key]));
   const settings = await io.getDocument(env, SUBMISSION_COLLECTIONS.settings, id);
   const rule = applicableSubmissionRule(settings, type, input);
-  if (!rule || !writes.length) return io.batchCommitDocuments(env, writes, { allowLargeAtomicBatch: type === 'attendance' });
+  if ((!rule && !settings?.Extensions?.length) || !writes.length) return io.batchCommitDocuments(env, writes, { allowLargeAtomicBatch: type === 'attendance' });
   // Attendance carries a membership revision guard per student so a transfer
   // cannot race the register. Keep one atomic save, including those guards.
-  if (writes.length > (type === 'attendance' ? 997 : 497) || writes.some(write => !write.updateTime && write.exists !== false)) throw fail('This submission cannot be reserved safely. Ask Academic Management to review it.', 409);
+  if (rule && (writes.length > (type === 'attendance' ? 997 : 497) || writes.some(write => !write.updateTime && write.exists !== false))) throw fail('This submission cannot be reserved safely. Ask Academic Management to review it.', 409);
   // The same actor/record/revision always resumes the same checkout, even after
   // a timeout. Audit/history UUIDs are excluded from the stable reservation key.
   const targets = writes.filter(w => !/audit|history/i.test(w.collectionPath))
@@ -127,6 +144,12 @@ export async function commitAcademicSubmission(env, context, user, input, type, 
   if (componentId) reservationKey.push({ComponentId:componentId});
   const reference = `ACS-${await submissionHash(reservationKey)}`;
   let pending = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, reference);
+  if (pending && ['Waived','Deadline extended'].includes(relieved(pending,settings).Status)) {
+    const effective = relieved(pending,settings);
+    return io.batchCommitDocuments(env,[...writes,{collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:reference,updateTime:pending.__updateTime,
+      data:{...plain(pending),Relief:effective.Status,Status:'Submitted',SubmittedAt:new Date().toISOString(),Message:effective.Message}}],{allowLargeAtomicBatch:type==='attendance'});
+  }
+  if (!rule) return io.batchCommitDocuments(env,writes,{allowLargeAtomicBatch:type==='attendance'});
   if (!pending) {
     pending = { ...scope, EnvironmentId: clean(env.FIREBASE_PROJECT_ID), ScopeKey: id, ActorScopeKey: `${id}:${actor(user)}`, Reference: reference, Actor: actor(user), RecordType: type,
       Description: SUBMISSION_TYPES[type], AmountKobo: rule.AmountKobo, Currency: 'NGN', Deadline: rule.Deadline,
@@ -225,7 +248,7 @@ export async function verifySubmissionPayment(env, reference, io = ioDefault) {
   const pending = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, reference);
   if (!pending) throw fail('Submission not found.', 404);
   if (pending.EnvironmentId !== clean(env.FIREBASE_PROJECT_ID)) throw fail('This payment belongs to a different school deployment.', 403);
-  if (pending.Status === 'Submitted') return { ok: true, submission: submissionSummary(pending) };
+  if (pending.Status === 'Submitted' && (!pending.Relief || pending.PaidAt)) return { ok: true, submission: submissionSummary(pending) };
   const payment = await paystack(env, `/transaction/verify/${encodeURIComponent(reference)}`, null, io);
   if (payment.status !== 'success') return { ok: true, submission: submissionSummary(pending), message: 'Payment has not succeeded yet. Your record has not been submitted.' };
   if (payment.reference !== reference || Number(payment.amount) !== pending.AmountKobo || payment.currency !== pending.Currency
@@ -235,6 +258,11 @@ export async function verifySubmissionPayment(env, reference, io = ioDefault) {
     EnvironmentId: pending.EnvironmentId, PaystackMode: payment.domain,
     PaystackTransactionId: String(payment.id), VerifiedAt: timestamp };
   const receiptWrite = { collectionPath: SUBMISSION_COLLECTIONS.receipts, documentId: reference, data: receipt };
+  if (pending.Relief || pending.Status === 'Waived') {
+    if (!pending.PaidAt) await io.batchCommitDocuments(env,[receiptWrite,{collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:reference,updateTime:pending.__updateTime,
+      data:{...plain(pending),PaidAt:receipt.PaidAt,Message:'Payment received after relief. Finance review required.',Status:pending.Relief?'Submitted':'Paid — review required'}}]);
+    return {ok:true,submission:submissionSummary(await io.getDocument(env,SUBMISSION_COLLECTIONS.pending,reference))};
+  }
   const paid = { ...plain(pending), PaidAt: receipt.PaidAt, Status: 'Submitted', SubmittedAt: timestamp, Message: 'Payment verified and reserved record submitted.' };
   try {
     await activeAccount(env, pending, io);
@@ -248,6 +276,7 @@ export async function verifySubmissionPayment(env, reference, io = ioDefault) {
     return { ok: true, submission: submissionSummary(paid) };
   } catch (error) {
     const current = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, reference);
+    if ((current?.Relief || current?.Status === 'Waived') && !current?.PaidAt) return verifySubmissionPayment(env,reference,io);
     if (current?.Status === 'Submitted') return { ok: true, submission: submissionSummary(current) };
     if (![409, 412].includes(Number(error.status))) throw error;
     const review = { ...plain(current), PaidAt: receipt.PaidAt, Status: 'Paid — review required',
@@ -265,13 +294,39 @@ export async function submissionPaymentAction(env, context, user, input, action,
     if (cursor && !/^ACS-[a-f0-9]{64}$/.test(cursor)) throw fail('Invalid submission-register cursor.');
     const rows = await io.queryCollection(env, SUBMISSION_COLLECTIONS.pending, {
       filters: [{ field: context.permissions.canReviewScores ? 'ScopeKey' : 'ActorScopeKey', op: '==', value: context.permissions.canReviewScores ? key : `${key}:${actor(user)}` }],
-      select: summaryFields, orderBy: [{ field: '__name__' }], limit: 100,
+      select: [...summaryFields,'Rule'], orderBy: [{ field: '__name__' }], limit: 100,
       ...(cursor ? { startAfterName: `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${SUBMISSION_COLLECTIONS.pending}/${cursor}` } : {}) });
+    const settings = await io.getDocument(env,SUBMISSION_COLLECTIONS.settings,key);
     return { ok: true, submissions: rows.filter(row => fields.every(key => row[key] === scope[key])
-      && (context.permissions.canReviewScores || row.Actor === actor(user))).map(submissionSummary), nextCursor: rows.length === 100 ? rows.at(-1).Reference : '' };
+      && (context.permissions.canReviewScores || row.Actor === actor(user))).map(row=>({...submissionSummary(relieved(row,settings)),CanComplete:row.Actor===actor(user)})), nextCursor: rows.length === 100 ? rows.at(-1).Reference : '' };
   }
   const pending = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, clean(input.Reference));
   if (!pending || !fields.every(key => pending[key] === scope[key]) || (pending.Actor !== actor(user) && !context.permissions.canReviewScores)) throw fail('This submission is not available to your account in this school scope.', 403);
+  if (action === 'pardonacademicsubmission') {
+    if (!context.permissions.canReviewScores) throw fail('Reviewer access required.',403);
+    if (pending.Status === 'Waived') return {ok:true,submission:submissionSummary(pending)};
+    const reason = clean(input.Reason).slice(0,500);
+    if (!reason || pending.PaidAt || pending.Status !== 'Awaiting payment') throw fail('Choose an unpaid submission and enter a reason.',409);
+    if (pending.CheckoutUrl) {
+      const verified = await verifySubmissionPayment(env,pending.Reference,io);
+      if (verified.submission.PaidAt) throw fail('Payment was received. Refresh the register.',409);
+    }
+    const waived = {...plain(pending),Status:'Waived',WaivedBy:actor(user),WaivedAt:new Date().toISOString(),Message:reason};
+    await io.batchCommitDocuments(env,[{collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:pending.Reference,updateTime:pending.__updateTime,data:waived}]);
+    return {ok:true,submission:submissionSummary(waived)};
+  }
+  const effective = relieved(pending,await io.getDocument(env,SUBMISSION_COLLECTIONS.settings,pending.ScopeKey));
+  if (action === 'completerelievedsubmission') {
+    if (pending.Actor !== actor(user)) throw fail('Only the submitting teacher can complete this record.',403);
+    if (pending.Status === 'Submitted') return {ok:true,submission:submissionSummary(pending)};
+    if (!['Waived','Deadline extended'].includes(effective.Status) || pending.PaidAt) throw fail('Refresh the register to check this submission.',409);
+    await activeAccount(env,pending,io);
+    const writes = await submissionWritesForPayment(env,pending,io);
+    const submitted = {...plain(pending),Relief:effective.Status,Status:'Submitted',SubmittedAt:new Date().toISOString(),Message:effective.Message};
+    await io.batchCommitDocuments(env,[...writes,{collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:pending.Reference,updateTime:pending.__updateTime,data:submitted}],{allowLargeAtomicBatch:pending.RecordType==='attendance'});
+    return {ok:true,submission:submissionSummary(submitted)};
+  }
+  if (action === 'payacademicsubmission' && ['Waived','Deadline extended'].includes(effective.Status)) throw fail('No surcharge is due. Open the register and choose Submit without payment.',409);
   if (action === 'payacademicsubmission') {
     if (pending.Actor !== actor(user)) throw fail('The submitting teacher must open their own checkout.', 403);
     return initializeSubmissionPayment(env, pending, io);

@@ -88,7 +88,7 @@ export async function openSubmissionSettings({ request, context, classes = [], s
     <td><input data-component value="${escape(rule.AssessmentComponentId)}" placeholder="All" aria-label="Assessment component ID" style="width:90px"></td>
     <td><input data-deadline type="datetime-local" required value="${rule.Deadline ? escape(new Date(Date.parse(rule.Deadline) + 3600000).toISOString().slice(0,16)) : ''}"></td>
     <td><input data-amount type="number" min="1" max="1000000" step="0.01" value="${Number(rule.AmountKobo || 10000) / 100}" aria-label="Surcharge in naira" style="width:100px"></td>
-    <td><input data-enabled type="checkbox" ${rule.Enabled !== false ? 'checked' : ''} aria-label="Rule enabled"></td><td><button type="button" data-remove>Remove</button></td></tr>`;
+    <td><input data-enabled type="checkbox" ${rule.Enabled !== false ? 'checked' : ''} aria-label="Rule enabled"></td><td><button type="button" data-remove>Remove</button>${rule.Enabled && rule.RuleId && current.Enabled ? `<button type="button" data-postpone="${escape(rule.RuleId)}">Postpone</button>` : ''}</td></tr>`;
   const showDeadlines = (rows = []) => {
     const panel = dialog.querySelector('[data-active-deadlines]');
     panel.innerHTML = '<h3>Active saved deadlines</h3>' + (rows.length
@@ -105,6 +105,18 @@ export async function openSubmissionSettings({ request, context, classes = [], s
       <div class="submission-actions"><button type="button" data-add>Add deadline</button><button type="submit">Save settings</button></div></fieldset></form>`;
     settingsEl.querySelector('[data-add]').onclick = () => settingsEl.querySelector('tbody').insertAdjacentHTML('beforeend', row({ RecordType: 'cbt', Enabled: true }));
     settingsEl.onclick = event => { if (event.target.matches('[data-remove]')) event.target.closest('tr').remove(); };
+    settingsEl.querySelectorAll('[data-postpone]').forEach(button=>button.onclick=()=>void run(async()=>{
+      const field=button.closest('tr').querySelector('[data-deadline]');
+      const value=window.prompt('New deadline in West Africa Time (YYYY-MM-DD HH:MM)',field.value.replace('T',' '));
+      if (value===null) return;
+      if (!/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$/.test(value.trim())) throw new Error('Enter the date and time as YYYY-MM-DD HH:MM.');
+      const reason=window.prompt('Reason shown to teachers covered by this extension');
+      if (!reason?.trim()) return;
+      const saved=await request('saveAcademicSubmissionSettings',{...context,Enabled:true,RevisionToken:current.RevisionToken,PostponeRule:button.dataset.postpone,NewDeadline:value.trim().replace(' ','T')+':00+01:00',Reason:reason});
+      current=saved.settings; render();
+      showDeadlines((await request('getAcademicSubmissionSettings',{...context,IncludeActiveDeadlines:true})).activeDeadlines);
+      await loadRegister(); status.textContent='Deadline postponed for all teachers covered by this rule.';
+    }));
     settingsEl.querySelector('form').onsubmit = event => {
       event.preventDefault(); void run(async () => {
         const Rules = [...settingsEl.querySelectorAll('[data-rule]')].map(tr => ({ RecordType: tr.querySelector('[data-type]').value,
@@ -121,7 +133,15 @@ export async function openSubmissionSettings({ request, context, classes = [], s
   };
   const loadRegister = async (cursor = '') => {
     const result = await request('listAcademicSubmissions', { ...context, Cursor: cursor });
-    register.innerHTML = `<div style="overflow:auto"><table><thead><tr><th>Teacher / record</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead><tbody>${result.submissions.map((item, index) => `<tr><td>${escape(item.Actor)} · ${escape(item.Description)}<br><small>${escape(item.CreatedAt)}</small></td><td>${money(item.AmountKobo)}</td><td>${escape(item.Status)}<br>${escape(item.Message)}</td><td><button data-payment="${index}">Review / check payment</button></td></tr>`).join('')}</tbody></table></div><button data-reload>Refresh register</button>`;
+    register.innerHTML = `<div style="overflow:auto"><table><thead><tr><th>Teacher / record</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead><tbody>${result.submissions.map((item, index) => `<tr><td>${escape(item.Actor)} · ${escape(item.Description)}<br><small>${escape(item.CreatedAt)}</small></td><td>${money(item.AmountKobo)}</td><td>${escape(item.Status)}<br>${escape(item.Message)}</td><td>${['Waived','Deadline extended'].includes(item.Status) ? (item.CanComplete ? `<button data-complete="${index}">Submit without payment</button>` : 'Awaiting teacher submission') : `<button data-payment="${index}">Review / check payment</button>`}${canManage && item.Status==='Awaiting payment' && !item.PaidAt ? ` <button data-pardon="${index}">Pardon</button>` : ''}</td></tr>`).join('')}</tbody></table></div><button data-reload>Refresh register</button>`;
+    register.querySelectorAll('[data-pardon],[data-complete]').forEach(button=>button.onclick=()=>void run(async()=>{
+      const pardon=button.hasAttribute('data-pardon');
+      const item=result.submissions[Number(pardon?button.dataset.pardon:button.dataset.complete)];
+      const reason=pardon ? window.prompt('Reason for waiving this individual surcharge') : '';
+      if (pardon && !reason?.trim()) return;
+      await request(pardon?'pardonAcademicSubmission':'completeRelievedSubmission',{...context,Reference:item.Reference,Reason:reason});
+      await loadRegister(); status.textContent=pardon?'Individual surcharge waived.':'Submitted without payment.';
+    }));
     register.querySelector('[data-reload]').onclick = () => void run(loadRegister);
     if (result.nextCursor) {
       const next = document.createElement('button'); next.textContent = 'Next page';

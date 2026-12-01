@@ -19325,7 +19325,7 @@ function bindAcademicManagement() {
     try {
       const context = { SchoolSection: panelEl.querySelector('#academicManagementSection').value,
         SessionId: panelEl.querySelector('#academicManagementSession').value, TermId: panelEl.querySelector('#academicManagementTerm').value };
-      const { openSubmissionSettings } = await import('./academic-submissions.js?v=primary-period');
+      const { openSubmissionSettings } = await import('./academic-submissions.js?v=deadline-relief');
       await openSubmissionSettings({ request: academicManagementRequest, context,
         classes: academicManagementData?.classes || [], subjects: academicManagementData?.subjects || [] });
     } catch (error) { setStatus(document.getElementById('academicManagementStatus'), error.message, 'bad'); }
