@@ -1,8 +1,8 @@
 {
-  "version": "3.1.79",
+  "version": "3.1.80",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.79.exe",
-  "sha256": "fb9c6a9f339a23fb49b136883986b36d98550cd6e37ac7095034c09a1eb344ee",
-  "notes": "Emergency admission by arm or pupil, repeatable entry requests, and separate teacher class test codes. Existing password sign-in remains available."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.80.exe",
+  "sha256": "bac74660637f0f0ea2a71edfe82d024cd6eb8acf2396921efd06248586086adc",
+  "notes": "Emergency admission by arm or pupil, repeatable entry requests, and separate teacher class test codes. Existing password sign-in remains available. Each separately scheduled paper stays available after its start until closed; the pupil gets the full duration on first entry."
 }
