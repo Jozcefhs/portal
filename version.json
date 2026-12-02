@@ -1,8 +1,8 @@
 {
-  "version": "3.1.83",
+  "version": "3.1.84",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.83.exe",
-  "sha256": "ce2cbcff0ba311463f5a7d2f8c01b6e956360a3ccca05c1347303bd403e4a56b",
-  "notes": "Split Objective and Theory papers return pupils to their portal on completion or timeout. Includes batch session release, scrollable emergency batch admission, stronger selection highlights and Student accounts loading fixes."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.84.exe",
+  "sha256": "e02346aed07a3f06490c03fe83c2d7891caf64772b1051bd428d007f6b83a43e",
+  "notes": "New local practice tests sync pupil class codes directly. Existing practice tests have Refresh practice class codes. Emergency requests stay visible after an unsuccessful PIN attempt."
 }

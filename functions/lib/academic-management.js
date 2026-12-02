@@ -8966,7 +8966,7 @@ function academicCbtAuthority(user, context, record) {
   return record;
 }
 
-async function academicCbtClassContext(env, user = {}, input = {}, loadedContext = null) {
+async function academicCbtClassContext(env, user = {}, input = {}, loadedContext = null, includeScheme = true) {
   const context = loadedContext || await academicOperationalContext(env, user, input, 'canCreateCbt', {
     stateKeys: ACADEMIC_CBT_STATE_KEYS
   });
@@ -9000,9 +9000,9 @@ async function academicCbtClassContext(env, user = {}, input = {}, loadedContext
   if (!roster.length) {
     throw failure('No students in this class offer the selected subject.', 409, 'ACADEMIC_CBT_ROSTER_EMPTY');
   }
-  const scheme = await academicAssessmentForPeriod(env, scope, session, term, {
+  const scheme = includeScheme ? await academicAssessmentForPeriod(env, scope, session, term, {
     schoolClass, subjectId: subject.SubjectId
-  });
+  }) : { Components: [] };
   return {
     ...context, schoolClass, subject, allocation, roster, scheme,
     arm: { ArmId: '', Name: 'All arms' }
@@ -10008,6 +10008,8 @@ async function classroomTestCodes(env,user,input,save) {
 export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {}) {
   requireWritableSubscription(user);
   const readiness = lower(input.ExamKind) === 'readiness';
+  const practicePins = lower(input.ExamKind) === 'practice' && input.PracticeClassPinsOnly === true
+    && !clean(input.CbtTestId) && input.ClassPinPortalSupported === true && input.ClassTestCodesSupported === true;
   let context;
   let packagedTest = null;
   if (readiness) {
@@ -10051,14 +10053,14 @@ export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {})
     context = { ...operational, roster: academicCbtAllStudentRefs(packagedTest).map(StudentRef => ({ StudentRef })),
       allocation: { TeacherUsername: packagedTest.TeacherUsername } };
   } else {
-    context = await academicCbtClassContext(env, user, input);
+    context = await academicCbtClassContext(env, user, input, null, !practicePins);
   }
   const { scope } = context;
   const componentId = clean(input.AssessmentComponentId);
   const component = readiness ? null : packagedTest
     ? { Id: packagedTest.AssessmentComponentId, Name: packagedTest.AssessmentComponentName, SourceMode: 'built-in-cbt' }
     : (context.scheme.Components || []).find((row) => row.Id === componentId);
-  if (!readiness && (!component || !['any', 'built-in-cbt'].includes(lower(component.SourceMode)))) {
+  if (!readiness && !practicePins && (!component || !['any', 'built-in-cbt'].includes(lower(component.SourceMode)))) {
     throw failure('Choose an active test type that accepts built-in CBT scores.', 409, 'ACADEMIC_CBT_COMPONENT_REQUIRED');
   }
   const requested = Array.isArray(input.StudentRefs) ? input.StudentRefs.map(clean).filter(Boolean) : [];
@@ -10070,6 +10072,34 @@ export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {})
   if (forbidden.length) {
     throw failure('One or more requested students are not allocated to this teacher, classroom and subject.', 403, 'ACADEMIC_CBT_ROSTER_FORBIDDEN');
   }
+  async function attachClassCodes(rows) {
+    const setting = await getDocument(env, classCodeCollection, await classCodeSettingsId(scope, input.SessionId, input.TermId));
+    const enabled = input.ClassPinPortalSupported === true && setting?.Key && Date.parse(setting.ExpiresAt) > Date.now();
+    await Promise.all(rows.map(async row => {
+      row.ClassTestCode = enabled ? {
+        Hash: await classCodeDigest(await pupilClassCode(setting.Key, row.StudentRef)), ExpiresAt: setting.ExpiresAt
+      } : null;
+    }));
+  }
+
+  function seal(identities, extra = {}) {
+    const workspace = clean(env.DYNAMAX_WORKSPACE_ID || env.FIREBASE_PROJECT_ID);
+    const aad = ['dynamax-local-cbt-identity-v1', workspace, scope.branchId, scope.section].join('|');
+    return encryptLocalCbtIdentityPackage(input.PublicKeyPem, {
+      Version: 1, WorkspaceId: workspace, BranchId: scope.branchId, SchoolSection: scope.section,
+      GeneratedAt: nowIso(), FaceModelId: STUDENT_FACE_MODEL_ID, Identities: identities, ...extra
+    }, aad);
+  }
+
+  if (practicePins) {
+    const rows = studentRefs.map(StudentRef => ({StudentRef}));
+    await attachClassCodes(rows);
+    return {ok: true, envelope: await seal(rows, {
+      Purpose: 'practice-class-pins', SessionId: input.SessionId, TermId: input.TermId,
+      ClassId: input.ClassId, SubjectId: input.SubjectId
+    })};
+  }
+
   const wanted = new Set(studentRefs);
   const credentialPath = studentLoginCredentialCollection({ BranchId: scope.branchId, SchoolSection: scope.section });
   const templatePath = scopedCollectionPath('studentFaceTemplates', scope.branchId, scope.section);
@@ -10150,29 +10180,8 @@ export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {})
     identities.push(identity);
   }
 
-  if (input.ClassTestCodesSupported === true) {
-    const setting = await getDocument(env,classCodeCollection,await classCodeSettingsId(scope,input.SessionId,input.TermId));
-    const enabled = input.ClassPinPortalSupported === true && setting?.Key && Date.parse(setting.ExpiresAt)>Date.now();
-    await Promise.all(identities.map(async identity => {
-      identity.ClassTestCode = enabled ? {Hash:await classCodeDigest(await pupilClassCode(setting.Key,identity.StudentRef)),
-        ExpiresAt:setting.ExpiresAt} : null;
-    }));
-  }
-  const aad = [
-    'dynamax-local-cbt-identity-v1',
-    clean(env.DYNAMAX_WORKSPACE_ID || env.FIREBASE_PROJECT_ID),
-    scope.branchId,
-    scope.section
-  ].join('|');
-  const envelope = await encryptLocalCbtIdentityPackage(input.PublicKeyPem, {
-    Version: 1,
-    WorkspaceId: clean(env.DYNAMAX_WORKSPACE_ID || env.FIREBASE_PROJECT_ID),
-    BranchId: scope.branchId,
-    SchoolSection: scope.section,
-    GeneratedAt: nowIso(),
-    FaceModelId: STUDENT_FACE_MODEL_ID,
-    Identities: identities
-  }, aad);
+  if (input.ClassTestCodesSupported === true) await attachClassCodes(identities);
+  const envelope = await seal(identities);
   const codeReady = new Set(identities.filter(identity=>identity.ClassTestCode).map(identity=>lower(identity.StudentRef)));
   const unresolved = missing.filter(row=>!codeReady.has(lower(row.StudentRef)));
   const readyCount = identities.filter(identity => identity.Password || identity.Face || identity.ClassTestCode).length;

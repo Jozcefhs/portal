@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from './helpers/module-policy-vm.mjs';
+import { webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { studentLoginCredentialId, studentLoginCredentialCollection, hashStudentPassword } from '../functions/lib/student-login-credentials.js';
 import { studentFaceTemplateDocumentId } from '../functions/lib/student-face-templates.js';
@@ -19,12 +20,20 @@ async function fixture(count = 3) {
     { ...verifier, StudentRef: ref, Active: true, PasswordChangedAt: '2026-10-20T10:00:00Z' }])));
   const reads = [], envelopes = [];
   let unavailable = false, forbidden = false;
+  let setting = {Key: 'fictional-demo-key', ExpiresAt: '2090-01-01T00:00:00Z'};
   const scope = { branchId: 'main', section: 'secondary' };
   const ctx = vm.createContext({ Set, Map, Date, Promise, Number, studentLoginCredentialId,
     studentLoginCredentialCollection, studentFaceTemplateDocumentId, academicCbtAllStudentRefs,
     clean: v => String(v ?? '').trim(), lower: v => String(v ?? '').trim().toLowerCase(),
     failure: (message, status, code) => Object.assign(new Error(message), { status, code }),
-    requireWritableSubscription: () => {},
+    requireWritableSubscription: () => {}, crypto: webcrypto, TextEncoder, DataView,
+    classCodeCollection: 'academicPrivateClassCodeSettings',
+    classCodeSettingsId: async (scope, session, term) => [scope.branchId, scope.section, session, term].join('/'),
+    getDocument: async (_env, collection, id) => {
+      assert.equal(collection, 'academicPrivateClassCodeSettings');
+      assert.equal(id, 'main/secondary/s/t');
+      return setting;
+    },
     academicOperationalContext: async (_env, _user, input, permission) => {
       assert.equal(permission, 'canCreateCbt');
       assert.equal(input.BranchId, 'main');
@@ -46,8 +55,9 @@ async function fixture(count = 3) {
     STUDENT_FACE_MODEL_ID: 'face-model', nowIso: () => '2026-10-21T10:00:00Z',
     encryptLocalCbtIdentityPackage: async (_key, value, aad) => { envelopes.push({ value, aad }); return { Ciphertext: 'encrypted' }; }
   });
+  vm.runInContext(source.slice(source.indexOf('async function pupilClassCode('), source.indexOf('async function classroomTestCodes(')), ctx);
   vm.runInContext(endpoint, ctx);
-  return { refs, reads, envelopes, testRecord,
+  return { refs, reads, envelopes, testRecord, disableCodes: () => { setting = null; },
     failRead: () => { unavailable = true; }, forbid: () => { forbidden = true; },
     request: (patch = {}) => ctx.prepareLocalCbtIdentityPackage({ DYNAMAX_WORKSPACE_ID: 'school' }, {}, {
       BranchId: 'main', SchoolSection: 'secondary', SessionId: 's', TermId: 't', CbtTestId: 'math',
@@ -97,4 +107,26 @@ test('legacy clients without a test ID continue to use the current eligible clas
   const f = await fixture();
   assert.equal((await f.request({ CbtTestId: '' })).summary.Packaged, 3);
   await assert.rejects(f.request({ CbtTestId: '', StudentRefs: ['OTHER'] }), { code: 'ACADEMIC_CBT_ROSTER_FORBIDDEN' });
+});
+
+test('a local practice roster receives current PIN verifiers without a saved online paper or assessment component', async () => {
+  const f = await fixture();
+  const practice = { CbtTestId: '', AssessmentComponentId: '', ExamKind: 'practice',
+    PracticeClassPinsOnly: true, ClassPinPortalSupported: true, ClassTestCodesSupported: true };
+  await assert.rejects(f.request({...practice, StudentRefs: ['outside-roster']}), {code: 'ACADEMIC_CBT_ROSTER_FORBIDDEN'});
+  await f.request(practice);
+  const result = f.envelopes[0].value;
+  assert.equal(result.Purpose, 'practice-class-pins');
+  assert.equal(result.ClassId, 'grade7');
+  for (const row of result.Identities) {
+    assert.deepEqual(Object.keys(row).sort(), ['ClassTestCode','StudentRef']);
+    assert.match(row.ClassTestCode.Hash, /^[0-9a-f]{64}$/);
+  }
+  assert.equal(f.reads.length, 0);
+  await f.request({ClassPinPortalSupported: true, ClassTestCodesSupported: true});
+  assert.deepEqual(Array.from(f.envelopes[1].value.Identities, r => r.ClassTestCode.Hash),
+    Array.from(result.Identities, r => r.ClassTestCode.Hash));
+  f.disableCodes();
+  await f.request(practice);
+  assert.ok(f.envelopes[2].value.Identities.every(row => row.ClassTestCode === null));
 });
