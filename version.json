@@ -1,8 +1,8 @@
 {
-  "version": "3.1.81",
+  "version": "3.1.82",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.81.exe",
-  "sha256": "aeb02c3928b8f3efbfd75a7abff2c0debbd069f667c5271cccc2eee8a77dc846",
-  "notes": "Four-digit pupil PINs and one emergency admission queue across subjects. Enter the pupil portal and choose any available rostered paper. Pull Online Tests to refresh existing rosters."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.82.exe",
+  "sha256": "16b6c46f2c1e4a3540b0235201e752a0524a20555845e28daf7640e1f0a57c65",
+  "notes": "Finish Theory early and return home. Release selected pupil sessions, archive multiple tests, and delete unused local tests in bulk."
 }

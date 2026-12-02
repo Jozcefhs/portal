@@ -17756,7 +17756,7 @@ function academicCbtWorkspace(data, rows) {
     { label: 'Status', render: (row) => { const status = academicCbtStatus(row); return `<span class="academic-cbt-status academic-cbt-status-${status.className}">${escapeHtml(status.label)}</span>`; } },
     { label: 'Actions', render: (row) => `<div class="academic-management-row-actions">${data.permissions?.canReviewScores ? `<a class="btn secondary" href="/cbt-answers.html?branch=${encodeURIComponent(selectedBranchId || 'main')}&amp;section=${encodeURIComponent(academicManagementFilters.section || 'secondary')}&amp;source=${encodeURIComponent(row.CbtTestId)}">Answers / print</a>` : ''}${row.Status === 'Scheduled' && clean(row.LocalDownloadedAt || row.LocalPackageIssuedAt) ? `<button type="button" data-academic-cbt-refresh-roster="${escapeHtml(row.CbtTestId)}" data-add-only="true">Add missing eligible students</button>` : ''}${!row.LateEntryParentId && academicCbtHasCloudPapers(row) && row.Status === 'Scheduled' && (clean(row.LocalDownloadedAt || row.LocalPackageIssuedAt) || Date.parse(row.StartsAt) <= Date.now()) ? `<button type="button" data-academic-cbt-late-entry="${escapeHtml(row.CbtTestId)}">Add late-entry students</button>` : ''}${!row.LateEntryParentId && !clean(row.LocalDownloadedAt || row.LocalPackageIssuedAt) && row.Status === 'Scheduled' && Date.parse(row.StartsAt) > Date.now() ? `<button type="button" data-academic-cbt-refresh-roster="${escapeHtml(row.CbtTestId)}">Refresh student list</button>` : ''}<button type="button" class="compact-icon-action compact-edit-action" data-academic-cbt-reschedule="${escapeHtml(row.CbtTestId)}" title="Reschedule date and time" aria-label="Reschedule date and time"><span aria-hidden="true">&#128197;</span></button>${clean(row.LocalDownloadedAt || row.LocalPackageIssuedAt)
       ? (clean(row.LocalDownloadedAt) && academicCbtHasCloudPapers(row) ? `<button type="button" class="compact-icon-action academic-archive-action" data-academic-cbt-remove-cloud-paper="${escapeHtml(row.CbtTestId)}" data-academic-revision="${escapeHtml(row.RevisionToken)}" title="Remove paper files from Cloudflare R2" aria-label="Remove paper files from Cloudflare R2"><span aria-hidden="true">&#128465;</span></button>` : '')
-      : `${!row.LateEntryParentId ? `<button type="button" class="compact-icon-action compact-edit-action" data-academic-cbt-edit="${escapeHtml(row.CbtTestId)}" title="Edit test package" aria-label="Edit test package"><span aria-hidden="true">&#9998;</span></button>` : ''}<button type="button" class="compact-icon-action academic-archive-action" data-academic-cbt-delete="${escapeHtml(row.CbtTestId)}" data-academic-revision="${escapeHtml(row.RevisionToken)}" title="Delete test" aria-label="Delete test"><span aria-hidden="true">&#128465;</span></button>`}</div>` }
+      : `${!row.LateEntryParentId ? `<button type="button" class="compact-icon-action compact-edit-action" data-academic-cbt-edit="${escapeHtml(row.CbtTestId)}" title="Edit test package" aria-label="Edit test package"><span aria-hidden="true">&#9998;</span></button>` : ''}`}${row.Status === 'Scheduled' && !clean(row.LocalDownloadedAt) ? `<button type="button" data-academic-cbt-delete="${escapeHtml(row.CbtTestId)}" data-issued="${Boolean(clean(row.LocalPackageIssuedAt))}" data-academic-revision="${escapeHtml(row.RevisionToken)}">Delete test</button>` : ''}</div>` }
   ], { emptyMessage: 'No online CBT tests have been scheduled for this period.',
     searchable: true, searchLabel: 'tests', searchPlaceholder: 'Subject, class, test type or date',
     searchValue: (row) => [row.SubjectName, row.Title, academicCbtStatus(row).label].join(' ') });
@@ -19706,7 +19706,9 @@ function bindAcademicManagement() {
   panelEl.querySelectorAll('[data-academic-cbt-delete]').forEach((button) => button.addEventListener('click', async () => {
     const reason = clean(await window.DynamaxDialogs.prompt({
       title: 'Delete scheduled CBT test',
-      message: 'Delete this online test and its stored paper? This is allowed only before local CBT synchronization.',
+      message: button.dataset.issued === 'true'
+        ? 'Confirm that the pull failed on every CBT server and no pupil started this test. Deleting removes the online schedule and both papers.'
+        : 'Delete this scheduled test and its uploaded papers?',
       label: 'Reason for deletion',
       placeholder: 'Created in error',
       required: true,
@@ -19722,6 +19724,7 @@ function bindAcademicManagement() {
           SessionId: academicManagementFilters.sessionId,
           TermId: academicManagementFilters.termId,
           CbtTestId: button.dataset.academicCbtDelete,
+          ConfirmFailedImport: button.dataset.issued === 'true',
           RevisionToken: button.dataset.academicRevision,
           Reason: reason
         });

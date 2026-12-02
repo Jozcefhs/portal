@@ -199,3 +199,38 @@ test('successful replacement removes old objective and theory files only after t
   assert.deepEqual(events,['commit','old-objective','old-theory','old-duplicate']);
   assert.deepEqual((await response.json()).supersededCbtTestIds,['duplicate']);
 });
+
+test('re-upload after a failed pull reserves the cancelled ID against delayed acknowledgements',async()=>{
+  const original = await academicCbtUploadId(target);
+  const cancelled = previous({CbtTestId:original,Status:'Superseded',CancelledAfterIssue:true});
+  const h = harness([cancelled]);
+  const first = await h.validate({});
+  const second = await h.validate({});
+  assert.notEqual(first.record.CbtTestId,original);
+  assert.equal(second.record.CbtTestId,first.record.CbtTestId);
+  await h.save(first);
+  assert.equal(h.state.cbtTests.find(r=>r.CbtTestId===original).Status,'Superseded');
+});
+
+test('failed-pull deletion requires confirmation and commits before removing papers',async()=>{
+  const record = previous({LocalPackageIssuedAt:'issued'});
+  let scores = [], conflict = false;
+  const calls = [];
+  const ctx = vm.createContext({
+    academicOperationalContext:async()=>({state:{cbtTests:[record]}}),
+    findById:(rows,id)=>rows.find(r=>r.CbtTestId===id), academicCbtAuthority:()=>{},
+    lower:v=>String(v||'').toLowerCase(),clean:v=>String(v||'').trim(),failure:m=>new Error(m),
+    ACADEMIC_MANAGEMENT_COLLECTIONS:{cbtTests:'tests',scoreSyncBatches:'scores'},
+    writePrecondition:()=>({updateTime:'rev'}), queryCollection:async()=>scores, auditWrite:()=>({}),
+    commitAcademicBatch:async(_env,writes)=>{if(conflict)throw new Error('conflict');calls.push(writes[0].data.Status);},
+    deleteAcademicCbtPapers:async()=>{calls.push('papers');return 2;}
+  });
+  vm.runInContext(source.slice(source.indexOf('export async function deleteAcademicCbtTest('),
+    source.indexOf('export async function removeAcademicCbtCloudPapers(')).replace('export ',''),ctx);
+  const remove=flag=>ctx.deleteAcademicCbtTest({},{},{CbtTestId:record.CbtTestId,ConfirmFailedImport:flag});
+  await assert.rejects(remove(false),/Confirm/);
+  scores=[{}];await assert.rejects(remove(true),/scores/);scores=[];
+  record.LocalDownloadedAt='done';await assert.rejects(remove(true),/confirmed import/);delete record.LocalDownloadedAt;
+  conflict=true;await assert.rejects(remove(true),/conflict/);assert.deepEqual(calls,[]);
+  conflict=false;await remove(true);assert.deepEqual(calls,['Superseded','papers']);
+});

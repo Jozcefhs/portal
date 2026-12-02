@@ -9213,7 +9213,12 @@ export async function validateAcademicCbtTestInput(env, user = {}, input = {}) {
   if (endsAt.getTime() <= Date.now()) throw failure('The test schedule has already ended. Choose a current or future start time.', 400, 'ACADEMIC_CBT_SCHEDULE_ENDED');
   const replacementCandidates = candidates.filter(row => row !== existing);
   const timestamp = nowIso();
-  const cbtTestId = existing?.CbtTestId || await academicCbtUploadId(target);
+  const baseId = existing?.CbtTestId || await academicCbtUploadId(target);
+  let cbtTestId = baseId;
+  // A delayed acknowledgement from an abandoned import must never reach its replacement.
+  for (let generation = 2; !existing && findById(context.state.cbtTests, cbtTestId)?.CancelledAfterIssue; generation++) {
+    cbtTestId = `${baseId}-${generation}`;
+  }
   const studentRefs = [...new Map(context.roster.map((row) => clean(row.StudentRef)).filter(Boolean)
     .map((reference) => [lower(reference), reference])).values()]
     .sort((left, right) => left.localeCompare(right, undefined, { sensitivity: 'base' }));
@@ -9738,20 +9743,33 @@ export async function deleteAcademicCbtTest(env, user = {}, input = {}) {
   const record = findById(context.state.cbtTests, input.CbtTestId);
   if (!record) throw failure('The selected CBT test was not found.', 404, 'ACADEMIC_CBT_TEST_NOT_FOUND');
   academicCbtAuthority(user, context, record);
-  if (clean(record.LocalDownloadedAt || record.LocalPackageIssuedAt)) {
-    throw failure('This test has already reached a local CBT server and cannot be deleted online.', 409, 'ACADEMIC_CBT_ALREADY_DOWNLOADED');
+  if (lower(record.Status) !== 'scheduled' || clean(record.LocalDownloadedAt)
+      || context.state.cbtTests.some(row => row.LateEntryParentId === record.CbtTestId)) {
+    throw failure('Only a scheduled test without a confirmed import or linked late-entry sitting can be deleted.', 409, 'ACADEMIC_CBT_ALREADY_DOWNLOADED');
   }
-  const revisionToken = clean(input.RevisionToken);
-  if (!revisionToken) throw failure('Reload this CBT register before deleting the test.', 409);
-  const deletedObjectCount = await deleteAcademicCbtPapers(env, record);
+  const issued = Boolean(clean(record.LocalPackageIssuedAt));
+  if (issued && input.ConfirmFailedImport !== true) {
+    throw failure('Confirm the pull failed on every server and no pupil started this test.', 409);
+  }
+  const precondition = writePrecondition(record, input.RevisionToken);
+  const scores = await queryCollection(env, ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSyncBatches, {
+    filters: [{ field: 'SourceTestId', op: '==', value: record.CbtTestId }], limit: 1
+  });
+  if (scores.length) throw failure('This test has recorded scores and cannot be deleted.', 409);
+  const deletion = issued ? { data: {
+    CbtTestId: record.CbtTestId, BranchId: record.BranchId, SchoolSection: record.SchoolSection,
+    SessionId: record.SessionId, TermId: record.TermId, ClassId: record.ClassId, SubjectId: record.SubjectId,
+    TeacherUsername: record.TeacherUsername, Status: 'Superseded', CancelledAfterIssue: true
+  } } : { operation: 'delete' };
   await commitAcademicBatch(env, [
-    { collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.cbtTests, documentId: record.CbtTestId, operation: 'delete', updateTime: revisionToken },
+    { collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.cbtTests, documentId: record.CbtTestId, ...deletion, ...precondition },
     auditWrite(user, 'DELETE', 'cbtTests', record, clean(input.Reason) || 'CBT test created in error.')
   ], 'The CBT test changed while it was being deleted. Reload and try again.');
+  const deletedObjectCount = await deleteAcademicCbtPapers(env, record).catch(() => null);
   return {
     ok: true,
     partialAcademicManagement: true,
-    message: `The unused online CBT test and ${deletedObjectCount} stored paper file${deletedObjectCount === 1 ? '' : 's'} were permanently deleted.`,
+    message: deletedObjectCount === null ? 'The test was deleted. Stored paper cleanup could not be confirmed.' : `The unused online CBT test and ${deletedObjectCount} stored paper file${deletedObjectCount === 1 ? '' : 's'} were permanently deleted.`,
     deletedCbtTestId: record.CbtTestId
   };
 }
@@ -9832,7 +9850,7 @@ export async function downloadAcademicCbtTestPackage(env, user = {}, input = {})
     stateKeys: ['sessions', 'terms', 'cbtTests']
   });
   const record = findById(context.state.cbtTests, input.CbtTestId);
-  if (!record) throw failure('The selected CBT test was not found.', 404, 'ACADEMIC_CBT_TEST_NOT_FOUND');
+  if (!record || record.CancelledAfterIssue) throw failure('The selected CBT test was not found.', 404, 'ACADEMIC_CBT_TEST_NOT_FOUND');
   academicCbtAuthority(user, context, record);
   if (record.TheoryStartsAt && input.SeparatePaperSchedulesSupported !== true) {
     throw failure('Update the local CBT server to download separately scheduled papers.', 409, 'ACADEMIC_CBT_CLIENT_UPDATE_REQUIRED');
@@ -9897,7 +9915,7 @@ export async function acknowledgeAcademicCbtImport(env, user = {}, input = {}) {
       stateKeys: ['sessions', 'terms', 'cbtTests']
     });
     const record = findById(context.state.cbtTests, input.CbtTestId);
-    if (!record) throw failure('The selected CBT test was not found.', 404, 'ACADEMIC_CBT_TEST_NOT_FOUND');
+    if (!record || record.CancelledAfterIssue) throw failure('The selected CBT test was not found.', 404, 'ACADEMIC_CBT_TEST_NOT_FOUND');
     academicCbtAuthority(user, context, record);
     if (Number(input.PackageRevision) !== Number(record.PackageRevision)) {
       throw failure('The online CBT package changed before the local import completed. Download it again.', 409, 'ACADEMIC_CBT_PACKAGE_CHANGED');
