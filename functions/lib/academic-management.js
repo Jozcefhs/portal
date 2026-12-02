@@ -9973,9 +9973,14 @@ async function classroomTestCodes(env,user,input,save) {
   const arm = assertReference(findById(state.arms,input.ArmId),'Choose an active classroom.');
   const matches = row => statusActive(row) && row.SessionId === input.SessionId && row.TermId === input.TermId
     && row.ClassId === arm.ClassId && row.ArmId === arm.ArmId;
-  const teacher = state.teacherAllocations.some(row => matches(row) && lower(row.AllocationRole)==='form teacher'
-    && lower(row.TeacherUsername) === actorUsername(user));
-  if ((!admin && !teacher) || (save && !admin)) throw failure('Class test codes require the assigned form teacher or Super Admin.',403);
+  if (save && !admin) throw failure('Only a Super Admin can change the class test code settings.', 403);
+  const username = actorUsername(user);
+  const classroomTeacher = username && state.teacherAllocations.some(row => matches(row)
+    && ['form teacher', 'assistant teacher'].includes(lower(row.AllocationRole))
+    && lower(row.TeacherUsername) === username);
+  if (!admin && !context.permissions.fullAcademicAccess && !classroomTeacher) {
+    throw failure('Class test codes are available to the assigned form teacher, assigned assistant teacher, ICT or Super Admin.', 403);
+  }
   const id = await classCodeSettingsId(scope,input.SessionId,input.TermId);
   let config = await getDocument(env,classCodeCollection,id);
   if (save) {
