@@ -1,8 +1,8 @@
 {
-  "version": "3.1.84",
+  "version": "3.1.85",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.84.exe",
-  "sha256": "e02346aed07a3f06490c03fe83c2d7891caf64772b1051bd428d007f6b83a43e",
-  "notes": "New local practice tests sync pupil class codes directly. Existing practice tests have Refresh practice class codes. Emergency requests stay visible after an unsuccessful PIN attempt."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.85.exe",
+  "sha256": "be2901d201350b89eb9548a90df06d37c0767bcab540593c3a963d09bed8a0ad",
+  "notes": "Pupil sign-in checks the CBT server directly. Phones show when the server is unreachable and how to reopen live sign-in from a saved page."
 }
