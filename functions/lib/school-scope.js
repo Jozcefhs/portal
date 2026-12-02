@@ -103,12 +103,12 @@ function legacyRowAllowed(row, scope) {
   return true;
 }
 
-export async function listSchoolCollection(env, collection, requestedScope = null) {
+export async function listSchoolCollection(env, collection, requestedScope = null, select = undefined) {
   const scope = accessScope(requestedScope || {});
   const uniquePaths = await schoolCollectionPaths(env, collection, scope);
   const [groups, nameProfile] = await Promise.all([
     Promise.all(uniquePaths.map((path) => path === collection && scope.branchId
-      ? listBranchCollection(env, path, scope.branchId) : listCollection(env, path))),
+      ? listBranchCollection(env, path, scope.branchId, { select }) : listCollection(env, path, { select }))),
     collection === 'students' ? getDocument(env, 'settings', 'schoolProfile').catch(() => null) : null
   ]);
   const rows = groups.flatMap((rows, index) => rows

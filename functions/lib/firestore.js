@@ -722,6 +722,7 @@ function listOptions(value) {
 
 function listQueryParams(options = {}) {
   const params = new URLSearchParams(clean(options.query));
+  for (const field of options.select || []) params.append('mask.fieldPaths', field);
   const requestedSize = Number(options.pageSize || params.get('pageSize') || DEFAULT_LIST_PAGE_SIZE);
   params.set('pageSize', String(Math.min(MAX_LIST_PAGE_SIZE, Math.max(1, Number.isFinite(requestedSize) ? Math.floor(requestedSize) : DEFAULT_LIST_PAGE_SIZE))));
   const pageToken = clean(options.pageToken);

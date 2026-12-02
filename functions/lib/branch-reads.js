@@ -86,7 +86,10 @@ export async function listBranchCollection(env, collection, branchId, options = 
     queryOptions(plan, { maxRows: 100000, ...options }));
   if (options.filters?.length) return db.queryCollectionPages(env, collection, { maxRows: 100000, ...options, readTime: plan.readTime });
   if (options.report) return db.listCollectionForReport(env, collection, { ...options, readTime: plan.readTime });
-  return db.listCollection(env, collection, plan.readTime ? { query: `readTime=${encodeURIComponent(plan.readTime)}` } : undefined);
+  return db.listCollection(env, collection, {
+    ...(plan.readTime ? { query: `readTime=${encodeURIComponent(plan.readTime)}` } : {}),
+    ...(options.select ? { select: options.select } : {})
+  });
 }
 
 export async function branchCollectionPage(env, collection, branchId, options = {}, overrides = {}) {

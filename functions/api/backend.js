@@ -1,4 +1,5 @@
 import { DEFAULT_CHART_OF_ACCOUNTS } from '../lib/standard-accounting-chart.js';
+import { accountsOverviewResponse } from '../lib/accounts-overview-response.js';
 import { prepareParentOnboarding, issueStaffParentOnboarding } from '../lib/parent-onboarding.js';
 import { securityAuditList } from './security-audit.js';
 import { loadDatedHistory } from '../lib/history-date-range.js';
@@ -2432,6 +2433,18 @@ function mergeAccountsLedgerRows(periodRows, walletRows) {
 }
 
 export async function getAccountsOverview(env, preloaded = {}, requestedScope = null) {
+  // Students and applications may also contain images and attached documents.
+  // Fetch only the identity, classification and eligibility fields used here.
+  const accountProfileFields = [
+    'BranchId', 'SchoolSection', 'AccountRef', 'AdmissionNo', 'AdmissionNumber', 'ApplicationReference', 'ApplicationID',
+    'DisplayName', 'ApplicantName', 'StudentName', 'Name', 'Username', 'FirstName', 'GivenName', 'MiddleName', 'OtherName',
+    'Surname', 'LastName', 'FamilyName', 'Class', 'CurrentClass', 'ClassName', 'ClassArm', 'Arm', 'AcademicClassId',
+    'ClassApplyingFor', 'ClassAdmitted', 'StudentType', 'BillingCategory', 'Gender', 'Sex', 'EnrollmentCategory',
+    'IntakeCategory', 'StudentEntryType', 'AcademicProgress', 'ProgressCategory', 'RepeaterStatus', 'AcademicSession', 'Term',
+    'Status', 'ResultStatus', 'AdmissionDecision', 'OfferSent', 'Enrolled', 'AdmissionLetterSent', 'PromotedAt',
+    'PromotionHistory', 'PreviousClass', 'ProfileCompletionStatus', 'ParentOnboardingProfileCompletedAt',
+    'WalletCardId', 'WalletCardStatus', 'CreatedAt', 'SubmittedAt', 'UpdatedAt'
+  ].flatMap(field => [field, field[0].toLowerCase() + field.slice(1)]);
   const provided = (key) => Array.isArray(preloaded?.[key]);
   const branchId = accountingRequestBranch(requestedScope || {});
   const branchRows = (rows) => accountingRowsForBranch(rows, branchId);
@@ -2462,8 +2475,8 @@ export async function getAccountsOverview(env, preloaded = {}, requestedScope = 
     provided('invoices') ? Promise.resolve(preloaded.invoices) : financeRows('invoices'),
     provided('feeItems') ? Promise.resolve(preloaded.feeItems) : loadBranchFinanceRows(env, 'feeItems', branchId),
     provided('ledger') ? Promise.resolve(preloaded.ledger) : financeRows('ledger'),
-    provided('applications') ? Promise.resolve(preloaded.applications) : listSchoolCollection(env, 'applications', schoolScope),
-    provided('students') ? Promise.resolve(preloaded.students) : listSchoolCollection(env, 'students', schoolScope),
+    provided('applications') ? Promise.resolve(preloaded.applications) : listSchoolCollection(env, 'applications', schoolScope, accountProfileFields),
+    provided('students') ? Promise.resolve(preloaded.students) : listSchoolCollection(env, 'students', schoolScope, accountProfileFields),
     provided('billingCategories') ? Promise.resolve(preloaded.billingCategories) : listCollection(env, 'billingCategories'),
     provided('accountSummaries') ? Promise.resolve(preloaded.accountSummaries)
       : provided('payments') && provided('invoices') && provided('ledger') ? Promise.resolve([])
@@ -2637,9 +2650,9 @@ export async function getAccountsOverview(env, preloaded = {}, requestedScope = 
   ];
   const paymentsByReference = new Map();
   normalizedPayments.forEach((payment) => {
-    const creditedAmount = paymentCreditedAmount(payment);
+    const credit = { CreditedAmount: asMoneyNumber(paymentCreditedAmount(payment)), AcademicSession: payment.AcademicSession, Term: payment.Term };
     [payment.Reference, payment.GatewayReference, payment.PaymentId].map(clean).filter(Boolean).forEach((reference) => {
-      paymentsByReference.set(reference.toLowerCase(), { ...payment, CreditedAmount: asMoneyNumber(creditedAmount) });
+      paymentsByReference.set(reference.toLowerCase(), credit);
     });
   });
   const ledgerRows = ledger.map(normalizeLedger).map((row) => {
@@ -2666,11 +2679,11 @@ export async function getAccountsOverview(env, preloaded = {}, requestedScope = 
   const accountRows = Array.from(accountMap.values()).map((account) => {
     if (billingCategoryDiscounts.length) account = { ...account, BillingDiscount: selectBillingDiscount(billingCategoryDiscounts, account) };
     const refs = accountRefsFrom(account);
-    const allPeriodSummary = calculateAccountFinancialSummary(
+    const excessCredit = accountSummaryByRef.get(referenceIdentityKey(account.AccountRef))?.CreditBalance ?? calculateAccountFinancialSummary(
       invoicesForAccount(account),
       storedLedgerForAccount(account),
       account.AccountRef
-    );
+    ).CreditBalance;
     let totalDebit = 0;
     let totalCredit = 0;
     let totalReceipts = 0;
@@ -2783,7 +2796,7 @@ export async function getAccountsOverview(env, preloaded = {}, requestedScope = 
       Balance: netBalance,
       OutstandingBalance: Math.max(0, netBalance),
       SchoolFeeOutstanding: calculateSchoolFeeOutstanding(schoolFeeExpectedDebit, schoolFeeCredit - accountCreditDebit),
-      ExcessCredit: asMoneyNumber(accountSummaryByRef.get(referenceIdentityKey(account.AccountRef))?.CreditBalance ?? allPeriodSummary.CreditBalance),
+      ExcessCredit: asMoneyNumber(excessCredit),
       WalletBalance: asMoneyNumber(walletBalance),
       LastPaymentAt: lastPaymentAt
     };
@@ -2806,7 +2819,7 @@ export async function getAccountsOverview(env, preloaded = {}, requestedScope = 
     payments: normalizedPayments,
     invoices: visibleInvoices,
     ledger: visibleLedger,
-    feeItems: feeItems.map(normalizeFeeItem),
+    feeItems: normalizedFeeItems,
     billingCategories: [...new Set([...billingCategories.map((row) => clean(row.Name || row.BillingCategory || row.__id)), ...billingCategoryDiscounts.map(row => row.Name)])].filter(Boolean).sort(),
     billingCategoryDiscounts
   };
@@ -12814,6 +12827,7 @@ export async function onRequestPost(context) {
     }
     finishRequestMetric(metric, { status: 200, action });
     const responseData = ['getAccountsOverview', 'getAccountSnapshot'].includes(action) ? desktopBillingOverview(data, body.ScopedRatesVersion) : data;
+    if (action === 'getAccountsOverview') return accountsOverviewResponse(responseData);
     return Response.json(responseData, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
     const status = err.status || 500;
