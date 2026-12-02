@@ -1,8 +1,8 @@
 {
-  "version": "3.1.82",
+  "version": "3.1.83",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.82.exe",
-  "sha256": "16b6c46f2c1e4a3540b0235201e752a0524a20555845e28daf7640e1f0a57c65",
-  "notes": "Finish Theory early and return home. Release selected pupil sessions, archive multiple tests, and delete unused local tests in bulk."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.83.exe",
+  "sha256": "ce2cbcff0ba311463f5a7d2f8c01b6e956360a3ccca05c1347303bd403e4a56b",
+  "notes": "Split Objective and Theory papers return pupils to their portal on completion or timeout. Includes batch session release, scrollable emergency batch admission, stronger selection highlights and Student accounts loading fixes."
 }
