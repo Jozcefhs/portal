@@ -40,6 +40,27 @@ test('preview includes every matching student and only selected subject/test col
   assert.match(html, /Not a published result/);
 });
 
+test('register and print show at most two decimal places and retain the original marks', () => {
+  const register = registerFixture();
+  const row = register.Rows[0];
+  const marks = [
+    [19.6429, 25, '19.64 / 25'], [20.3571, 25, '20.36 / 25'],
+    [22.5, 25, '22.5 / 25'], [0, 10, '0 / 10'], ['1.005', '25.125', '1.01 / 25.13']
+  ];
+  for (const [i, [raw, maximum]] of marks.entries()) {
+    Object.assign(row.Cells[i], { RawScore: raw, MaximumScore: maximum });
+  }
+  row.Cells[marks.length].State = 'Missing';
+  const before = structuredClone(row.Cells);
+  const screen = context.academicClassRegisterTable(register.Columns, [row]);
+  const print = context.academicClassRegisterPrintHtml(register, { query: row.StudentRef }, 'School', 'Term');
+  for (const html of [screen, print]) {
+    for (const [, , expected] of marks) assert.ok(html.includes('>' + expected + '</td>'), expected);
+    assert.ok(html.includes('>Missing</td>'));
+  }
+  assert.deepEqual(row.Cells, before);
+});
+
 test('wide print repeats identities in bounded subject sections and keeps exceptional score states', () => {
   const register = registerFixture();
   register.Rows[0].Cells[0].State = 'Absent';

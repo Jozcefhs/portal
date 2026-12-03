@@ -16623,11 +16623,13 @@ function academicClassRegisterView(register, { testId = '', subjectIds = null, q
 }
 
 function academicClassRegisterTable(columns, rows, start = 0, canResolve = false) {
+  const markFormat = new Intl.NumberFormat('en-NG', { maximumFractionDigits: 2, useGrouping: false });
+  const displayMark = value => clean(value) && Number.isFinite(Number(value)) ? markFormat.format(value) : escapeHtml(value);
   return `<table class="admin-table class-score-register-table"><thead><tr><th scope="col">S/N</th><th scope="col">Student</th><th scope="col">Admission number</th><th scope="col">Arm</th>${columns.map(column => `<th scope="col">${escapeHtml(column.SubjectName)}<br><small>${escapeHtml(column.TestName)}</small></th>`).join('')}</tr></thead><tbody>${rows.map((row, index) => {
     const byColumn = new Map((row.Cells || []).map(cell => [cell.ColumnId, cell]));
     return `<tr><td>${start + index + 1}</td><td>${escapeHtml(row.StudentName)}${row.RosterConflict ? '<small class="class-register-note">Review duplicate membership</small>' : ''}</td><td>${escapeHtml(row.StudentRef)}</td><td>${escapeHtml(row.ArmName)}</td>${columns.map(column => {
       const cell = byColumn.get(column.Id);
-      return `<td data-score-state="${escapeHtml(cell?.State || 'Not recorded')}" title="${escapeHtml(cell?.SheetStatus || '')}">${cell?.State === 'Numeric' ? `${escapeHtml(cell.RawScore)} / ${escapeHtml(cell.MaximumScore)}` : cell?.State === 'Review duplicate' && canResolve ? `<button type="button" class="secondary" data-resolve-score-student="${escapeHtml(row.StudentRef)}" data-resolve-score-subject="${escapeHtml(column.SubjectId)}" data-resolve-score-test="${escapeHtml(column.TestId)}">Resolve duplicate</button>` : escapeHtml(cell?.State || 'Not recorded')}</td>`;
+      return `<td data-score-state="${escapeHtml(cell?.State || 'Not recorded')}" title="${escapeHtml(cell?.SheetStatus || '')}">${cell?.State === 'Numeric' ? `${displayMark(cell.RawScore)} / ${displayMark(cell.MaximumScore)}` : cell?.State === 'Review duplicate' && canResolve ? `<button type="button" class="secondary" data-resolve-score-student="${escapeHtml(row.StudentRef)}" data-resolve-score-subject="${escapeHtml(column.SubjectId)}" data-resolve-score-test="${escapeHtml(column.TestId)}">Resolve duplicate</button>` : escapeHtml(cell?.State || 'Not recorded')}</td>`;
     }).join('')}</tr>`;
   }).join('') || `<tr><td colspan="${columns.length + 4}">No matching students.</td></tr>`}</tbody></table>`;
 }
