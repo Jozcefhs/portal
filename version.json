@@ -1,8 +1,8 @@
 {
-  "version": "3.1.85",
+  "version": "3.1.86",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.85.exe",
-  "sha256": "be2901d201350b89eb9548a90df06d37c0767bcab540593c3a963d09bed8a0ad",
-  "notes": "Pupil sign-in checks the CBT server directly. Phones show when the server is unreachable and how to reopen live sign-in from a saved page."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.86.exe",
+  "sha256": "1c81c666986d12552e2ed2a33826bf0f88fb3d7c28a5d80379d52ee42ae81745",
+  "notes": "Interrupted CBT sessions from a previous school day release automatically. Invigilators can set the device recovery delay and see the full selected-session count. Includes the signed Android student app 0.3.0."
 }
