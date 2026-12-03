@@ -18265,7 +18265,7 @@ async function academicManagementRequest(action, payload = {}, requestOptions = 
     window.DynamaxAcademicWorkflow?.clearBranchSummary();
   }
   if (data.refreshAcademicManagement === true && clean(action).toLowerCase() !== 'bootstrap') {
-    if (['saveacademicscoredraft','lockacademicrecordedscores','submitacademicmidtermscores'].includes(normalizedAction)) {
+    if (['saveacademicscoredraft','lockacademicrecordedscores','submitacademicmidtermscores','reactivateacademicscoreediting'].includes(normalizedAction)) {
       const refreshed = await academicManagementRequest('getAcademicScorebookContext', {...payload, SheetId:data.SheetId || payload.SheetId}, requestOptions);
       return {...refreshed, refreshAcademicManagement:false, message:data.message};
     }
@@ -20353,12 +20353,16 @@ function bindAcademicManagement() {
       message: `Allow corrections for ${academicLabel(academicManagementData?.classes || [], sheet.ClassId)} / ${academicLabel(academicManagementData?.arms || [], sheet.ArmId)} · ${academicLabel(academicManagementData?.subjects || [], sheet.SubjectId)}. This action is recorded in the audit trail.`,
       label: 'Correction reason', required: true, tone: 'danger', confirmText: 'Reactivate editing'
     }));
-    if (!reason) return;
+    if (!reason || !button.isConnected) return;
     await runButtonAction(button, 'Reactivating...', async () => {
       const status = document.getElementById('academicManagementStatus');
       try {
         const data = await academicManagementRequest('reactivateAcademicScoreEditing', academicScoreSheetRequestPayload(sheet, { Reason: reason }));
+        if (!button.isConnected) return;
+        const grid = button.closest('[data-academic-scorebook]')?.querySelector('.academic-scorebook-table');
+        const position = grid && { left: grid.scrollLeft, top: grid.scrollTop };
         renderAcademicManagement(data, data.message);
+        if (position) panelEl.querySelector('[data-academic-scorebook] .academic-scorebook-table')?.scrollTo(position);
       } catch (error) { setStatus(status, error.message || String(error), 'bad'); }
     });
   }));

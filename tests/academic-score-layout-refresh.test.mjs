@@ -97,6 +97,37 @@ test('save, lock and midterm submission refresh only their selected sheet withou
   }
 });
 
+test('two subject unlocks keep the loaded classroom and refresh each sheet independently', async () => {
+  const sheets = ['math', 'english'].map(subject => ({
+    ...payload, SheetId: subject + '-sheet', SubjectId: subject, TeacherUsername: subject + '.teacher'
+  }));
+  const { runtime, calls } = web(body => {
+    const sheet = sheets.find(row => row.SheetId === body.SheetId);
+    if (body.action === 'reactivateAcademicScoreEditing') return response({ ok: true, refreshAcademicManagement: true });
+    assert.equal(body.action, 'getAcademicScorebookContext');
+    assert.equal(body.SubjectId, sheet.SubjectId);
+    assert.equal(body.TeacherUsername, sheet.TeacherUsername);
+    return response({ ok: true, partialAcademicManagement: true, scorebookContext: sheet,
+      scorebookSnapshot: { SheetId: sheet.SheetId, sheet: { ...sheet, ScoreEditingReactivated: true, RevisionToken: 'unlocked' },
+        scores: [{ SheetId: sheet.SheetId, RawScore: 0 }] } });
+  });
+  Object.assign(runtime.academicManagementData, {
+    scoreSheets: sheets, workspaceDataDeferred: false, workspaceRecordSelection: { ClassId: payload.ClassId },
+    teacherAllocations: sheets
+  });
+  for (const sheet of sheets) {
+    const result = await runtime.academicManagementRequest('reactivateAcademicScoreEditing', { ...sheet, Reason: 'Correct recorded marks' });
+    assert.equal(result.workspaceDataDeferred, false);
+    assert.equal(result.workspaceRecordSelection.ClassId, sheet.ClassId);
+    assert.deepEqual(plain(result.teacherAllocations), sheets);
+    assert.equal(result.scorebookContext.SheetId, sheet.SheetId);
+    assert.equal(result.scoreSheets.find(row => row.SheetId === sheet.SheetId).RevisionToken, 'unlocked');
+    runtime.academicManagementData = result;
+  }
+  assert.ok(runtime.academicManagementData.scoreSheets.every(row => row.ScoreEditingReactivated));
+  assert.deepEqual(calls.map(row => row.action), sheets.flatMap(() => ['reactivateAcademicScoreEditing', 'getAcademicScorebookContext']));
+});
+
 function migration({ conflict = false, excessive = false, status = 'Draft' } = {}) {
   const policy = { Assessment: { Components: [{ Id: 'ca1', Name: 'CA1', MaximumScore: 100, WeightPercentage: 100, SourceMode: 'any' }],
     GradeBands: [{ Grade: 'A', MinimumPercentage: 0, MaximumPercentage: 100, GradePoint: 5, Classification: 'pass' }] } };
