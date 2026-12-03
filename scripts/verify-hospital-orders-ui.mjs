@@ -136,13 +136,27 @@ try{
   await login('laboratory','laboratory');await openList();assert.equal(await page.locator('#stockWorkspace').isVisible(),false);
   await page.evaluate(()=>{window.print=()=>{window.printedLabel=document.querySelector('#cardPrint').textContent;};});await page.locator('#printSpecimen').click();assert.match(await page.evaluate(()=>window.printedLabel),new RegExp(labOrder.OrderNumber));
   await expand('specimenWork');await fill('specimenForm',{SpecimenLabel:labOrder.OrderNumber+'-S01',Note:'Patient identity and specimen label checked'});await page.locator('#confirmOrder').check();await page.locator('#specimenForm button').click();await done('Specimen handling recorded');
+  const firstLabel=labOrder.OrderNumber+'-S01', replacementLabel=labOrder.OrderNumber+'-S02';
+  async function recordHandling(Decision,SpecimenLabel,Note){
+    await page.locator('#specimenForm [name=Decision]').selectOption(Decision);
+    await fill('specimenForm',{SpecimenLabel,Note});
+    await page.locator('#confirmOrder').check();
+    await page.locator('#specimenForm button').click();await done('Specimen handling recorded');
+  }
+  await recordHandling('Rejected',firstLabel,'Synthetic rejection: container damaged');
+  await recordHandling('Collected',replacementLabel,'Checked new collection label');
+  await page.locator('#labReference').fill(firstLabel);
+  await page.locator('#labLookupForm button').click();await done('Specimen found.');
+  const originalHistory=page.getByRole('region',{name:'Specimen handling history'});
+  assert.deepEqual(await originalHistory.locator('li strong').allTextContents(),['Collected','Rejected']);
+  assert.match(await originalHistory.innerText(),/Synthetic rejection: container damaged/);
   await page.locator('#specimenForm [name=Decision]').selectOption('Dispatched');
   assert.ok(await page.locator('#specimenDispatch').isVisible());
-  await fill('specimenForm',{SpecimenLabel:labOrder.OrderNumber+'-S01',Courier:'Demo porter',Destination:'Main laboratory',Note:'Handed over for transport'});
+  await fill('specimenForm',{SpecimenLabel:replacementLabel,Courier:'Demo porter',Destination:'Main laboratory',Note:'Handed over for transport'});
   await page.locator('#confirmOrder').check();await page.locator('#specimenForm button').click();await done('Specimen handling recorded');
   assert.match(await page.locator('#specimenSummary').textContent(),/Demo porter for Main laboratory/);
   assert.ok(await page.locator('#specimenDispatch').isHidden());
-  await fill('specimenForm',{SpecimenLabel:labOrder.OrderNumber+'-S01',Note:'Received and checked in laboratory'});await page.locator('#specimenForm [name=Decision]').selectOption('Received');await page.locator('#confirmOrder').check();await page.locator('#specimenForm button').click();await done('Specimen handling recorded');
+  await fill('specimenForm',{SpecimenLabel:replacementLabel,Note:'Received and checked in laboratory'});await page.locator('#specimenForm [name=Decision]').selectOption('Received');await page.locator('#confirmOrder').check();await page.locator('#specimenForm button').click();await done('Specimen handling recorded');
   const accession=f.rows('SpecimenAccessions')[0].AccessionNumber;
   assert.ok((await page.locator('#orderIdentity').textContent()).includes(accession));
   await page.locator('#printSpecimen').click();
@@ -155,7 +169,7 @@ try{
   await expand('releaseWork');await fill('releaseForm',{Communication:'Attending clinician contacted by telephone at 13:00 WAT'});await page.locator('#confirmOrder').check();await page.locator('#releaseForm button').click();await done('Verified report released');
   await login('doctor','orders');await page.locator('#ordersKind').selectOption('Laboratory');await openList();assert.match(await page.locator('#releasedReport').textContent(),/Synthetic critical laboratory result/);
   assert.ok((await page.locator('#releasedReport').textContent()).includes(accession));
-  for(const reference of [accession,labOrder.OrderNumber+'-S01']){
+  for(const reference of [accession,replacementLabel]){
     await page.locator('#labReference').fill(reference.toLowerCase());
     assert.equal(await page.locator('#labLookupResult').textContent(),'');
     await page.locator('#labLookupForm button').click();await done('Specimen found.');
@@ -164,6 +178,10 @@ try{
       assert.ok((await result.textContent()).includes(value));
     }
     assert.equal(await result.getByRole('button',{name:'Open linked order'}).count(),1);
+    const history=result.getByRole('region',{name:'Specimen handling history'});
+    assert.deepEqual(await history.locator('li strong').allTextContents(),['Collected','Dispatched','Received']);
+    const handoff=await history.locator('li').nth(1).innerText();
+    for(const detail of ['WAT','lab-author','Demo porter','Main laboratory'])assert.ok(handoff.includes(detail));
   }
   await page.locator('#labLookupResult button').click();await done('Order loaded.');
   await expand('ackWork');await page.locator('#loadCriticalAlerts').click();await done('Pending critical results loaded');await fill('ackForm',{Note:'Result reviewed; clinical follow-up recorded'});await page.locator('#confirmOrder').check();await page.locator('#ackForm button').click();await done('Critical result acknowledged');

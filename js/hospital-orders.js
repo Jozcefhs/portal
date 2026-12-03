@@ -183,18 +183,40 @@
     function requireConfirm(){if(!$('confirmOrder').checked)throw Error('Confirm the patient and displayed information before continuing.');}
     const accessionLine=specimen=>specimen?.AccessionNumber
       ? `<p>Accession <strong>${esc(specimen.AccessionNumber)}</strong> · Label ${esc(specimen.Label)}</p>`:'';
+    function specimenHistory(specimen){
+      const events=['Collected','Dispatched','Received','Rejected'].filter(stage=>specimen[stage+'At']);
+      if(!events.length && specimen.LastHandledAt) events.push('LastHandled');
+      if(!events.length) return '<p>No dated handling entries are available for this label.</p>';
+      const rows=events.map(stage=>{
+        const label=stage==='LastHandled'?'Last recorded handling':stage;
+        const actor=specimen[stage+'By'];
+        const details=[];
+        if(stage==='Dispatched'){
+          if(specimen.Courier) details.push('Courier: '+specimen.Courier);
+          if(specimen.Destination) details.push('Destination: '+specimen.Destination);
+        }
+        if(stage==='Rejected' && specimen.Note) details.push('Rejection note: '+specimen.Note);
+        return `<li><strong>${label}</strong> · ${esc(date(specimen[stage+'At']))} WAT${actor?' · '+esc(actor):''}
+          ${details.length?'<br>'+esc(details.join(' · ')):''}</li>`;
+      });
+      return `<ol>${rows.join('')}</ol>`;
+    }
     const reportHtml=(row,title)=>row?`<article class="clinical-entry"><h3>${esc(title)}${row.Critical?' · Critical result':''}</h3><p>${esc(row.ActorName)} · ${esc(date(row.CreatedAt))} WAT</p>${accessionLine(row.SpecimenSnapshot)}<p class="record-text">${esc(row.Text)}</p>${row.Reason?`<p>Correction: ${esc(row.Reason)}</p>`:''}</article>`:'';
-    function clearSpecimenSearch(){$('labLookupResult').replaceChildren();}
+    let specimenSearchVersion=0;
+    function clearSpecimenSearch(){specimenSearchVersion++;$('labLookupResult').replaceChildren();}
     $('labReference').oninput=clearSpecimenSearch;
     $('labLookupForm').onsubmit=event=>{
       event.preventDefault();
       run(async()=>{
         clearSpecimenSearch();
+        const version=specimenSearchVersion;
         const {patient,order,specimen,pendingReport,releasedReport}=await api('searchLabSpecimen',{Reference:$('labReference').value.trim()});
+        if(version!==specimenSearchVersion)return;
         const result=$('labLookupResult');
         result.innerHTML=`<article class="clinical-entry"><h3>${esc(patient.DisplayName)} · ${esc(patient.HospitalNumber)}</h3>
           ${pairs({Order:order.OrderNumber,Investigation:order.Service,'Order status':order.Status,Label:specimen.Label,'Specimen status':specimen.Status,
             ...(specimen.AccessionNumber?{Accession:specimen.AccessionNumber}:{}),...(order.EmergencyReference?{Wristband:order.EmergencyReference}:{})})}
+          <section aria-label="Specimen handling history"><h4>Specimen handling history</h4>${specimenHistory(specimen)}</section>
           ${reportHtml(releasedReport,'Released report')}${reportHtml(pendingReport,order.Status==='Verified'?'Verified report awaiting release':'Draft report')}
           ${!releasedReport&&!pendingReport?'<p>No report is available to view for this specimen.</p>':''}
           <button type="button">Open linked order</button></article>`;

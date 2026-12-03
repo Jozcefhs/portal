@@ -274,8 +274,13 @@ test('recollection search keeps prior labels and historical accessions separate 
   for(const reference of [first,historical]){
     const result=await find(reference);
     assert.equal(result.specimen.Status,'Rejected');assert.equal(result.specimen.AccessionNumber,historical);
+    assert.ok(result.specimen.RejectedAt);
+    assert.equal(result.specimen.RejectedBy,actors.laboratory.username);
     assert.equal(result.pendingReport,null);assert.equal(result.releasedReport,null);
   }
+  const replacement=await find(stored.OrderNumber+'-S02');
+  assert.equal(replacement.specimen.RejectedAt,undefined);
+  assert.ok(replacement.specimen.ReceivedAt);
   await assert.rejects(find(first.replace('S01','S99')),{status:404});
   await assert.rejects(find('partial'),{status:400});
   const collision={...stored,OrderId:'second-order',__id:'second-order'};
@@ -312,6 +317,9 @@ test('earlier laboratory orders retain their original collection and report work
   assert.equal(f.rows('InvestigationReports')[0].Text,'Earlier workflow report');assert.equal(f.rows('Orders')[0].SpecimenWorkflow,undefined);
   const match=await f.laboratory.searchLabSpecimen(request({Reference:old.OrderNumber}));
   assert.equal(match.pendingReport.Text,'Earlier workflow report');assert.equal(match.specimen.Label,old.OrderNumber);
+  assert.equal(match.specimen.LastHandledBy,actors.laboratory.username);
+  assert.equal(match.specimen.LastHandledAt,f.rows('Orders')[0].SpecimenHandledAt);
+  assert.equal(match.specimen.ReceivedAt,undefined);
 });
 
 test('read-only subscriptions cannot save catalogues or specimen handling',async()=>{

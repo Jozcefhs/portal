@@ -30,6 +30,10 @@ export async function findSpecimenReference({BranchId,reference,read,query,recei
   if(specimen?.Label!==expectedLabel){
     if(label&&expectedLabel===specimenLabel(order)){
       specimen={Label:expectedLabel,Status:order.SpecimenWorkflow===2?'Awaiting collection':order.Status};
+      if(order.SpecimenWorkflow!==2&&order.SpecimenLabel===expectedLabel&&order.SpecimenHandledAt){
+        specimen.LastHandledAt=order.SpecimenHandledAt;
+        specimen.LastHandledBy=order.SpecimenHandledBy;
+      }
     }else{
       // Recollection can only follow rejection. Its signed event retains the old sample.
       const previous=/-S(\d+)$/.exec(expectedLabel);
