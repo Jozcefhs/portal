@@ -97,7 +97,9 @@ test('period changes request current navigation instead of repainting previous-p
     academicTimetableDraft:{},academicAttendanceDraft:{},academicScorebookDraft:{},academicOutcomeDraft:{},academicAnalysisFilters:{},
     loadAcademicManagement:options=>calls.push(options)});
   const start=admin.indexOf("  document.getElementById('academicManagementSession')?.addEventListener('change'");
-  const end=admin.indexOf("  panelEl.querySelectorAll('[data-academic-open-classroom]')",start);
+  const termHandler=admin.indexOf("  document.getElementById('academicManagementTerm')?.addEventListener('change'",start);
+  const end=admin.indexOf('\n  });',termHandler)+'\n  });'.length;
+  assert.ok(termHandler>start && end>termHandler);
   vm.runInContext(admin.slice(start,end),context);
   handlers.academicManagementSession({target:{value:'next'}});
   assert.equal(calls.length,1);assert.equal(context.academicManagementFilters.termId,'new-term');

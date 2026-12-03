@@ -16445,6 +16445,21 @@ function academicScorebookWorkspace(data, rows) {
   const reactivateButton = sheet && data.permissions?.canManageScoreCorrections && !correctionActive
     ? `<button type="button" class="secondary" data-academic-score-reactivate data-academic-id="${escapeHtml(sheet.SheetId)}" data-academic-revision="${escapeHtml(sheet.RevisionToken)}">Reactivate score editing</button>`
     : '';
+  const roomSheets = selectedArm && data.permissions?.canManageScoreCorrections
+    ? rows.scoreSheets.filter(row => row.ClassId === selectedArm.ClassId && row.ArmId === selectedArm.ArmId
+      && ['Draft', 'Submitted', 'Approved', 'Locked'].includes(row.Status))
+    : [];
+  const subjectUnlock = selectedArm && data.permissions?.canManageScoreCorrections
+    ? `<details data-score-subject-unlock data-class-id="${escapeHtml(selectedArm.ClassId)}" data-arm-id="${escapeHtml(selectedArm.ArmId)}">
+      <summary>Reactivate selected subjects</summary>
+      ${roomSheets.length ? academicCheckboxField({ name: 'UnlockSheetIds', label: classroomLabel(selectedArm),
+        options: roomSheets.map(row => {
+          const open = row.Status === 'Draft' && row.ScoreEditingReactivated === true;
+          const name = academicLabel(rows.subjects, row.SubjectId, row.SubjectId);
+          return { value: row.SheetId, label: open ? name + ' (already open)' : name, disabled: open };
+        }).sort((a, b) => a.label.localeCompare(b.label)) }) : '<p>No saved subject scorebooks in this classroom.</p>'}
+      ${roomSheets.length ? '<button type="button" class="secondary" data-confirm-subject-unlock disabled>Enter correction reason</button>' : ''}
+    </details>` : '';
   const scorebook = `<form class="academic-management-editor academic-management-editor-wide academic-scorebook" data-academic-scorebook data-editable="${canEdit ? 'true' : 'false'}">
     <div class="academic-management-editor-heading"><div><small>AM-009 score recording</small><h3>Enter student scores</h3><p class="muted">Submit complete students’ scores; students with missing or incomplete marks remain pending. Use Review individual tests for completed tests such as CA1. Absent counts as zero only when explicitly recorded; Exempt is excluded from the applicable weight.</p></div><strong>${roster.length} students</strong></div>
     ${blocking}
@@ -16463,6 +16478,7 @@ function academicScorebookWorkspace(data, rows) {
       ${sheet?.Status === 'Draft' && data.permissions?.canEnterScores ? `<button type="button" class="secondary" data-academic-submit-midterm ${scoreActions.canSubmit && scoreActions.midTermEnabled ? '' : 'disabled'}>Submit mid-term scores</button><button type="button" class="secondary" data-academic-score-status="Submitted" data-academic-id="${escapeHtml(sheet.SheetId)}" data-academic-revision="${escapeHtml(sheet.RevisionToken)}" ${scoreActions.canSubmit ? '' : 'disabled'}>Submit full-term sheet</button>` : ''}
       ${sheet && data.permissions?.canEnterScores ? `<button type="button" class="secondary" data-academic-test-review="${escapeHtml(sheet.SheetId)}">Review individual tests</button>` : ''}${reactivateButton}
     </div>
+    ${subjectUnlock}
     <p class="muted" data-score-action-hint>${scoreActions.midTermEnabled ? `Mid-term tests: ${escapeHtml(midTermNames)}. ` : 'Mid-term submission requires an active mid-term policy. '}Save changes, lock recorded scores, then submit. Incomplete students remain pending.</p>
   </form>`;
   const workflow = `<div data-academic-batch-toolbar><div class="academic-batch-controls"><label>Review scope<select data-academic-review-scope></select></label><label>Classroom<select data-academic-review-room></select></label></div><div data-academic-score-workflow-filter></div><p class="muted">Test approvals and full-term approvals are separate. Approved includes locked sheets; publication is shown under Results. Pending students do not block ready classmates.</p>${data.permissions?.canReviewScores ? '<button type="button" data-academic-batch-review>Batch approve</button>' : ''}</div>` + table('Score Sheet Workflow', rows.scoreSheets, [
@@ -18741,6 +18757,66 @@ function academicScoreTemplateCsv(data = academicManagementData || {}) {
   ].map(quote).join(','))].join('\r\n');
 }
 
+function bindAcademicSubjectUnlock(form) {
+  const picker = form?.querySelector('[data-score-subject-unlock]');
+  const button = picker?.querySelector('[data-confirm-subject-unlock]');
+  if (!button) return;
+  const checked = () => [...picker.querySelectorAll('input:checked:not(:disabled)')];
+  picker.addEventListener('change', () => { button.disabled = form.dataset.scoreDirty === 'true' || !checked().length; });
+  button.addEventListener('click', async () => {
+    const chosen = checked().map(input => academicFind(academicManagementData.scoreSheets, input.value));
+    if (!chosen.length || chosen.some(sheet => !sheet) || form.dataset.scoreDirty === 'true') return;
+    const { classId, armId } = picker.dataset;
+    const { section, sessionId, termId } = academicManagementFilters;
+    const branch = selectedBranchId, user = currentUser;
+    const isCurrent = () => form.isConnected && activeSection === 'academics' && academicManagementView === 'scorebook'
+      && academicManagementTaskViews.scorebook === 'entry' && branch === selectedBranchId && user === currentUser
+      && section === academicManagementFilters.section && sessionId === academicManagementFilters.sessionId && termId === academicManagementFilters.termId;
+    const names = chosen.map(sheet => academicLabel(academicManagementData.subjects, sheet.SubjectId, sheet.SubjectId));
+    const reason = clean(await window.DynamaxDialogs.prompt({
+      title: 'Reactivate selected subjects', message: `${academicLabel(academicManagementData.classes, classId)} / ${academicLabel(academicManagementData.arms, armId)} · ${names.join(', ')}`,
+      label: 'Correction reason (5 to 500 characters)', required: true, maxLength: 500, confirmText: 'Reactivate selected subjects'
+    }));
+    if (!reason || !isCurrent()) return;
+    const status = document.getElementById('academicManagementStatus');
+    if (reason.length < 5 || reason.length > 500) {
+      setStatus(status, 'Enter a correction reason of 5 to 500 characters.', 'bad');
+      return;
+    }
+    await runButtonAction(button, 'Reactivating...', async () => {
+      form.inert = true;
+      try {
+        const result = await academicManagementRequest('reactivateSelectedAcademicScoreEditing', {
+          SchoolSection: section, SessionId: sessionId, TermId: termId, ClassId: classId, ArmId: armId, Reason: reason,
+          Items: chosen.map(({ SheetId, SubjectId, RevisionToken }) => ({ SheetId, SubjectId, RevisionToken }))
+        });
+        if (!isCurrent()) return;
+        const updates = new Map(result.reactivatedSheets.map(sheet => [sheet.SheetId, sheet]));
+        const currentSheet = updates.get(form.elements.SheetId.value);
+        let data = result;
+        if (currentSheet) {
+          try {
+            data = await academicManagementRequest('getAcademicScorebookContext', academicScoreSheetRequestPayload(currentSheet));
+            updates.delete(currentSheet.SheetId);
+          } catch {
+            // Let Enter scores retry the read with editing disabled until it has fresh marks.
+            delete data.scorebookContext;
+            delete data.scorebookSnapshot;
+          }
+        }
+        if (!isCurrent()) return;
+        const grid = form.querySelector('.academic-scorebook-table');
+        const position = { left: grid.scrollLeft, top: grid.scrollTop };
+        renderAcademicManagement({ ...data, scoreSheets: data.scoreSheets.map(row =>
+          updates.has(row.SheetId) ? { ...row, ...updates.get(row.SheetId) } : row) }, result.message);
+        panelEl.querySelector('[data-academic-scorebook] .academic-scorebook-table')?.scrollTo(position);
+      } catch (error) {
+        if (isCurrent()) setStatus(status, error.message || String(error), 'bad');
+      } finally { form.inert = false; }
+    });
+  });
+}
+
 function academicScoreSheetRequestPayload(sheet, extra = {}) {
   return {
     SchoolSection: academicManagementFilters.section,
@@ -20215,6 +20291,7 @@ function bindAcademicManagement() {
     });
   }));
   const scorebookForm = panelEl.querySelector('[data-academic-scorebook]');
+  bindAcademicSubjectUnlock(scorebookForm);
   scorebookForm?.querySelector('[data-academic-scorebook-classroom]')?.addEventListener('change', (event) => {
     selectAcademicScorebookClassroom(event.target.value);
   });
@@ -20232,7 +20309,7 @@ function bindAcademicManagement() {
     const markDirty = event => {
       if (!event.target.matches('[data-academic-score-value],[data-academic-score-state]')) return;
       scorebookForm.dataset.scoreDirty = 'true';
-      scorebookForm.querySelectorAll('[data-academic-lock-scores],[data-academic-submit-midterm],[data-academic-score-status],[data-academic-test-review]').forEach(button => button.disabled = true);
+      scorebookForm.querySelectorAll('[data-academic-lock-scores],[data-academic-submit-midterm],[data-academic-score-status],[data-academic-test-review],[data-confirm-subject-unlock]').forEach(button => button.disabled = true);
       scorebookForm.querySelector('[data-score-action-hint]').textContent = 'Unsaved changes. Save scores before locking or submitting.';
     };
     scorebookForm.addEventListener('input', markDirty);

@@ -6811,6 +6811,59 @@ export async function reactivateAcademicScoreEditing(env, user = {}, input = {})
   };
 }
 
+function scoreReactivationWrites(user, existing, revision, reason, timestamp, action) {
+  const record = { ...existing, Status: 'Draft', ScoreEditingReactivated: true,
+    ScoreEditingReactivatedAt: timestamp, ScoreEditingReactivatedBy: actorName(user),
+    ScoreEditingReactivatedByUsername: actorUsername(user), ScoreEditingReactivationReason: reason,
+    UpdatedAt: timestamp, UpdatedBy: actorName(user) };
+  return [{ collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSheets,
+    documentId: record.SheetId, data: withoutMetadata(record), ...writePrecondition(existing, revision) },
+    auditWrite(user, action, 'scoreSheet', record, reason)];
+}
+
+export async function reactivateSelectedAcademicScoreEditing(env, user = {}, input = {}) {
+  const { scope, state, session, term } = await academicOperationalContext(env, user, input, 'canManageScoreCorrections', {
+    stateKeys: ['sessions', 'terms', 'classes', 'arms', 'scoreSheets'],
+    scoreReadScope: { WorkspaceRead: true, ClassId: input.ClassId, SessionId: input.SessionId, TermId: input.TermId }
+  });
+  const schoolClass = assertReference(findById(state.classes, input.ClassId), 'Choose an active class.');
+  const arm = assertReference(findById(state.arms, input.ArmId), 'Choose an active classroom arm.');
+  if (effectiveAcademicSection(schoolClass, scope) !== scope.section || arm.ClassId !== schoolClass.ClassId) {
+    throw failure('Choose a classroom in this school section.', 403);
+  }
+  const reason = clean(input.Reason);
+  if (reason.length < 5 || reason.length > 500) throw failure('Enter a correction reason of 5 to 500 characters.');
+  if (!Array.isArray(input.Items) || !input.Items.length) throw failure('Select at least one subject.');
+  const available = new Map(state.scoreSheets.filter(sheet => sheet.BranchId === scope.branchId
+    && effectiveAcademicSection(sheet, scope) === scope.section && sheet.SessionId === session.SessionId && sheet.TermId === term.TermId
+    && sheet.ClassId === schoolClass.ClassId && sheet.ArmId === arm.ArmId && ACADEMIC_SCORE_SHEET_STATUSES.includes(sheet.Status))
+    .map(sheet => [sheet.SheetId, sheet]));
+  const selected = new Set(), writes = [], updates = [];
+  const timestamp = nowIso();
+  for (const item of input.Items) {
+    const sheet = available.get(clean(item?.SheetId));
+    if (!sheet || !sheet.SubjectId || sheet.SubjectId !== clean(item?.SubjectId)) {
+      throw failure('A selected subject does not have an available scorebook in this classroom and period.', 409);
+    }
+    if (selected.has(sheet.SheetId)) throw failure('A scorebook was selected twice.');
+    selected.add(sheet.SheetId);
+    if (sheet.Status === 'Draft' && sheet.ScoreEditingReactivated === true) {
+      updates.push(publicRecord(sheet));
+      continue;
+    }
+    const [write, audit] = scoreReactivationWrites(user, sheet, item.RevisionToken, reason, timestamp, 'REACTIVATE_SCORE_EDITING');
+    writes.push(write, audit);
+    updates.push(publicRecord(write.data));
+  }
+  const commit = await commitAcademicBatch(env, writes, 'A selected scorebook changed. Refresh the scorebooks and try again.',
+    { allowLargeAtomicBatch: true });
+  const revisions = new Map();
+  for (let i = 0; i < writes.length; i += 2) revisions.set(writes[i].documentId, commit.writeResults[i].updateTime);
+  for (const sheet of updates) if (revisions.has(sheet.SheetId)) sheet.RevisionToken = revisions.get(sheet.SheetId);
+  return { ok: true, partialAcademicManagement: true, reactivatedSheets: updates,
+    message: `${schoolClass.Name} / ${arm.Name}: ${revisions.size} reopened, ${updates.length - revisions.size} already open.` };
+}
+
 export async function reactivateAcademicClassScoreEditing(env, user = {}, input = {}) {
   const { scope, state, session, term } = await academicOperationalContext(env, user, input, 'canManageScoreCorrections', {
     stateKeys: ['sessions', 'terms', 'classes', 'scoreSheets']
@@ -6826,18 +6879,7 @@ export async function reactivateAcademicClassScoreEditing(env, user = {}, input 
   if (!sheets.length) throw failure('This class has no saved scorebooks in the selected period.', 409, 'ACADEMIC_SCORE_SHEET_EMPTY');
   const timestamp = nowIso();
   const pending = sheets.filter(sheet => !(sheet.Status === 'Draft' && sheet.ScoreEditingReactivated === true));
-  const writes = pending.flatMap(existing => {
-    // Metadata only: keep the complete assessment snapshot and never read or
-    // rewrite student marks, CBT answers, provenance or published results.
-    const record = { ...existing, Status: 'Draft', ScoreEditingReactivated: true,
-      ScoreEditingReactivatedAt: timestamp, ScoreEditingReactivatedBy: actorName(user),
-      ScoreEditingReactivatedByUsername: actorUsername(user), ScoreEditingReactivationReason: reason,
-      UpdatedAt: timestamp, UpdatedBy: actorName(user) };
-    return [{ collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSheets,
-      documentId: record.SheetId, data: withoutMetadata(record),
-      ...writePrecondition(existing, existing.__updateTime) },
-    auditWrite(user, 'REACTIVATE_CLASS_SCORE_EDITING', 'scoreSheet', record, reason)];
-  });
+  const writes = pending.flatMap(sheet => scoreReactivationWrites(user, sheet, sheet.__updateTime, reason, timestamp, 'REACTIVATE_CLASS_SCORE_EDITING'));
   // One atomic commit, including every audit entry. A concurrent save rejects
   // the whole operation instead of leaving some arms open and others locked.
   await commitAcademicBatch(env, writes,
@@ -10550,6 +10592,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
   if (['applyactiveacademicscorelayout', 'applyactivescorelayout'].includes(action)) return applyActiveAcademicScoreLayout(env, user, input);
   if (['reactivateacademicscoreediting', 'reactivatescoreediting'].includes(action)) return reactivateAcademicScoreEditing(env, user, input);
   if (action === 'reactivateacademicclassscoreediting') return reactivateAcademicClassScoreEditing(env, user, input);
+  if (action === 'reactivateselectedacademicscoreediting') return reactivateSelectedAcademicScoreEditing(env, user, input);
   if (['changeacademicscoresheetstatus', 'changescoresheetstatus'].includes(action)) return changeAcademicScoreSheetStatus(env, user, input);
   if (action === 'batchreviewacademicscores') return batchReviewAcademicScores(env, user, input);
   if (['previewacademicscoreimport', 'previewscoresheetimport'].includes(action)) return previewAcademicScoreImport(env, user, input);

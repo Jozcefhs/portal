@@ -4,7 +4,7 @@ import vm from './helpers/module-policy-vm.mjs';
 import { readFile } from 'node:fs/promises';
 import { academicAssessmentScheme, academicEffectiveScoreSources, academicScoreSourceIssues,
   calculateAcademicStudentScore, validateAcademicScoreImport } from '../functions/lib/academic-scorebook.js';
-import { reactivateAcademicClassScoreEditing, academicLockedScoreChanges,
+import { reactivateAcademicClassScoreEditing, reactivateSelectedAcademicScoreEditing, academicLockedScoreChanges,
   academicManualScoreCorrection } from '../functions/lib/academic-management.js';
 
 const source = await readFile(new URL('../functions/lib/academic-management.js', import.meta.url), 'utf8');
@@ -117,11 +117,16 @@ function harness(sheets, commitError) {
   const ctx = vm.createContext({ clean, lower, failure,
     academicOperationalContext: async (_env, _user, input, capability, options) => {
       assert.equal(capability, 'canManageScoreCorrections');
-      assert.deepEqual(plain(options.stateKeys), ['sessions', 'terms', 'classes', 'scoreSheets']);
+      assert.deepEqual(plain(options.stateKeys), options.scoreReadScope
+        ? ['sessions', 'terms', 'classes', 'arms', 'scoreSheets'] : ['sessions', 'terms', 'classes', 'scoreSheets']);
+      if (options.scoreReadScope) assert.deepEqual(plain(options.scoreReadScope), {
+        WorkspaceRead: true, ClassId: input.ClassId, SessionId: input.SessionId, TermId: input.TermId });
       return { scope: { branchId: 'b', section: 'secondary' }, session: { SessionId: 's' }, term: { TermId: 't' },
-        state: { scoreSheets: sheets, classes: [{ ClassId: 'g7', Name: 'Grade 7', SchoolSection: 'secondary' }] } };
+        state: { scoreSheets: sheets, arms: [{ ArmId: 'a', ClassId: 'g7', Name: 'Merit' }, { ArmId: 'other', ClassId: 'g8' }],
+          classes: [{ ClassId: 'g7', Name: 'Grade 7', SchoolSection: 'secondary' }] } };
     },
-    findById: (rows, id) => rows.find(row => row.ClassId === id),
+    findById: (rows, id) => rows.find(row => (row.ArmId || row.ClassId) === id),
+    recordId: row => row.RecordId,
     assertReference: record => { if (!record) throw failure('Class forbidden', 403); return record; },
     ACADEMIC_SCORE_SHEET_STATUSES: ['Draft', 'Submitted', 'Approved', 'Locked'],
     ACADEMIC_MANAGEMENT_COLLECTIONS: { scoreSheets: 'sheets' },
@@ -132,11 +137,57 @@ function harness(sheets, commitError) {
       assert.equal(options.allowLargeAtomicBatch, true);
       if (commitError) throw commitError;
       writes.push(...batch);
+      return { writeResults: batch.map(row => ({ updateTime: 'saved-' + row.documentId })) };
     }
   });
-  for (const name of ['writePrecondition', 'commitAcademicBatch', 'reactivateAcademicClassScoreEditing']) vm.runInContext(functionSource(name), ctx);
-  return { run: input => ctx.reactivateAcademicClassScoreEditing({}, {}, { ...period, Reason: 'Verified correction', ...input }), writes };
+  for (const name of ['writePrecondition', 'commitAcademicBatch', 'scoreReactivationWrites', 'publicRecord', 'effectiveAcademicSection',
+    'reactivateAcademicClassScoreEditing', 'reactivateSelectedAcademicScoreEditing']) vm.runInContext(functionSource(name), ctx);
+  return { run: input => ctx.reactivateAcademicClassScoreEditing({}, {}, { ...period, Reason: 'Verified correction', ...input }),
+    selected: input => ctx.reactivateSelectedAcademicScoreEditing({}, {}, { ...period, ArmId: 'a', Reason: 'Verified correction', ...input }), writes };
 }
+
+const selectSheet = row => ({ SheetId: row.SheetId, SubjectId: row.SubjectId, RevisionToken: row.__updateTime });
+test('one reason reopens just two selected subject sheets and preserves their marks and assessment scheme', async () => {
+  const rows = [sheet('math'), sheet('english', { SubjectId: 'eng' }), sheet('music', { SubjectId: 'music' }),
+    sheet('other-math', { ArmId: 'other' }), sheet('open', { SubjectId: 'art', Status: 'Draft', ScoreEditingReactivated: true })];
+  const f = harness(rows);
+  const Items = [rows[0], rows[1], rows[4]].map(selectSheet);
+  const result = await f.selected({ Items });
+  assert.deepEqual(f.writes.filter(w => w.collectionPath === 'audit').map(w => [w.data.SheetId, w.data.reason]),
+    [['math', 'Verified correction'], ['english', 'Verified correction']]);
+  assert.deepEqual(f.writes.map(w => w.collectionPath), ['sheets', 'audit', 'sheets', 'audit']);
+  assert.deepEqual(plain(result.reactivatedSheets).map(s => [s.SheetId, s.Status, s.RevisionToken]),
+    [['math', 'Draft', 'saved-math'], ['english', 'Draft', 'saved-english'], ['open', 'Draft', 'revision-open']]);
+  for (const w of f.writes.filter(w => w.collectionPath === 'sheets')) {
+    assert.equal(w.updateTime, 'revision-' + w.documentId);
+    assert.deepEqual(w.data.AssessmentComponents, snapshot.Components);
+    assert.equal(w.data.ScoreEditingReactivationReason, 'Verified correction');
+    assert.equal(w.data.EnteredCount, 40);
+    Object.assign(rows.find(row => row.SheetId === w.documentId), w.data, { __updateTime: 'saved-' + w.documentId });
+  }
+  const retry = harness(rows);
+  assert.match((await retry.selected({ Items })).message, /0 reopened, 3 already open/);
+  assert.equal(retry.writes.length, 0);
+});
+
+test('selected subject unlock rejects a mixed, stale or invalid selection atomically', async () => {
+  const one = sheet('one'), two = sheet('two', { SubjectId: 'eng' });
+  for (const patch of [{ ArmId: 'other' }, { ClassId: 'g8' }, { BranchId: 'other' }, { SchoolSection: 'primary' },
+    { SessionId: 'old' }, { TermId: 'other' }, { Status: 'Archived' }]) {
+    const f = harness([one, { ...two, ...patch }]);
+    await assert.rejects(f.selected({ Items: [selectSheet(one), selectSheet(two)] }));
+    assert.equal(f.writes.length, 0);
+  }
+  const Items = [selectSheet(one), selectSheet(two)];
+  for (const input of [{}, { Items: [] }, { Items: [Items[0], Items[0]] }, { Items, Reason: 'x' }, { Items, ArmId: 'other' },
+    { Items: [Items[0], { ...Items[1], SubjectId: 'wrong' }] }, { Items: [Items[0], { ...Items[1], RevisionToken: 'stale' }] }]) {
+    const f = harness([one, two]); await assert.rejects(f.selected(input)); assert.equal(f.writes.length, 0);
+  }
+  const conflict = harness([one, two], { status: 412 });
+  await assert.rejects(conflict.selected({ Items }), { code: 'ACADEMIC_WRITE_CONFLICT' });
+  assert.equal(conflict.writes.length, 0);
+  await assert.rejects(reactivateSelectedAcademicScoreEditing({}, { role: 'Teacher', username: 'teacher' }, period), e => e.status === 403);
+});
 
 test('class reactivation updates metadata across all arms/subjects, not scores or other classes/periods/branches', async () => {
   const sheets = [sheet('one'), sheet('two', { ArmId: 'b', SubjectId: 'english', Status: 'Submitted' }),
