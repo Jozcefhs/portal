@@ -1,8 +1,8 @@
 {
-  "version": "3.1.86",
+  "version": "3.1.87",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.86.exe",
-  "sha256": "1c81c666986d12552e2ed2a33826bf0f88fb3d7c28a5d80379d52ee42ae81745",
-  "notes": "Interrupted CBT sessions from a previous school day release automatically. Invigilators can set the device recovery delay and see the full selected-session count. Includes the signed Android student app 0.3.0."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.87.exe",
+  "sha256": "5d29cf7a304c6f2349508ce9a741b2773aba5b28e49c833e94a2578f11741d33",
+  "notes": "Includes the tablet-tested Student CBT 0.4.0 with Wi-Fi recovery during pinned exams and the familiar student interface. Download from the school CBT sign-in page. To migrate from 0.3.0, confirm active papers are submitted before uninstalling the old app."
 }
