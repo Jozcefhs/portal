@@ -34,7 +34,7 @@ import { readBranchClassCatalogueRevision, branchClassCatalogueRevisionWrite, br
 import { assertStudentCanHaveActiveMembership, studentStatusChanged } from './student-academic-status.js';
 import { staffRecordMatchesEdition } from './records-desk.js';
 import { createNotification } from './notifications.js';
-import { normalizeSchoolCalendar, schoolCalendarDayIsOpen, schoolCalendarSummary } from './academic-school-calendar.js';
+import { classroomAttendanceDays, normalizeSchoolCalendar, schoolCalendarDayIsOpen, schoolCalendarSummary } from './academic-school-calendar.js';
 import {academicComponentReviews, academicComponentReviewTransition} from './academic-component-review.js';
 import {
   advanceAcademicTimetableGeneration, buildAcademicGenerationProblem,
@@ -10460,6 +10460,47 @@ export async function revokeAcademicResultClearance(env, user = {}, input = {}) 
   return { ...response, message: `Result clearance revoked for ${record.StudentRef}.` };
 }
 
+async function getClassAttendanceDays(env, user, input) {
+  const permissions = requireCapability(user, 'canMarkAttendance');
+  const scope = await academicScope(env, user, input, { requireSection: true });
+  const { SessionId, TermId, ClassId, ArmId } = input;
+  if (![SessionId, TermId, ClassId, ArmId].every(id => typeof id === 'string' && clean(id))) {
+    throw failure('Select a term and classroom before checking attendance days.');
+  }
+  if (!permissions.canManageTimetables) {
+    const state = await loadScopedAcademicState(env, scope, ['teacherAllocations'], {
+      ClassroomRegisterTeacher: actorUsername(user), SessionId, TermId
+    });
+    if (!academicAttendanceAuthority(user, state, {SessionId, TermId, ClassId, ArmId, Mode:'Daily'}, permissions)) {
+      throw failure('Only the assigned form or assistant teacher can open this class register.', 403);
+    }
+  }
+  const readTime = nowIso();
+  const filters = Object.entries({ BranchId:scope.branchId, SessionId, TermId, ClassId, ArmId })
+    .map(([field, value]) => ({ field, op:'==', value }));
+  const daily = [...filters, {field:'Mode', op:'==', value:'Daily'}];
+  const collection = ACADEMIC_MANAGEMENT_COLLECTIONS;
+  if (input.AttendanceDate) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.AttendanceDate)) throw failure('Select a valid register date.');
+    const records = scopedAcademicRows(await queryCollectionPages(env, collection.studentAttendance, {
+      filters:[...daily, {field:'AttendanceDate', op:'==', value:input.AttendanceDate}], readTime
+    }), scope);
+    return { ok:true, records:records.map(withoutMetadata) };
+  }
+  const [state, memberships, saved] = await Promise.all([
+    loadScopedAcademicState(env, scope, ['terms', 'schoolCalendars'], {WorkspaceRead:true, SessionId, TermId}),
+    queryCollectionPages(env, collection.studentMemberships, {filters, readTime}),
+    queryCollectionPages(env, collection.studentAttendance, {filters:daily, readTime, maxRows:50000,
+      select:['SchoolSection','AttendanceDate','StudentRef','Status']})
+  ]);
+  const term = state.terms.find(row => row.SessionId === SessionId && row.TermId === TermId);
+  if (!term) throw failure('The selected term is unavailable.');
+  const calendar = state.schoolCalendars.find(row => row.SessionId === SessionId && row.TermId === TermId);
+  const roster = await academicOperationalStudentRoster(env, scope, state, scopedAcademicRows(memberships, scope).filter(statusActive));
+  const todayWAT = new Date(Date.parse(readTime) + 3600000).toISOString().slice(0, 10);
+  return { ok:true, ...classroomAttendanceDays(term, calendar, roster, scopedAcademicRows(saved, scope), todayWAT) };
+}
+
 async function getIndividualPresence(env, user, input, directory) {
   const permissions = requireCapability(user, 'enabled');
   if (permissions.financeView) throw failure('Your role cannot view the class register.', 403);
@@ -10511,6 +10552,7 @@ async function getIndividualPresence(env, user, input, directory) {
 
 export async function handleAcademicManagementAction(env, user = {}, input = {}) {
   const action = lower(input.action || input.Action).replace(/[^a-z]/g, '');
+  if (action === 'getclassattendancedays') return getClassAttendanceDays(env, user, input);
   if (['getpresencepupils','getpupilpresence'].includes(action)) {
     return getIndividualPresence(env, user, input, action === 'getpresencepupils');
   }

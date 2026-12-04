@@ -153,3 +153,10 @@ html[data-theme="dark"] [data-academic-class-score-register] .class-score-regist
     box-shadow: none;
   }
 }
+.academic-attendance-days[open] { width: min(36rem, 94vw); box-sizing: border-box; }
+.academic-attendance-days [data-filters] { display: flex; flex-wrap: wrap; gap: .4rem; }
+.academic-attendance-days button[aria-pressed="false"] { background: transparent; color: inherit; border: 1px solid #8197aa; }
+.academic-attendance-days [data-days] { list-style: none; margin: .75rem 0 0; padding: 0; max-height: 52vh; overflow-y: auto; }
+.academic-attendance-days li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .5rem 0; border-top: 1px solid #acbdcc; }
+.academic-attendance-days li small { display: block; }
+.academic-attendance-days li button { flex-shrink: 0; }

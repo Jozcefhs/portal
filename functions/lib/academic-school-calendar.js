@@ -102,3 +102,24 @@ export function schoolCalendarSummary(term, calendar, today = new Date().toISOSt
     AddedOpenDates: (calendar?.Exceptions || []).filter((row) => row.Status === 'Open').length
   };
 }
+
+export function classroomAttendanceDays(term, calendar, roster, records, throughDate) {
+  const first = dateTime(schoolCalendarDate(term.StartDate, 'term start date'));
+  const last = dateTime(schoolCalendarDate(term.EndDate, 'term end date'));
+  if (last < first || last - first > 730 * 86400000) throw calendarError('Check the dates of the selected term.');
+  const end = Math.min(last, dateTime(schoolCalendarDate(throughDate)));
+  const pupils = new Set(roster.map(row => clean(row.StudentRef).toLowerCase()).filter(Boolean));
+  const marks = new Map();
+  for (const row of records) {
+    const pupil = clean(row.StudentRef).toLowerCase();
+    if (!pupils.has(pupil) || !row.Status) continue;
+    if (!marks.has(row.AttendanceDate)) marks.set(row.AttendanceDate, new Set());
+    marks.get(row.AttendanceDate).add(pupil);
+  }
+  const days = [];
+  for (let time = end; time >= first; time -= 86400000) {
+    const date = new Date(time).toISOString().slice(0, 10);
+    if (schoolCalendarDayIsOpen(calendar, date)) days.push({ date, marked: marks.get(date)?.size || 0 });
+  }
+  return { days, pupilCount: pupils.size, calendarConfigured: Boolean(calendar) };
+}

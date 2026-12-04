@@ -15910,7 +15910,7 @@ function academicTimetableWorkspace(data, rows) {
 
 const ACADEMIC_ATTENDANCE_DRAFT_PREFIX = 'dynamax:academic-attendance-draft:v1:';
 
-function academicAttendanceLocalDraftKey(form) {
+function academicAttendanceLocalDraftKey(form, date = form?.elements.AttendanceDate?.value) {
   if (!form) return '';
   const classroomId = clean(form.elements.ClassroomId?.value);
   const mode = clean(form.elements.Mode?.value || 'Daily');
@@ -15918,7 +15918,7 @@ function academicAttendanceLocalDraftKey(form) {
     : mode === 'Subject' ? clean(form.elements.SubjectId?.value) : 'daily';
   return `${ACADEMIC_ATTENDANCE_DRAFT_PREFIX}${[
     clean(currentUser?.username).toLowerCase(), clean(selectedBranchId).toLowerCase(), clean(academicManagementFilters.section).toLowerCase(),
-    clean(form.elements.SessionId?.value), clean(form.elements.TermId?.value), clean(form.elements.AttendanceDate?.value),
+    clean(form.elements.SessionId?.value), clean(form.elements.TermId?.value), clean(date),
     classroomId, mode.toLowerCase(), sourceId
   ].map((value) => encodeURIComponent(value || '-')).join(':')}`;
 }
@@ -15937,7 +15937,7 @@ function saveAcademicAttendanceLocalDraft(form) {
   const entries = academicAttendanceDraftEntries(form);
   if (!key || !entries.length) return false;
   try {
-    localStorage.setItem(key, JSON.stringify({ savedAt: new Date().toISOString(), entries }));
+    localStorage.setItem(key, JSON.stringify({ savedAt: new Date().toISOString(), entries, correctionReason: form.elements.CorrectionReason?.value || '' }));
     const status = form.querySelector('[data-academic-attendance-draft-status]');
     if (status) status.textContent = `Offline draft saved on this device at ${DynamaxTime.formatTime(new Date())}.`;
     return true;
@@ -15954,6 +15954,7 @@ function restoreAcademicAttendanceLocalDraft(form) {
   try {
     const draft = JSON.parse(localStorage.getItem(key) || 'null');
     if (!draft?.entries?.length) return false;
+    if (form.elements.CorrectionReason) form.elements.CorrectionReason.value = draft.correctionReason || '';
     const byStudent = new Map(draft.entries.map((row) => [clean(row.StudentRef).toLowerCase(), row]));
     form.querySelectorAll('[data-academic-attendance-student]').forEach((row) => {
       const saved = byStudent.get(clean(row.dataset.studentRef).toLowerCase());
@@ -16150,6 +16151,7 @@ function academicAttendanceWorkspace(data, rows, presenceOnly = false) {
       <label>Classroom<select name="ClassroomId" data-academic-attendance-classroom required>${academicSelectOptions(classrooms, selectedArm?.ArmId, classroomLabel, 'Choose classroom')}</select></label>
       ${presenceOnly ? '<input type="hidden" name="Mode" value="Daily">' : `<label>Lesson register<select name="Mode" data-academic-attendance-filter><option${mode === 'Period' ? ' selected' : ''}>Period</option><option${mode === 'Subject' ? ' selected' : ''}>Subject</option></select></label>`}
       ${sourceControl}
+      ${presenceOnly && selectedArm ? '<button type="button" class="secondary" data-academic-attendance-days>Attendance days</button>' : ''}
     </div>
     ${attendanceDayOpen ? '' : `<p class="status bad">${escapeHtml(academicAttendanceDraft.date)} is a closed school day${attendanceClosure?.Reason ? `: ${escapeHtml(attendanceClosure.Reason)}` : '.'} Attendance cannot be marked until the school calendar is changed.</p>`}
     <div class="academic-attendance-bulk-actions"><button type="button" class="secondary" data-academic-attendance-all="Present">Mark all Present</button><button type="button" class="secondary" data-academic-attendance-all="Absent">Mark all Absent</button><span data-academic-attendance-summary></span></div>
@@ -20281,6 +20283,40 @@ function bindAcademicManagement() {
     if (summary) summary.textContent = ['Present', 'Absent', 'Late', 'Excused', 'Left Early'].filter((key) => counts[key]).map((key) => `${counts[key]} ${key.toLowerCase()}`).join(' · ');
   };
   restoreAcademicAttendanceLocalDraft(attendanceForm);
+  attendanceForm?.querySelector('[data-academic-attendance-days]')?.addEventListener('click', async event => {
+    const trigger = event.currentTarget;
+    trigger.disabled = true;
+    try {
+      const { openAttendanceDays } = await import('./academic-attendance-days.js');
+      if (!attendanceForm.isConnected) return;
+      const { SchoolSection, SessionId, TermId } = Object.fromEntries(new FormData(attendanceForm));
+      const { classId:ClassId, armId:ArmId } = academicAttendanceDraft;
+      const branch = selectedBranchId;
+      const scope = { SchoolSection, SessionId, TermId, ClassId, ArmId };
+      const isCurrent = () => attendanceForm.isConnected && branch === selectedBranchId && ArmId === academicAttendanceDraft.armId;
+      const read = (extra, signal) => academicManagementRequest('getClassAttendanceDays', { ...scope, ...extra }, { signal });
+      openAttendanceDays({
+        classroom: attendanceForm.elements.ClassroomId.selectedOptions[0].textContent,
+        isCurrent, load: signal => read({}, signal),
+        hasDraft: date => {
+          try { return Boolean(localStorage.getItem(academicAttendanceLocalDraftKey(attendanceForm, date))); }
+          catch { return false; }
+        },
+        openDate: async (date, signal) => {
+          const { records } = await read({ AttendanceDate:date }, signal);
+          if (signal.aborted || !isCurrent()) return;
+          const old = academicManagementData.studentAttendance || [];
+          const replace = new Set(academicCurrentRows().studentAttendance.filter(row => row.ClassId === ClassId &&
+            row.ArmId === ArmId && row.Mode === 'Daily' && row.AttendanceDate === date));
+          academicManagementData.studentAttendance = [...old.filter(row => !replace.has(row)), ...records];
+          attendanceForm.elements.AttendanceDate.value = date;
+          attendanceForm.elements.AttendanceDate.dispatchEvent(new Event('change', { bubbles:true }));
+          panelEl.querySelector('[data-academic-attendance-register] [name=AttendanceDate]')?.focus();
+        }
+      });
+    } catch (error) { setStatus(document.getElementById('academicManagementStatus'), error.message || 'Could not open attendance days.', 'bad'); }
+    finally { trigger.disabled = false; }
+  });
   attendanceForm?.querySelector('[data-academic-attendance-classroom]')?.addEventListener('change', (event) => {
     const arm = academicFind(academicManagementData?.arms || [], event.target.value);
     academicAttendanceDraft.classId = clean(arm?.ClassId);
@@ -20307,7 +20343,7 @@ function bindAcademicManagement() {
     saveAcademicAttendanceLocalDraft(attendanceForm);
   }));
   attendanceForm?.addEventListener('input', (event) => {
-    if (!event.target.matches('[data-academic-attendance-minutes], [data-academic-attendance-note]')) return;
+    if (!event.target.matches('[data-academic-attendance-minutes], [data-academic-attendance-note], [name="CorrectionReason"]')) return;
     saveAcademicAttendanceLocalDraft(attendanceForm);
   });
   attendanceForm?.addEventListener('change', (event) => {

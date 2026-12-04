@@ -60,6 +60,7 @@
     '/api/staff-meetings': ['bootstrap', 'setup', 'list', 'report'],
     '/api/staff-session': ['activity'],
     '/api/staff-academics': [
+      'getclassattendancedays',
       'getacademicsubmissionsettings', 'listacademicsubmissions', 'getacademicreviewarmsummary', 'getacademicduplicatescorereview',
       'openscorebook', 'getacademicclassscoreregister', 'getacademicclassroomscoreregister', 'getacademicauditlog', 'getacademicdiary',
       'previewacademictimetablegeneration', 'previewacademictimetablecopy', 'previewtimetablecopy',
