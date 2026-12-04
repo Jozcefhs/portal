@@ -46,15 +46,16 @@ test('offline attendance drafts still restore by student reference after rows ar
     dataset: { studentRef: StudentRef }, fields: {},
     querySelector(selector) { return this.fields[selector] ||= {}; }
   }));
-  const form = { querySelectorAll: () => sorted, querySelector: () => ({}) };
+  const form = { elements:{CorrectionReason:{value:''}}, querySelectorAll: () => sorted, querySelector: () => ({}) };
   const restored = runInNewContext(`(${extractFunction('restoreAcademicAttendanceLocalDraft')})(form)`, {
     form, academicAttendanceLocalDraftKey: () => 'draft', clean: value => String(value ?? '').trim(),
-    localStorage: { getItem: () => JSON.stringify({ entries: [
+    localStorage: { getItem: () => JSON.stringify({ correctionReason:'Teacher verified the register',entries: [
       { StudentRef: 'TEST/10', Status: 'Absent', Note: 'Away' },
       { StudentRef: 'test/3', Status: 'Late', MinutesLate: 7 }
     ] }) }, DynamaxTime: { formatDateTime: () => '' }
   });
   assert.equal(restored, true);
+  assert.equal(form.elements.CorrectionReason.value,'Teacher verified the register');
   assert.equal(sorted[1].fields['[data-academic-attendance-status]'].value, 'Late');
   assert.equal(sorted[1].fields['[data-academic-attendance-minutes]'].value, 7);
   assert.equal(sorted[2].fields['[data-academic-attendance-status]'].value, 'Absent');

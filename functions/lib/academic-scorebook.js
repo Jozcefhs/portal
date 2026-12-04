@@ -81,7 +81,7 @@ export function academicEffectiveScoreSources(snapshot, active) {
   if (!active?.Ready) return snapshot;
   return { ...snapshot, Components: snapshot.Components.map(component => {
     const next = correspondingComponent(component, active.Components || []);
-    if (!next || lower(next.SourceMode || 'any') !== 'any') return component;
+    if (!next || lower(next.Id) !== lower(component.Id) || lower(next.SourceMode || 'any') !== 'any') return component;
     return { ...component, SourceMode: 'any', ScoreParts: (component.ScoreParts || []).map(part => ({ ...part, SourceMode: 'any' })) };
   }) };
 }

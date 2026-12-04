@@ -34,10 +34,11 @@ test('explicit all-classes choice does not query a literal asterisk class', asyn
 
 test('navigation with no visible submit controls requests no deadline settings', async () => {
   const calls=[];
-  const context=vm.createContext({academicManagementFilters:{sessionId:'s',termId:'t'},
+  let stopped=false;
+  const context=vm.createContext({stopScorebookDeadlineWatch:()=>{stopped=true;},academicManagementFilters:{sessionId:'s',termId:'t'},
     panelEl:{querySelectorAll:()=>[]},academicManagementRequest:async action=>calls.push(action)});
   vm.runInContext(admin.match(/async function updateAcademicDeadlineButtons\([\s\S]*?\n}/)[0],context);
-  await context.updateAcademicDeadlineButtons(); assert.deepEqual(calls,[]);
+  await context.updateAcademicDeadlineButtons(); assert.deepEqual(calls,[]); assert.equal(stopped,true);
 });
 
 function fixture() {
