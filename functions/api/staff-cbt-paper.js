@@ -10,6 +10,8 @@ import {
   validateAcademicCbtPaper
 } from '../lib/academic-cbt-papers.js';
 import {
+  academicWebActor,
+  previewAcademicCbtPaper,
   saveAcademicCbtTest,
   validateAcademicCbtTestInput
 } from '../lib/academic-management.js';
@@ -193,9 +195,22 @@ async function handleRequest(context) {
   }
 }
 
-export function onRequestGet() {
-  return Response.json({ ok: false, message: 'Method not allowed.' }, {
-    status: 405,
-    headers: { Allow: 'POST', 'Cache-Control': 'no-store' }
-  });
+export async function onRequestGet({ env, request }) {
+  const headers = { 'Cache-Control': 'private, no-store' };
+  try {
+    if (requiredDeploymentIdentity(env).edition !== 'school') throw failure('CBT is available only in the School edition.', 404);
+    const user = academicWebActor(await requireStaffSession(env, request));
+    const query = new URL(request.url).searchParams;
+    const file = await previewAcademicCbtPaper(env, user, {
+      BranchId: query.get('branch'), SchoolSection: query.get('section'), CbtTestId: query.get('test'),
+      Paper: query.get('paper'), Page: query.get('page'), Revision: query.get('revision')
+    });
+    return new Response(file.bytes, { headers: {
+      ...headers, 'Content-Type': file.mimeType, 'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': "inline; filename*=UTF-8''" + encodeURIComponent(file.fileName)
+    } });
+  } catch (error) {
+    return Response.json({ ok: false, message: error.message || 'The saved paper could not be opened.' },
+      { status: error.status || 500, headers });
+  }
 }

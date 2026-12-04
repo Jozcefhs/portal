@@ -17604,7 +17604,7 @@ function academicCbtPaperPreviewMarkup(files = [], options = {}) {
   const previewKey = options.previewKey || 'previewUrls';
   const paperLabel = options.paperLabel || 'Question paper';
   clearAcademicCbtPreviewUrls(previewKey);
-  if (!files.length) return '';
+  if (!files.length) return academicCbtSavedPaperOptions(options.record, options.paperType || 'objective', true);
   return files.map((file, index) => {
     const url = URL.createObjectURL(file);
     academicCbtDraft[previewKey].push(url);
@@ -17615,6 +17615,59 @@ function academicCbtPaperPreviewMarkup(files = [], options = {}) {
       ? `<object data="${escapeHtml(url)}" type="application/pdf" aria-label="Preview of ${name}"><a href="${escapeHtml(url)}" target="_blank" rel="noopener">Open PDF preview</a></object>`
       : `<img src="${escapeHtml(url)}" alt="${label}: ${name}">`}</figure>`;
   }).join('');
+}
+
+function academicCbtSavedPaperOptions(record, paperType, inline = false) {
+  if (!record || record.CloudPaperRemovedAt || record.CancelledAfterIssue || record.Status === 'Superseded') return '';
+  const prefix = paperType === 'theory' ? 'TheoryPaper' : 'Paper';
+  const label = paperType === 'theory' ? 'Theory paper' : (record.PaperMode === 'split' ? 'Objective paper' : 'Question paper');
+  const files = record[prefix + 'Files']?.length ? record[prefix + 'Files']
+    : [{ Url: record[prefix + 'Url'], FileName: record[prefix + 'FileName'] }];
+  return files.map((file, index) => {
+    if (!clean(file?.Url || file?.PaperUrl)) return '';
+    const name = clean(file.FileName || file.PaperFileName) || label;
+    const params = new URLSearchParams({
+      test: record.CbtTestId, branch: record.BranchId || selectedBranchId,
+      section: record.SchoolSection || academicManagementFilters.section,
+      paper: paperType, page: String(index + 1), revision: clean(record.PackageRevision)
+    });
+    const url = escapeHtml('/api/staff-cbt-paper?' + params);
+    const title = escapeHtml(label + (files.length > 1 ? ' · Page ' + (index + 1) : ''));
+    if (!inline) return `<button type="button" class="secondary" data-academic-saved-file data-protected-file="${url}" data-file-mode="view" data-file-name="${escapeHtml(name)}" title="${escapeHtml(name)}">${title}</button>`;
+    return `<figure class="academic-cbt-paper-preview-page"><figcaption><strong>${title}</strong><span>${escapeHtml(name)}</span></figcaption>
+      <button type="button" class="secondary" data-academic-inline-paper="${url}" data-paper-type="${paperType}">Preview saved paper</button><div aria-live="polite"></div></figure>`;
+  }).join('');
+}
+
+async function showAcademicCbtSavedPaper(button) {
+  const holder = button.nextElementSibling;
+  button.disabled = true;
+  holder.textContent = 'Opening saved paper…';
+  try {
+    const response = await staffFetch(button.dataset.academicInlinePaper, { credentials: 'same-origin', cache: 'no-store' });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).message || 'The saved paper could not be opened.');
+    const blob = await response.blob();
+    if (!['application/pdf', 'image/png', 'image/jpeg'].includes(blob.type)) throw new Error('The server did not return a question paper. Refresh the register and try again.');
+    if (!button.isConnected) return;
+    const url = URL.createObjectURL(blob);
+    academicCbtDraft[button.dataset.paperType === 'theory' ? 'theoryPreviewUrls' : 'previewUrls'].push(url);
+    const name = button.closest('figure').querySelector('figcaption span').textContent;
+    const pdf = blob.type === 'application/pdf';
+    const preview = document.createElement(pdf ? 'object' : 'img');
+    if (pdf) { preview.type = blob.type; preview.data = url; preview.setAttribute('aria-label', name); }
+    else { preview.src = url; preview.alt = name; }
+    const open = document.createElement('a');
+    open.href = url;
+    open.target = '_blank';
+    open.rel = 'noopener';
+    open.textContent = 'Open in a new tab';
+    holder.replaceChildren(open, preview);
+    button.hidden = true;
+  } catch (error) {
+    holder.textContent = error.message || 'The saved paper could not be opened.';
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function academicCbtContexts(data, rows) {
@@ -17709,6 +17762,7 @@ function academicCbtWorkspace(data, rows) {
   const answered = academicCbtDraft.answerKey.filter((answer, index) => index < questionCount && options.includes(answer)).length;
   const scheduleReady = contexts.length && components.length;
   const editing = Boolean(academicCbtDraft.testId);
+  const savedTest = editing ? academicFind(rows.cbtTests, academicCbtDraft.testId) : null;
 
   const stepOne = `<div class="academic-cbt-details" data-academic-cbt-step="1"${academicCbtDraft.step === 1 ? '' : ' hidden'}>
     <div class="academic-management-editor-heading"><div><small>Step 1 of 2</small><h3>${editing ? 'Correct scheduled test' : 'Test details and schedule'}</h3><p class="muted">Choose the class and subject. Every student in that class who offers the subject is included across all arms.</p></div>${editing ? '<button type="button" data-academic-cbt-new>Clear</button>' : ''}</div>
@@ -17740,10 +17794,10 @@ function academicCbtWorkspace(data, rows) {
   const theoryUpload = splitPaper ? `<section class="academic-cbt-upload-well academic-cbt-theory-upload${academicCbtDraft.theoryFiles.length ? ' has-preview' : ''}">
         <div class="academic-cbt-upload-summary"><div><small>Paper 2 · Theory</small><h4>${escapeHtml(component?.Name || 'CBT test')} · Theory B</h4><p>${escapeHtml(selectedContext?.classroomLabel || '')}<br>${escapeHtml(selectedContext?.subjectLabel || '')} · ${escapeHtml(academicCbtDraft.theoryDurationMinutes)} minutes · ${escapeHtml(component?.TheoryMaximumScore ?? '')} marks</p></div>
           <label class="academic-cbt-file-button">Choose theory PDF or page(s)<input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" data-academic-cbt-theory-paper></label>
-          <span>${academicCbtDraft.theoryFiles.length ? escapeHtml(`${academicCbtDraft.theoryFiles.length} file${academicCbtDraft.theoryFiles.length === 1 ? '' : 's'} selected`) : 'No theory paper selected'}</span>
+          <span>${academicCbtDraft.theoryFiles.length ? escapeHtml(`${academicCbtDraft.theoryFiles.length} file${academicCbtDraft.theoryFiles.length === 1 ? '' : 's'} selected`) : savedTest ? 'No replacement selected' : 'No theory paper selected'}</span>
           <small>Students may cross-reference both papers, but only the paper they start has an active countdown. No typed theory response is stored.</small>
         </div>
-        <div class="academic-cbt-paper-preview" data-academic-cbt-theory-preview>${academicCbtPaperPreviewMarkup(academicCbtDraft.theoryFiles, { previewKey: 'theoryPreviewUrls', paperLabel: 'Paper 2 · Theory' })}</div>
+        <div class="academic-cbt-paper-preview" data-academic-cbt-theory-preview>${academicCbtPaperPreviewMarkup(academicCbtDraft.theoryFiles, { previewKey: 'theoryPreviewUrls', paperLabel: 'Paper 2 · Theory', record: savedTest, paperType: 'theory' })}</div>
       </section>` : '';
   const stepTwo = `<div class="academic-cbt-paper-step" data-academic-cbt-step="2"${academicCbtDraft.step === 2 ? '' : ' hidden'}>
     <div class="academic-management-editor-heading"><div><small>Step 2 of 2</small><h3>${splitPaper ? 'Paper 1, Paper 2 and correct answers' : 'Question paper and correct answers'}</h3><p class="muted">${splitPaper ? 'Upload both papers in reading order. The answer key belongs only to Paper 1 Objective.' : 'Upload one PDF, or several PNG/JPG pages in their reading order, then select exactly one answer for every question.'}</p></div><strong data-academic-cbt-answer-count>${answered} of ${questionCount}</strong></div>
@@ -17752,10 +17806,10 @@ function academicCbtWorkspace(data, rows) {
       <div class="academic-cbt-paper-uploads"><section class="academic-cbt-upload-well${academicCbtDraft.files.length ? ' has-preview' : ''}">
           <div class="academic-cbt-upload-summary"><div><small>${splitPaper ? 'Paper 1 · Objective' : 'Question paper'}</small><h4>${escapeHtml(component?.Name || 'CBT test')}${splitPaper ? ' · Objective A' : ''}</h4><p>${escapeHtml(selectedContext?.classroomLabel || '')}<br>${escapeHtml(selectedContext?.subjectLabel || '')} · ${questionCount} questions · ${escapeHtml(academicCbtDraft.durationMinutes)} minutes</p></div>
             <label class="academic-cbt-file-button">Choose ${splitPaper ? 'objective ' : ''}PDF or page(s)<input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" data-academic-cbt-paper></label>
-            <span data-academic-cbt-file-name>${academicCbtDraft.files.length ? escapeHtml(`${academicCbtDraft.files.length} file${academicCbtDraft.files.length === 1 ? '' : 's'} selected`) : 'No file selected'}</span>
+            <span data-academic-cbt-file-name>${academicCbtDraft.files.length ? escapeHtml(`${academicCbtDraft.files.length} file${academicCbtDraft.files.length === 1 ? '' : 's'} selected`) : savedTest ? 'No replacement selected' : 'No file selected'}</span>
             <small>One PDF, or up to ${ACADEMIC_CBT_MAX_PAPER_FILES} PNG/JPG pages. Across both papers the upload may be 32 MB.</small>
           </div>
-          <div class="academic-cbt-paper-preview" data-academic-cbt-paper-preview>${academicCbtPaperPreviewMarkup(academicCbtDraft.files, { paperLabel: splitPaper ? 'Paper 1 · Objective' : 'Question paper' })}</div>
+          <div class="academic-cbt-paper-preview" data-academic-cbt-paper-preview>${academicCbtPaperPreviewMarkup(academicCbtDraft.files, { paperLabel: splitPaper ? 'Paper 1 · Objective' : 'Question paper', record: savedTest })}</div>
         </section>${theoryUpload}</div>
     </div>
     <div class="academic-cbt-form-actions"><button type="button" class="secondary" data-academic-cbt-back>Back</button><button type="submit"${answered === questionCount && academicCbtDraft.files.length && theoryReady ? '' : ' disabled'} data-academic-cbt-save>${editing ? 'Save corrected test' : 'Create scheduled test'}</button></div>
@@ -17772,6 +17826,10 @@ function academicCbtWorkspace(data, rows) {
     { label: 'Questions', value: (row) => row.NumberOfQuestions },
     { label: 'Saved student list', value: (row) => row.RosterCount },
     { label: 'Status', render: (row) => { const status = academicCbtStatus(row); return `<span class="academic-cbt-status academic-cbt-status-${status.className}">${escapeHtml(status.label)}</span>`; } },
+    { label: 'Papers', render: (row) => {
+      const choices = academicCbtSavedPaperOptions(row, 'objective') + academicCbtSavedPaperOptions(row, 'theory');
+      return choices ? `<details><summary>Preview papers</summary>${choices}</details>` : 'No saved papers';
+    } },
     { label: 'Actions', render: (row) => `<div class="academic-management-row-actions">${data.permissions?.canReviewScores ? `<a class="btn secondary" href="/cbt-answers.html?branch=${encodeURIComponent(selectedBranchId || 'main')}&amp;section=${encodeURIComponent(academicManagementFilters.section || 'secondary')}&amp;source=${encodeURIComponent(row.CbtTestId)}">Answers / print</a>` : ''}${row.Status === 'Scheduled' && clean(row.LocalDownloadedAt || row.LocalPackageIssuedAt) ? `<button type="button" data-academic-cbt-refresh-roster="${escapeHtml(row.CbtTestId)}" data-add-only="true">Add missing eligible students</button>` : ''}${!row.LateEntryParentId && academicCbtHasCloudPapers(row) && row.Status === 'Scheduled' && (clean(row.LocalDownloadedAt || row.LocalPackageIssuedAt) || Date.parse(row.StartsAt) <= Date.now()) ? `<button type="button" data-academic-cbt-late-entry="${escapeHtml(row.CbtTestId)}">Add late-entry students</button>` : ''}${!row.LateEntryParentId && !clean(row.LocalDownloadedAt || row.LocalPackageIssuedAt) && row.Status === 'Scheduled' && Date.parse(row.StartsAt) > Date.now() ? `<button type="button" data-academic-cbt-refresh-roster="${escapeHtml(row.CbtTestId)}">Refresh student list</button>` : ''}<button type="button" class="compact-icon-action compact-edit-action" data-academic-cbt-reschedule="${escapeHtml(row.CbtTestId)}" title="Reschedule date and time" aria-label="Reschedule date and time"><span aria-hidden="true">&#128197;</span></button>${clean(row.LocalDownloadedAt || row.LocalPackageIssuedAt)
       ? (clean(row.LocalDownloadedAt) && academicCbtHasCloudPapers(row) ? `<button type="button" class="compact-icon-action academic-archive-action" data-academic-cbt-remove-cloud-paper="${escapeHtml(row.CbtTestId)}" data-academic-revision="${escapeHtml(row.RevisionToken)}" title="Remove paper files from Cloudflare R2" aria-label="Remove paper files from Cloudflare R2"><span aria-hidden="true">&#128465;</span></button>` : '')
       : `${!row.LateEntryParentId ? `<button type="button" class="compact-icon-action compact-edit-action" data-academic-cbt-edit="${escapeHtml(row.CbtTestId)}" title="Edit test package" aria-label="Edit test package"><span aria-hidden="true">&#9998;</span></button>` : ''}`}${row.Status === 'Scheduled' && !clean(row.LocalDownloadedAt) ? `<button type="button" data-academic-cbt-delete="${escapeHtml(row.CbtTestId)}" data-issued="${Boolean(clean(row.LocalPackageIssuedAt))}" data-academic-revision="${escapeHtml(row.RevisionToken)}">Delete test</button>` : ''}</div>` }
@@ -19553,7 +19611,9 @@ function bindAcademicManagement() {
     });
   }));
   const cbtForm = panelEl.querySelector('[data-academic-cbt-editor]');
+  panelEl.querySelectorAll('[data-academic-saved-file]').forEach(button => button.addEventListener('click', () => openProtectedFile(button)));
   if (cbtForm) {
+    cbtForm.querySelectorAll('[data-academic-inline-paper]').forEach(button => button.addEventListener('click', () => showAcademicCbtSavedPaper(button)));
     bindAcademicCbtPaperTimes(cbtForm);
     const refreshCbtEditor = () => {
       readAcademicCbtStepOne(cbtForm);

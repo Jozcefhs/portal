@@ -42,7 +42,7 @@ import {
 } from './academic-timetable-generator.js';
 import { academicCumulativePolicyIssues, academicPolicyIssues, academicPolicyScopeChain, normalizeAcademicPolicy } from './academic-policy.js';
 import { loadAcademicPolicyView } from './academic-policy-store.js';
-import { deleteStoredDocument, getStoredDocument } from './document-storage.js';
+import { deleteStoredDocument, getStoredDocument, parseStoredDocumentReference } from './document-storage.js';
 import { safeStoredDocument } from './document-files.js';
 import { academicCbtPaperDigest } from './academic-cbt-papers.js';
 import { studentLoginCredentialCollection, studentLoginCredentialId } from './student-login-credentials.js';
@@ -9863,7 +9863,7 @@ export async function removeAcademicCbtCloudPapers(env, user = {}, input = {}) {
   };
 }
 
-async function loadAcademicCbtPaperFile(env, metadata) {
+async function loadAcademicCbtPaperFile(env, metadata, { binaryPreview = false } = {}) {
   const file = await getStoredDocument(env, metadata.Url);
   const bytes = new Uint8Array(await file.object.arrayBuffer());
   let binary = '';
@@ -9878,7 +9878,38 @@ async function loadAcademicCbtPaperFile(env, metadata) {
   if (await academicCbtPaperDigest(fileBase64) !== lower(metadata.Digest)) {
     throw failure('The stored CBT paper no longer matches its scheduled package.', 409, 'ACADEMIC_CBT_PAPER_DIGEST_MISMATCH');
   }
+  if (binaryPreview) return { bytes, mimeType: stored.mimeType, fileName: metadata.FileName || stored.fileName };
   return { FileName: stored.fileName, MimeType: stored.mimeType, FileBase64: fileBase64, PageNumber: metadata.PageNumber };
+}
+
+export async function previewAcademicCbtPaper(env, user, input) {
+  const permissions = requireCapability(user, 'canCreateCbt');
+  const scope = await academicScope(env, user, input, { requireSection: true });
+  const id = clean(input.CbtTestId);
+  const page = Number(input.Page);
+  if (!/^[a-z\d_-]{1,240}$/i.test(id) || !['objective', 'theory'].includes(input.Paper)
+      || !Number.isInteger(page) || page < 1 || page > 12) {
+    throw failure('Choose a saved CBT paper and page.', 400);
+  }
+  const record = await getDocument(env, ACADEMIC_MANAGEMENT_COLLECTIONS.cbtTests, id);
+  if (!record || record.CancelledAfterIssue || record.Status === 'Superseded'
+      || clean(record.BranchId) !== scope.branchId || effectiveAcademicSection(record, scope) !== scope.section) {
+    throw failure('This test is unavailable in the selected branch and section.', 404);
+  }
+  academicCbtAuthority(user, { permissions }, record);
+  if (record.CloudPaperRemovedAt) throw failure('The uploaded papers have been removed from online storage.', 410);
+  if (clean(input.Revision) && clean(record.PackageRevision) !== clean(input.Revision)) {
+    throw failure('The test papers have changed. Refresh the register to preview the current files.', 409);
+  }
+  const file = academicCbtPaperFiles(record, input.Paper)[page - 1];
+  if (!file?.Url) throw failure('This paper has no saved file for the requested page.', 404);
+  const { key } = parseStoredDocumentReference(env, file.Url);
+  const [, , , category, branch, section, owner] = key.split('/');
+  if (category !== 'academic-cbt' || branch !== scope.branchId || section !== scope.section
+      || ![id, clean(record.LateEntryParentId)].includes(owner)) {
+    throw failure('The saved file does not belong to this test.', 409);
+  }
+  return loadAcademicCbtPaperFile(env, file, { binaryPreview: true });
 }
 
 async function loadAcademicCbtPapers(env, record, paperType = 'objective') {
