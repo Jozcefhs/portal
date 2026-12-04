@@ -20340,40 +20340,47 @@ function bindAcademicManagement() {
     if (summary) summary.textContent = ['Present', 'Absent', 'Late', 'Excused', 'Left Early'].filter((key) => counts[key]).map((key) => `${counts[key]} ${key.toLowerCase()}`).join(' · ');
   };
   restoreAcademicAttendanceLocalDraft(attendanceForm);
-  attendanceForm?.querySelector('[data-academic-attendance-days]')?.addEventListener('click', async event => {
-    const trigger = event.currentTarget;
-    trigger.disabled = true;
-    try {
-      const { openAttendanceDays } = await import('./academic-attendance-days.js?v=term-calendar');
-      if (!attendanceForm.isConnected) return;
-      const { SchoolSection, SessionId, TermId } = Object.fromEntries(new FormData(attendanceForm));
-      const { classId:ClassId, armId:ArmId } = academicAttendanceDraft;
-      const branch = selectedBranchId;
-      const scope = { SchoolSection, SessionId, TermId, ClassId, ArmId };
-      const isCurrent = () => attendanceForm.isConnected && branch === selectedBranchId && ArmId === academicAttendanceDraft.armId;
-      const read = (extra, signal) => academicManagementRequest('getClassAttendanceDays', { ...scope, ...extra }, { signal });
-      openAttendanceDays({
-        classroom: attendanceForm.elements.ClassroomId.selectedOptions[0].textContent,
-        isCurrent, load: signal => read({}, signal),
-        hasDraft: date => {
-          try { return Boolean(localStorage.getItem(academicAttendanceLocalDraftKey(attendanceForm, date))); }
-          catch { return false; }
-        },
-        openDate: async (date, signal) => {
-          const { records } = await read({ AttendanceDate:date }, signal);
-          if (signal.aborted || !isCurrent()) return;
-          const old = academicManagementData.studentAttendance || [];
-          const replace = new Set(academicCurrentRows().studentAttendance.filter(row => row.ClassId === ClassId &&
-            row.ArmId === ArmId && row.Mode === 'Daily' && row.AttendanceDate === date));
-          academicManagementData.studentAttendance = [...old.filter(row => !replace.has(row)), ...records];
-          attendanceForm.elements.AttendanceDate.value = date;
-          attendanceForm.elements.AttendanceDate.dispatchEvent(new Event('change', { bubbles:true }));
-          panelEl.querySelector('[data-academic-attendance-register] [name=AttendanceDate]')?.focus();
-        }
-      });
-    } catch (error) { setStatus(document.getElementById('academicManagementStatus'), error.message || 'Could not open attendance days.', 'bad'); }
-    finally { trigger.disabled = false; }
-  });
+  const daysButton = attendanceForm?.querySelector('[data-academic-attendance-days]');
+  if (daysButton) {
+    const { SchoolSection, SessionId, TermId } = Object.fromEntries(new FormData(attendanceForm));
+    const { classId:ClassId, armId:ArmId } = academicAttendanceDraft;
+    const branch = selectedBranchId;
+    const scope = { SchoolSection, SessionId, TermId, ClassId, ArmId };
+    const isCurrent = () => attendanceForm.isConnected && branch === selectedBranchId && ArmId === academicAttendanceDraft.armId;
+    const read = (extra, signal) => academicManagementRequest('getClassAttendanceDays', { ...scope, ...extra }, { signal });
+    const options = {
+      classroom: attendanceForm.elements.ClassroomId.selectedOptions[0].textContent,
+      isCurrent, load: signal => read({}, signal),
+      hasDraft: date => {
+        try { return Boolean(localStorage.getItem(academicAttendanceLocalDraftKey(attendanceForm, date))); }
+        catch { return false; }
+      },
+      openDate: async (date, signal) => {
+        const { records } = await read({ AttendanceDate:date }, signal);
+        if (signal.aborted || !isCurrent()) return;
+        const old = academicManagementData.studentAttendance || [];
+        const replace = new Set(academicCurrentRows().studentAttendance.filter(row => row.ClassId === ClassId &&
+          row.ArmId === ArmId && row.Mode === 'Daily' && row.AttendanceDate === date));
+        academicManagementData.studentAttendance = [...old.filter(row => !replace.has(row)), ...records];
+        attendanceForm.elements.AttendanceDate.value = date;
+        attendanceForm.elements.AttendanceDate.dispatchEvent(new Event('change', { bubbles:true }));
+        panelEl.querySelector('[data-academic-attendance-register] [name=AttendanceDate]')?.focus();
+      }
+    };
+    const loadCalendar = () => import('./academic-attendance-days.js?v=term-calendar-sidebar');
+    const menu = attendanceForm.closest('[data-academic-task-workspace="presence"]')?.querySelector('.academic-task-menu');
+    if (menu) loadCalendar().then(({ bindAttendanceSidebar }) => {
+      if (isCurrent()) bindAttendanceSidebar(menu, options, academicManagementData, JSON.stringify(scope), () => showAcademicManagementTask('presence','mark'));
+    }).catch(error => { if (isCurrent()) setStatus(document.getElementById('academicManagementStatus'),error.message,'bad'); });
+    daysButton.onclick = async () => {
+      daysButton.disabled = true;
+      try {
+        const { openAttendanceDays } = await loadCalendar();
+        if (isCurrent()) openAttendanceDays(options);
+      } catch (error) { setStatus(document.getElementById('academicManagementStatus'), error.message || 'Could not open attendance days.', 'bad'); }
+      finally { daysButton.disabled = false; }
+    };
+  }
   attendanceForm?.querySelector('[data-academic-attendance-classroom]')?.addEventListener('change', (event) => {
     const arm = academicFind(academicManagementData?.arms || [], event.target.value);
     academicAttendanceDraft.classId = clean(arm?.ClassId);

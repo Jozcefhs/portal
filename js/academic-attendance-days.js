@@ -52,6 +52,55 @@ function renderTermCalendar(panel, data, selectDate, hasDraft) {
   draw();
 }
 
+const sidebarSummaries = new WeakMap();
+
+export function bindAttendanceSidebar(menu, options, workspace, scope, showRegister) {
+  const details = document.createElement('details');
+  details.className = 'attendance-sidebar-calendar';
+  details.innerHTML = '<summary>Term calendar</summary><div data-calendar></div><small role="status"></small>';
+  menu.append(details);
+  const panel = details.querySelector('[data-calendar]');
+  const status = details.querySelector('[role=status]');
+  const read = options.load;
+  let pending;
+  async function choose(day) {
+    if (!options.isCurrent() || panel.inert) return;
+    panel.inert = true;
+    status.textContent = 'Opening register…';
+    try {
+      showRegister();
+      await options.openDate(day.date, new AbortController().signal);
+      status.textContent = '';
+    } catch (error) { status.textContent = error.message || 'Could not open this day.'; }
+    finally { panel.inert = false; }
+  }
+  function draw(data) {
+    if (!options.isCurrent()) return;
+    status.textContent = '';
+    renderTermCalendar(panel, data, choose, options.hasDraft);
+  }
+  function refresh() {
+    if (!pending) pending = read(new AbortController().signal).then(data => {
+      if (options.isCurrent()) {
+        sidebarSummaries.set(workspace, {scope, data, time:Date.now()});
+        draw(data);
+      }
+      return data;
+    }).finally(() => { pending = null; });
+    return pending;
+  }
+  options.load = refresh;
+  details.ontoggle = async () => {
+    if (!details.open || !options.isCurrent()) return;
+    const saved = sidebarSummaries.get(workspace);
+    if (saved?.scope === scope && Date.now() - saved.time < 60000) { draw(saved.data); return; }
+    status.textContent = 'Checking attendance…';
+    try { await refresh(); }
+    catch (error) { status.textContent = error.message || 'Could not check attendance. Reopen the calendar to retry.'; }
+  };
+  details.open = window.matchMedia('(min-width: 701px)').matches;
+}
+
 export function openAttendanceDays({ classroom, load, hasDraft, openDate, isCurrent }) {
   const dialog = document.createElement('dialog');
   dialog.className = 'academic-test-review-dialog academic-attendance-days';
