@@ -17,7 +17,18 @@
     const rows = copies.flatMap(copy => copy.Candidates.map(student => ({ ...student, CopyId: copy.CopyId, UploadedAt: copy.UploadedAt })));
     rows.sort((a, b) => a.DisplayName.localeCompare(b.DisplayName) || b.UploadedAt.localeCompare(a.UploadedAt));
     const filtered = rows.filter(row => `${row.DisplayName} ${row.Reference}`.toLowerCase().includes(search));
-    $('answerList').innerHTML = rows.length ? `<p>${rows.length} saved answer copies on loaded pages. Separate uploads are retained with their dates.</p><table><thead><tr><th>Student</th><th>Admission number</th><th>Uploaded</th><th>Action</th></tr></thead><tbody>${filtered.map(row => `<tr><td>${escape(row.DisplayName)}</td><td>${escape(row.Reference)}</td><td>${escape(new Date(row.UploadedAt).toLocaleString())}</td><td><button type="button" data-copy="${escape(row.CopyId)}" data-attempt="${escape(row.AttemptId)}">Load answers</button></td></tr>`).join('')}</tbody></table>` : '<p>No local answer copies have been uploaded for this test yet. The original CBT server must upload its saved answers. Score totals alone cannot reconstruct student selections.</p><p>The desktop update adds automatic answer uploads with scores and a separate <strong>Upload saved answers</strong> button under <strong>Mark / Review</strong>. Existing installations need that update before they can upload answers; the original attempts remain on their server.</p>';
+    const list = $('answerList');
+    if (!rows.length) {
+      list.innerHTML = after ? '' : '<p>No local answer copies have been uploaded for this test yet. The original CBT server holds the saved selections.</p><p>After pupils finish, stop the CBT service on the computer where they wrote this exam. Select this test and choose <strong>Push Results Online</strong>. Check the upload report for confirmed answer comparisons, then choose <strong>Refresh answer list</strong> here.</p>';
+      $('answerStatus').textContent = after ? 'Load more answer copies to continue searching.' : 'There are no uploaded answers to compare yet.';
+    } else if (!filtered.length) {
+      list.replaceChildren();
+      $('answerStatus').textContent = after ? 'No matching pupil on the loaded pages. Load more answer copies to continue searching.' : 'No uploaded answer copy matches this search.';
+    } else {
+      const tableRows = filtered.map(row => `<tr><td>${escape(row.DisplayName)}</td><td>${escape(row.Reference)}</td><td>${escape(new Date(row.UploadedAt).toLocaleString())}</td><td><button type="button" data-copy="${escape(row.CopyId)}" data-attempt="${escape(row.AttemptId)}">Load answers</button></td></tr>`).join('');
+      list.innerHTML = `<p>${rows.length} saved answer copies on loaded pages. Separate uploads are retained with their dates.</p><table><thead><tr><th>Student</th><th>Admission number</th><th>Uploaded</th><th>Action</th></tr></thead><tbody>${tableRows}</tbody></table>`;
+      $('answerStatus').textContent = 'Choose a pupil, then select Load answers.';
+    }
     $('moreAnswers').hidden = !after;
   }
   async function load(more = false) {
@@ -27,8 +38,11 @@
     try {
       const data = await api('list', { After: more ? after : '' });
       copies = more ? [...copies, ...data.copies] : data.copies; after = data.nextAfter;
+      if (!more) {
+        selected = null;
+        $('answerPreview').hidden = true;
+      }
       $('answerTitle').textContent = data.title || 'Local CBT answers'; render();
-      $('answerStatus').textContent = 'Answer list loaded. Choose a student to load their answers.';
     } catch (error) { $('answerStatus').textContent = error.message; }
     finally { busy = false; $('refreshAnswers').disabled = false; $('moreAnswers').disabled = false; }
   }

@@ -53,6 +53,21 @@ test('signed answer upload is immutable, exact and independent of closed scores;
   await f.service.list({ ...scope, CbtTestId: 'geography' });
   assert.equal(f.queries[0].limit, 51); assert.ok(!f.queries[0].select.includes('EvidenceJson'));
 });
+test('a signed answer copy accepts the stored DCA version-2 receipt format and rejects other versions', async () => {
+  const f = await fixture(), payload = await f.signed();
+  const receipt = f.db.get('academicScoreSyncBatches/receipt1');
+  for (const version of ['1', '02', '3', '2']) {
+    const fields = { ReceiptVersion: { stringValue: version } };
+    receipt.ReceiptVersion = firestoreDocumentToObject({ fields }).ReceiptVersion;
+    if (version === '2') {
+      const saved = await f.service.upload(payload);
+      assert.equal(saved.answerCopyReceipt.SavedReports, 1);
+    } else {
+      await assert.rejects(() => f.service.upload(payload), /matching saved score-upload receipt/);
+    }
+  }
+  assert.deepEqual(objectToFirestoreFields({ ReceiptVersion: 2 }).ReceiptVersion, { integerValue: '2' });
+});
 test('tampered answers, mismatched marks, missing receipt and rejected students cannot be uploaded', async () => {
   for (const mode of ['tamper', 'mark', 'receipt', 'rejected']) {
     const f = await fixture(), evidence = structuredClone(f.evidence);

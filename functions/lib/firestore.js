@@ -248,6 +248,7 @@ function shouldKeepString(key, value) {
 
 export function toFirestoreValue(value, key = '') {
   const cleaned = cleanImportValue(value);
+  if (key === 'ReceiptVersion' && Number.isSafeInteger(cleaned)) return { integerValue: String(cleaned) };
   if (cleaned === '') return { stringValue: '' };
   if (typeof cleaned === 'boolean') return { booleanValue: cleaned };
   if (cleaned instanceof Date && !Number.isNaN(cleaned.getTime())) {
@@ -681,6 +682,11 @@ export async function deleteDocumentIfCurrent(env, collectionPath, documentId, c
 
 function fromFirestoreValue(value, key = '') {
   if (!value || typeof value !== 'object') return '';
+  // Older CBT uploads went through the receipt-number heuristic and stored the version as text.
+  if (key === 'ReceiptVersion' && 'stringValue' in value) {
+    const version = Number(value.stringValue);
+    if (Number.isSafeInteger(version) && String(version) === value.stringValue) return version;
+  }
   if ('stringValue' in value) return isMinorUnitsField(key) && looksNumeric(value.stringValue) ? Number(value.stringValue) : value.stringValue;
   // Read old numeric mappings compatibly; no migration or historical rewrite is needed.
   if ('integerValue' in value) return isAccountCodeField(key) ? String(value.integerValue) : Number(value.integerValue);

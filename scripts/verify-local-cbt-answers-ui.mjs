@@ -45,6 +45,9 @@ try {
   await page.getByRole('button', { name: 'Load answers', exact: true }).waitFor();
   assert.ok(page.url().includes('/cbt-answers.html?'), 'legacy Answers / print links redirect to the new page');
   assert.equal(lists, 1); assert.equal(reviews, 0);
+  await page.locator('#findAnswer').fill('unknown pupil');
+  await page.getByText('No uploaded answer copy matches this search.').waitFor();
+  await page.locator('#findAnswer').fill(candidate.Reference);
   await page.getByRole('button', { name: 'Load answers', exact: true }).click();
   await page.getByRole('button', { name: 'Preview / print answers', exact: true }).waitFor();
   const opened = page.waitForEvent('popup');
@@ -64,6 +67,9 @@ try {
   empty = true;
   await page.getByRole('button', { name: 'Refresh answer list' }).click();
   await page.getByText(/No local answer copies have been uploaded/).waitFor();
+  assert.equal(await page.locator('#answerStatus').textContent(), 'There are no uploaded answers to compare yet.');
+  assert.equal(await page.locator('#answerPreview').isVisible(), false);
+  assert.equal(await page.getByText('Push Results Online', { exact: true }).count(), 1);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ passed: true, lists, reviews, printedSavedOptions: true, mobileFits: true }));
 } finally { await browser?.close(); await new Promise(done => server.close(done)); }
