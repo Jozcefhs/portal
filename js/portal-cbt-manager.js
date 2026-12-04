@@ -2,7 +2,8 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
-  const params = new URLSearchParams(location.search), branch = params.get('branch') || 'main';
+  const params = new URLSearchParams(location.search);
+  let branch = params.get('branch') || 'main', locations;
   $('section').value = params.get('section') === 'primary' ? 'primary' : 'secondary';
   $('audience').value = params.get('audience') === 'student' ? 'student' : 'applicant';
   let sourceTest = params.get('source') || '';
@@ -21,11 +22,11 @@
   const uploadedCache = new Map();
   const status = (message, bad = false) => { $('managerStatus').textContent = message; $('managerStatus').className = bad ? 'bad' : 'good'; };
   let sessionActive = false;
-  async function request(url, body) {
+  async function request(url, body, headers = {}) {
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), body?.Paper || body?.TheoryWindow ? 120000 : 30000);
     try {
       const response = await fetch(url, { method: body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
-        ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
+        ...(body ? { headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) } : {}) });
       return { response, data: await response.json() };
     } finally { clearTimeout(timeout); }
   }
@@ -44,7 +45,8 @@
   }
   const scope = () => ({ BranchId: branch, SchoolSection: $('section').value, Audience: $('audience').value });
   async function api(action, extra = {}) {
-    const { response, data } = await request('/api/portal-cbt-manage', { ...scope(), action, ...extra });
+    const { response, data } = await request('/api/portal-cbt-manage', { ...scope(), action, ...extra },
+      action === 'examLocations' ? {} : { 'X-Dynamax-Branch': branch });
     if (response.status === 401) { sessionActive = false; idle.stop(); }
     if (!response.ok || data.ok === false) throw new Error(data.message || 'The server did not confirm this operation.'); return data;
   }
@@ -77,10 +79,35 @@
     };
   }
   const selectOptions = (id, rows, key, label, chosen = '') => { $(id).innerHTML = rows.map(row => `<option value="${escape(row[key])}"${row[key] === chosen ? ' selected' : ''}>${escape(label(row))}</option>`).join(''); };
+  const sectionLabel = value => value === 'primary' ? 'Primary' : 'Secondary';
+  function setSection(preferred) {
+    const available = locations.sections;
+    const mode = locations.branches.find(row => row.Id === branch)?.SchoolSectionMode;
+    const value = [preferred, mode, 'secondary', ...available].find(section => available.includes(section));
+    selectOptions('section', available.map(Id => ({ Id })), 'Id', row => sectionLabel(row.Id), value);
+  }
+  function rememberLocation() {
+    const url = new URL(location.href);
+    url.searchParams.set('branch', branch);
+    url.searchParams.set('section', $('section').value);
+    url.searchParams.set('audience', $('audience').value);
+    if (!sourceTest) { url.searchParams.delete('source'); url.searchParams.delete('remote'); }
+    history.replaceState(null, '', url);
+  }
   async function load() {
-    $('useUploaded').hidden = $('audience').value !== 'student';
     selected = null; $('testDetails').hidden = $('resultReview').hidden = $('accessCards').hidden = true;
-    state = await api(sourceTest ? 'uploadedResults' : 'state', sourceTest ? { CbtTestId: sourceTest } : {}); renderTestList();
+    const sourceState = sourceTest ? await api('uploadedResults', { CbtTestId: sourceTest }) : null;
+    if (!locations) {
+      const data = sourceState?.locations || await api('examLocations');
+      if (!data.branches.length || !data.sections.length) throw new Error('Your staff account has no available examination branch or section. Contact your school administrator.');
+      locations = data;
+      branch = [params.get('branch'), data.defaultBranchId, data.branches[0].Id].find(id => data.branches.some(row => row.Id === id));
+      selectOptions('examBranch', data.branches, 'Id', row => row.Name, branch);
+      setSection(params.get('section'));
+      rememberLocation();
+    }
+    $('useUploaded').hidden = $('audience').value !== 'student';
+    state = sourceState || await api('state'); renderTestList();
     status('Examinations loaded.');
   }
   function renderTestList() {
@@ -94,15 +121,51 @@
     }
     wireCopyLinks($('testList'));
   }
-  function uploadedTerms() { selectOptions('uploadedTerm', (uploadedOptions?.terms || []).filter(row => row.SessionId === $('uploadedSession').value), 'TermId', row => row.Name); }
-  async function uploadedPicker() {
-    if (!uploadedOptions) uploadedOptions = await api('uploadOptions');
-    selectOptions('uploadedSession', uploadedOptions.sessions, 'SessionId', row => row.Name);
-    selectOptions('uploadedClass', uploadedOptions.classes, 'ClassId', row => row.Name); uploadedTerms();
+  function catalogueSelect(id, records, key, chosen, empty) {
+    const preferred = records.some(row => row[key] === chosen) ? chosen : records.find(row => row.Status === 'Active')?.[key];
+    selectOptions(id, records.length ? records : [{ [key]: '', Name: empty }], key, row => row.Name, preferred);
+  }
+  function uploadedTerms(chosen = '') {
+    const terms = (uploadedOptions?.terms || []).filter(row => row.SessionId === $('uploadedSession').value);
+    catalogueSelect('uploadedTerm', terms, 'TermId', chosen, 'No terms for this session');
+  }
+  function pickerStatus() {
+    const ready = ['uploadedSession','uploadedTerm','uploadedClass'].every(id => $(id).value);
+    $('loadUploaded').hidden = !ready;
+    $('uploadedStatus').textContent = ready ? 'Choose a session, term and class, then load tests.'
+      : 'No complete academic session, term and class selection is available here. Check the branch and school section above, or refresh after updating Academic Management.';
+    return ready;
+  }
+  async function uploadedPicker(refresh = false) {
+    const session = $('uploadedSession').value, term = $('uploadedTerm').value, schoolClass = $('uploadedClass').value;
+    const showLocation = () => { $('uploadedLocation').textContent = $('examBranch').selectedOptions[0].textContent + ' · ' + sectionLabel($('section').value); };
+    showLocation();
     $('testEditor').hidden = $('remoteSchedule').hidden = true; $('uploadedPicker').hidden = false;
-    $('uploadedList').replaceChildren(); $('uploadedPicker').scrollIntoView({ behavior: 'smooth' });
+    $('uploadedList').replaceChildren();
+    $('uploadedStatus').textContent = 'Loading academic sessions, terms and classes…';
+    try {
+      if (refresh || !uploadedOptions) uploadedOptions = await api('uploadOptions');
+      const alternate = uploadedOptions.availableSections?.find(section => locations.sections.includes(section));
+      if (alternate && !uploadedOptions.sessions.length && !uploadedOptions.terms.length && !uploadedOptions.classes.length && alternate !== $('section').value) {
+        sourceTest = ''; $('section').value = alternate; rememberLocation(); showLocation();
+        uploadedOptions = null; $('testList').replaceChildren();
+        await load();
+        uploadedOptions = await api('uploadOptions');
+      }
+      catalogueSelect('uploadedSession', uploadedOptions.sessions, 'SessionId', session, 'No academic sessions in this section');
+      catalogueSelect('uploadedClass', uploadedOptions.classes, 'ClassId', schoolClass, 'No classes in this section');
+      uploadedTerms(term); pickerStatus();
+    } catch (error) {
+      uploadedOptions = null;
+      for (const id of ['uploadedSession', 'uploadedTerm', 'uploadedClass']) $(id).replaceChildren();
+      $('loadUploaded').hidden = true;
+      $('uploadedStatus').textContent = error.message + ' Use Refresh uploaded tests to try again.';
+      throw error;
+    }
+    $('uploadedPicker').scrollIntoView({ behavior: 'smooth' });
   }
   async function loadUploaded(refresh = false) {
+    if (!pickerStatus()) return;
     const filter = { SessionId: $('uploadedSession').value, TermId: $('uploadedTerm').value, ClassId: $('uploadedClass').value };
     const key = JSON.stringify([scope(), filter]);
     if (refresh || !uploadedCache.has(key)) uploadedCache.set(key, await api('uploadedTests', filter));
@@ -510,9 +573,9 @@
   }
   $('loadTests').onclick = () => run(load); $('newTest').onclick = () => run(() => editor()); $('addQuestion').onclick = () => question();
   $('useUploaded').onclick = () => run(uploadedPicker);
-  $('loadUploaded').onclick = () => run(() => loadUploaded()); $('refreshUploaded').onclick = () => run(() => loadUploaded(true));
-  $('uploadedSession').onchange = () => { uploadedTerms(); $('uploadedList').replaceChildren(); };
-  for (const id of ['uploadedTerm', 'uploadedClass']) $(id).onchange = () => { $('uploadedList').replaceChildren(); };
+  $('loadUploaded').onclick = () => run(() => loadUploaded()); $('refreshUploaded').onclick = () => run(async () => { await uploadedPicker(true); await loadUploaded(true); });
+  $('uploadedSession').onchange = () => { uploadedTerms(); $('uploadedList').replaceChildren(); pickerStatus(); };
+  for (const id of ['uploadedTerm', 'uploadedClass']) $(id).onchange = () => { $('uploadedList').replaceChildren(); pickerStatus(); };
   $('closeUploaded').onclick = () => { $('uploadedPicker').hidden = true; };
   $('remotePart').onchange = remotePartChanged;
   $('remoteSchedule').noValidate = true;
@@ -561,6 +624,14 @@
   $('academicTerm').onchange = $('academicClass').onchange = () => { academicChoices(); run(refreshAssessment); };
   $('academicAllocation').onchange = () => run(refreshAssessment);
   $('academicComponent').onchange = () => { $('paperSetup').value = 'single'; total(); }; $('entranceSubject').onchange = total;
-  for (const id of ['audience', 'section']) $(id).onchange = () => { sourceTest = ''; uploadedOptions = null; $('testEditor').hidden = $('uploadedPicker').hidden = $('remoteSchedule').hidden = true; run(load); };
+  for (const id of ['audience', 'section', 'examBranch']) $(id).onchange = () => run(async () => {
+    const reopen = !$('uploadedPicker').hidden && $('audience').value === 'student';
+    if (id === 'examBranch') { branch = $('examBranch').value; setSection(); }
+    sourceTest = ''; uploadedOptions = null; uploadedCache.clear(); rememberLocation();
+    $('testEditor').hidden = $('uploadedPicker').hidden = $('remoteSchedule').hidden = true;
+    $('testList').replaceChildren(); $('uploadedList').replaceChildren();
+    await load();
+    if (reopen) await uploadedPicker();
+  });
   run(load);
 })();

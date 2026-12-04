@@ -459,6 +459,23 @@ test('new split drafts validate both parts together and retain existing dates an
   assert.equal(theory.test.Questions[0].QuestionType, 'extended');
 });
 
+test('the exam picker lists assigned branches and reports which section has a complete catalogue', async () => {
+  const f = fixture();
+  f.put('settings', 'schoolStructure', { Branches: [{ Id: 'main', Name: 'Main Branch' }, { Id: 'area1', Name: 'Area 1 Primary' }] });
+  for (const [collection, row] of [['academicSessions', { SessionId: 's' }], ['academicTerms', { SessionId: 's', TermId: 't' }], ['academicClasses', { ClassId: 'c' }]]) {
+    f.put(collection, 'primary', { ...row, Name: 'Primary catalogue', BranchId: 'area1', SchoolSection: 'primary', Status: 'Active' });
+  }
+  assert.deepEqual((await f.service.examLocations()).branches.map(row => row.Id), ['main','area1']);
+  const empty = await f.service.uploadOptions({ ...scope, BranchId: 'area1' });
+  assert.deepEqual(empty.availableSections, ['primary']); assert.deepEqual(empty.sessions, []);
+  const restricted = createPortalCbtService(f.env, { ...actor, branchAccess: 'selected', assignedBranchIds: ['area1'], branchId: 'area1', schoolSectionAccess: 'secondary' }, f.dependencies);
+  const choices = await restricted.examLocations();
+  assert.deepEqual(choices.branches.map(row => row.Id), ['area1']); assert.deepEqual(choices.sections, ['secondary']);
+  assert.deepEqual((await restricted.uploadOptions({ ...scope, BranchId: 'area1' })).availableSections, []);
+  await assert.rejects(restricted.uploadOptions(scope), /another branch/);
+  await assert.rejects(restricted.uploadOptions({ ...scope, BranchId: 'area1', SchoolSection: 'primary' }), /not assigned/);
+});
+
 test('uploaded CBT selection is period-scoped, private, verified and safe to retry without changing local tests', async () => {
   const f = await uploadedFixture();
   const filter = { ...scope, Audience: 'student', SessionId: 'session', TermId: 'term', ClassId: 'class7' };

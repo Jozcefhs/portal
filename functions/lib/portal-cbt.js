@@ -1,6 +1,7 @@
 import { hasFullModuleAccess } from './module-authority.js';
 import { getDocument, queryCollectionPages, batchCommitDocuments } from './firestore.js';
-import { listSchoolCollection, querySchoolCollection } from './school-scope.js';
+import { listSchoolCollection, normalizeSchoolStructure, querySchoolCollection } from './school-scope.js';
+import { assignedStaffBranches } from './staff-branch-access.js';
 import { enforceActorBranch } from './branch-scope.js';
 import { applyBranchProfileOverrides, BRANCH_PROFILE_OVERRIDE_COLLECTION } from './branch-profile-settings.js';
 import { requiredDeploymentIdentity } from './deployment-identity.js';
@@ -116,6 +117,15 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     return { Reference: reference, SourceId: row.__id, SourcePath: row.__scopePath,
       DisplayName: clean(row.ApplicantName || row.StudentName || row.DisplayName || row.FullName || [row.Surname, row.FirstName, row.OtherNames].filter(Boolean).join(' ')) || reference };
   }
+  async function examLocations() {
+    if (requiredDeploymentIdentity(env).edition !== 'school' || !user) throw fail('A school staff account is required.', 403);
+    const structure = normalizeSchoolStructure(await get(env, 'settings', 'schoolStructure'));
+    const assigned = assignedStaffBranches(user);
+    const branches = structure.Branches.filter(row => assigned === null || assigned.includes(row.Id));
+    const access = lower(user.schoolSectionAccess || user.UserSchoolSectionAccess || 'all');
+    const sections = structure.Sections.filter(section => access === 'all' || access === section);
+    return { ok: true, branches, sections, defaultBranchId: structure.ActiveBranchId };
+  }
   async function state(input) {
     const scope = portalCbtScope(env, user, input);
     const [tests, profile] = await Promise.all([rows(CBT.tests, 'Scope.BranchId', scope.BranchId), entranceProfile(scope.BranchId)]);
@@ -141,11 +151,14 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
   }
   async function uploadOptions(input) {
     const scope = portalCbtScope(env, user, { ...input, Audience: 'student' });
-    const read = async collection => (await rows(collection, 'BranchId', scope.BranchId))
-      .filter(row => row.SchoolSection === scope.SchoolSection && !['archived', 'inactive'].includes(lower(row.Status)));
-    const [sessions, terms, classes] = await Promise.all(['academicSessions', 'academicTerms', 'academicClasses'].map(read));
-    return { ok: true, sessions: sessions.map(row => ({ SessionId: row.SessionId, Name: row.Name, Status: row.Status })),
-      terms: terms.map(row => ({ SessionId: row.SessionId, TermId: row.TermId, Name: row.Name })),
+    const groups = await Promise.all(['academicSessions', 'academicTerms', 'academicClasses'].map(collection =>
+      rows(collection, 'BranchId', scope.BranchId).then(records => records.filter(row => !['archived', 'inactive'].includes(lower(row.Status))))));
+    const access = lower(user.schoolSectionAccess || user.UserSchoolSectionAccess || 'all');
+    const availableSections = ['primary', 'secondary'].filter(section => (access === 'all' || access === section)
+      && groups.every(records => records.some(row => row.SchoolSection === section)));
+    const [sessions, terms, classes] = groups.map(records => records.filter(row => row.SchoolSection === scope.SchoolSection));
+    return { ok: true, availableSections, sessions: sessions.map(row => ({ SessionId: row.SessionId, Name: row.Name, Status: row.Status })),
+      terms: terms.map(row => ({ SessionId: row.SessionId, TermId: row.TermId, Name: row.Name, Status: row.Status })),
       classes: classes.map(row => ({ ClassId: row.ClassId, Name: row.Name })) };
   }
   async function uploadedTests(input) {
@@ -168,8 +181,8 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     const source = await get(env, 'academicCbtTests', id);
     if (!source || source.CbtTestId !== id || lower(source.BranchId || 'main') !== lower(scope.BranchId)
       || source.SchoolSection !== scope.SchoolSection) throw fail('This uploaded CBT test is not available in the selected branch and section.', 403);
-    const linked = await rows(CBT.tests, 'SourceCbtTestId', id);
-    return { ok: true, source: { Title: source.Title, CbtTestId: id }, tests: linked.filter(test => test.Status !== 'Deleted' && test.Audience === 'student'
+    const [linked, locations] = await Promise.all([rows(CBT.tests, 'SourceCbtTestId', id), examLocations()]);
+    return { ok: true, locations, source: { Title: source.Title, CbtTestId: id }, tests: linked.filter(test => test.Status !== 'Deleted' && test.Audience === 'student'
       && test.Scope?.WorkspaceId === scope.WorkspaceId && test.Scope?.BranchId === scope.BranchId && test.Scope?.SchoolSection === scope.SchoolSection)
       .map(test => ({ ...publicTest(test), ...test.Scope, Revision: test.__updateTime, CandidateCount: test.CandidateCount || 0 })) };
   }
@@ -639,5 +652,5 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     }
     return { ok: true, results: report };
   }
-  return { state, options, assessment, uploadOptions, uploadedTests, previewUploaded, uploadedResults, useUploadedTest, updateSchedule, editScheduled, deleteScheduled, create, details, enroll, schedule, cards, login, candidateAction, paperPage, review, approve, post, offlinePackage, offlineResults };
+  return { examLocations, state, options, assessment, uploadOptions, uploadedTests, previewUploaded, uploadedResults, useUploadedTest, updateSchedule, editScheduled, deleteScheduled, create, details, enroll, schedule, cards, login, candidateAction, paperPage, review, approve, post, offlinePackage, offlineResults };
 }

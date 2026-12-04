@@ -40,6 +40,7 @@ export function browserFixture() {
   const env = { ORGANISATION_EDITION: 'school', DYNAMAX_WORKSPACE_ID: 'fixture', STAFF_SESSION_SECRET: 'synthetic-exam-fixture-secret' };
   const objects = new Map();
   env.DYNAMAX_DOCUMENTS = { delete: async key => objects.delete(key), put: async (key, bytes) => { objects.set(key, bytes.slice()); return { etag: 'test' }; }, get: async key => objects.has(key) ? { arrayBuffer: async () => objects.get(key).buffer } : null };
+  put('settings', 'schoolStructure', { Branches: [{ Id: 'main', Name: 'Main Branch' }, { Id: 'area1', Name: 'Area 1 Primary' }] });
   put('settings', 'schoolProfile', { SchoolName: 'Example School', EntranceExamSubjects: [{ id: 'logic', name: 'Logic', maxScore: 100 }] });
   for (let i = 1; i <= 2; i++) put(source, `app-${i}`, { ApplicationReference: `APP/00${i}`, ApplicantName: `Candidate ${i}`, AcademicSession: '2026/2027', Term: 'First Term', ClassApplyingFor: 'Grade 7' });
   put('students', 'student1', { AdmissionNo: 'ST/001', StudentName: 'Example Student' });
