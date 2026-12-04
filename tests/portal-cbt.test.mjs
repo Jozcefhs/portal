@@ -373,7 +373,7 @@ test('single-paper previews preserve the uploaded image order and use the origin
   f.put('academicCbtTests', 'uploaded-cbt', { ...f.sourceRecord, PaperFiles:files });
   const ref = { ...f.input, PackageDigest:f.sourceRecord.PackageDigest };
   const info = await f.service.previewUploaded(ref);
-  assert.deepEqual(info.Parts, [{ Id:'', MaximumScore:f.sourceRecord.MaximumScore, Files:['first.png','second.png'] }]);
+  assert.deepEqual(info.Parts, [{ Id:'', DurationMinutes:30, StartsAt:'', MaximumScore:f.sourceRecord.MaximumScore, Files:['first.png','second.png'] }]);
   assert.deepEqual(info.Options, ['True','False']);
   for (const [index, file] of files.entries()) {
     const { page } = await f.service.previewUploaded({ ...ref, AssessmentPartId:'', PageIndex:index });
@@ -406,6 +406,45 @@ test('staff can preview both original files and keys before scheduling, without 
   assert.equal((await f.service.uploadedResults(f.input)).tests.length,1);
   f.objects.set(f.sourceKey, new Uint8Array([1,2,3]));
   await assert.rejects(f.service.previewUploaded({ ...f.input, PageIndex:0 }), /integrity/);
+});
+
+test('a saved Objective draft can gain a Theory paper once, keeping its link, corrected key and both chosen windows', async () => {
+  const f = await uploadedFixture(true);
+  const draft = await f.service.useUploadedTest({ ...f.input, AnswerKey:['False','True'] });
+  const before = (await f.service.details(draft)).test;
+  const input = { ...f.input, ...before.SplitSource, ExistingDraftId:draft.TestId, ExistingDraftRevision:before.Revision,
+    AssessmentPartId:'both', DurationMinutes:40, Instructions:'Write clearly.', TheoryWindow:{ ...f.input, DurationMinutes:50 } };
+  await assert.rejects(f.service.useUploadedTest({...input, ExistingDraftRevision:'stale'}), /changed/);
+  const result = await f.service.useUploadedTest(input);
+  assert.equal(result.TestId, draft.TestId);
+  const count = f.events.length;
+  assert.equal((await f.service.useUploadedTest(input)).TheoryTestId,result.TheoryTestId);
+  assert.equal(f.events.length,count);
+  const after = (await f.service.details(draft)).test, theory = (await f.service.details({TestId:result.TheoryTestId})).test;
+  assert.deepEqual(after.Questions,before.Questions); assert.deepEqual(after.Paper,before.Paper);
+  assert.equal(after.DurationMinutes,40); assert.equal(theory.DurationMinutes,50);
+  assert.equal(theory.CompanionTestId,draft.TestId); assert.equal(after.CompanionTestId,result.TheoryTestId);
+  assert.equal(after.Status,'Draft'); assert.equal(theory.Status,'Draft');
+  assert.deepEqual(await f.get(null,'academicCbtTests','uploaded-cbt'),f.sourceRecord);
+  await assert.rejects(f.service.useUploadedTest({...input, DurationMinutes:35}), /already has a linked/);
+});
+
+test('deleting a draft retires only that remote paper and preserves its source and companion on retry', async () => {
+  const f = await uploadedFixture(true);
+  const pair = await f.service.useUploadedTest({ ...f.input, AssessmentPartId: 'both', TheoryWindow: f.input });
+  const original = (await f.service.details(pair)).test;
+  await assert.rejects(f.service.deleteScheduled(original), /changed/);
+  await assert.rejects(f.service.deleteDraft({ ...original, Revision: 'stale' }), /changed/);
+  await f.service.deleteDraft(original);
+  const writes = f.events.length;
+  await f.service.deleteDraft(original);
+  assert.equal(f.events.length, writes);
+  await assert.rejects(f.service.details(pair), /not available/);
+  const sibling = (await f.service.details({ TestId: pair.TheoryTestId })).test;
+  assert.equal(sibling.CompanionTestId, undefined); assert.equal(sibling.Status, 'Draft');
+  assert.deepEqual(await f.get(null, 'academicCbtTests', 'uploaded-cbt'), f.sourceRecord);
+  await f.service.schedule(sibling);
+  await assert.rejects(f.service.deleteDraft((await f.service.details(sibling)).test), /changed/);
 });
 
 test('separately scheduled uploads offer the correct date and duration for each remote paper', async () => {

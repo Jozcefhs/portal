@@ -210,12 +210,15 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     return { ok: true, Options: options, AnswerKey: (source.AnswerKey || []).map(key => options.find(option => lower(option) === lower(key)) ?? ''),
       NumberOfQuestions: source.NumberOfQuestions,
       Teacher: source.TeacherName || source.TeacherUsername || '', MaximumScore: source.MaximumScore,
-      Parts: parts.map(Id => ({ Id, MaximumScore: Id === 'theory' ? source.TheoryMaximumScore : Id === 'objective' ? source.ObjectiveMaximumScore : source.MaximumScore,
+      Parts: parts.map(Id => ({ Id, DurationMinutes: (Id === 'theory' ? source.TheoryDurationMinutes : source.ObjectiveDurationMinutes) || source.DurationMinutes,
+        StartsAt: source.TheoryStartsAt ? (Id === 'theory' ? source.TheoryStartsAt : source.StartsAt) : '',
+        MaximumScore: Id === 'theory' ? source.TheoryMaximumScore : Id === 'objective' ? source.ObjectiveMaximumScore : source.MaximumScore,
         Files: uploadedPaperFiles(source, Id).map(file => file.FileName) })) };
   }
   async function useUploadedTest(input) {
     const { source, scope } = await uploadedSource(input);
     const part = source.PaperMode === 'split' ? clean(input.AssessmentPartId) : '';
+    if (input.ExistingDraftId && part !== 'both') throw fail('Choose both papers to split this draft.');
     if (source.PaperMode === 'split' && !['objective', 'theory', 'both'].includes(part)) throw fail('Choose Objective, Theory or both papers.');
     if (input.AnswerKey !== undefined && (part === 'theory' || !Array.isArray(input.AnswerKey) || input.AnswerKey.length !== Number(source.NumberOfQuestions)
       || input.AnswerKey.some(answer => !source.Options.includes(answer)))) throw fail('Choose one valid answer for each Objective question.');
@@ -227,6 +230,24 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     if (input.AssessmentPartId === 'both') {
       if (source.PaperMode !== 'split' || !uploadedPaperFiles(source, 'theory').length) throw fail('Both Objective and Theory files are required.');
       normalizeSchedule(input.TheoryWindow || {});
+      if (input.ExistingDraftId) {
+        const existing = await staffTest(input.ExistingDraftId);
+        if (existing.Status !== 'Draft' || existing.SourceCbtTestId !== source.CbtTestId || existing.Academic?.AssessmentPartId !== 'objective'
+          || (existing.SourcePackageDigest ? existing.SourcePackageDigest !== source.PackageDigest : existing.SourceRevision !== source.__updateTime)) {
+          throw fail('Reopen the original Objective draft to split it using its saved upload.', 409);
+        }
+        const window = normalizeSchedule(input), instructions = clean(input.Instructions);
+        if (Date.parse(window.EndsAt) <= clock() || instructions.length > 8000 || input.AnswerKey !== undefined) throw fail('Choose a future closing time and keep the Objective draft’s saved answer key.');
+        const requestId = await cbtHash(JSON.stringify([existing.TestId, input.ExistingDraftRevision, window, normalizeSchedule(input.TheoryWindow), instructions]));
+        if (existing.CompanionTestId) {
+          if (existing.SplitRequestId === requestId) return { ok: true, TestId: existing.TestId, TheoryTestId: existing.CompanionTestId, message: 'Both papers are already linked.' };
+          throw fail('This draft already has a linked paper. Reopen its register.', 409);
+        }
+        await checkUnused(existing, input.ExistingDraftRevision, 'Draft');
+        const theory = await build('theory', input.TheoryWindow);
+        if (theory.reuse) throw fail('A separate Theory exam already exists. Open its register before changing the split.', 409);
+        return savePair({ test: { ...existing, ...window, Instructions: instructions, UpdatedAt: iso(clock()) }, previous: existing }, theory, requestId);
+      }
       return savePair(await build('objective', input), await build('theory', input.TheoryWindow));
     }
     return saveSingle(await build(part, input), true);
@@ -342,7 +363,9 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
   async function details(input) {
     const test = await staffTest(input.TestId);
     const candidates = await rows(CBT.candidates, 'TestId', test.TestId);
-    return { ok: true, test: { ...publicTest(test), ScheduledChangeBlock: scheduledChangeBlock(test, candidates), UsesUploadedPaper: Boolean(test.SourceCbtTestId), ContentMode: test.ContentMode || 'native', Paper: test.Paper ? { FileName: test.Paper.FileName, PageCount: test.Paper.Pages.length } : null, Academic: test.Academic, Revision: test.__updateTime, Questions: test.Questions },
+    const splitSource = test.Status === 'Draft' && !test.CompanionTestId && test.SourceCbtTestId && test.Academic?.AssessmentPartId === 'objective'
+      ? { CbtTestId: test.SourceCbtTestId, PackageDigest: test.SourcePackageDigest, Revision: test.SourceRevision } : null;
+    return { ok: true, test: { ...publicTest(test), SplitSource: splitSource, ScheduledChangeBlock: scheduledChangeBlock(test, candidates), UsesUploadedPaper: Boolean(test.SourceCbtTestId), ContentMode: test.ContentMode || 'native', Paper: test.Paper ? { FileName: test.Paper.FileName, PageCount: test.Paper.Pages.length } : null, Academic: test.Academic, Revision: test.__updateTime, Questions: test.Questions },
       candidates: candidates.map(candidateView), available: (test.Status === 'Draft' && !automaticStudentAccess(test) ? await sources(test) : []).map(row => sourceIdentity(test, row)).map(({ SourcePath, ...row }) => row) };
   }
   async function enroll(input) {
@@ -406,8 +429,8 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     if (test.FirstUsedAt || candidates.some(row => row.Status !== 'Ready' || row.AttemptId || row.StartedAt || row.SubmittedAt || row.PostedAt || Object.keys(row.Answers || {}).length)) return 'A candidate has already started this paper.';
     return '';
   }
-  async function checkUnused(test, revision) {
-    if (test.Status !== 'Scheduled' || !revision || revision !== test.__updateTime) throw fail('The examination changed. Reopen its register and try again.', 409);
+  async function checkUnused(test, revision, expectedStatus = 'Scheduled') {
+    if (test.Status !== expectedStatus || !revision || revision !== test.__updateTime) throw fail('The examination changed. Reopen its register and try again.', 409);
     const reason = scheduledChangeBlock(test, await rows(CBT.candidates, 'TestId', test.TestId));
     if (reason) throw fail(reason, 409);
   }
@@ -429,20 +452,23 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     await commit(env, [write(CBT.tests, test.TestId, { ...test, ...window, Title: title, Instructions: instructions, Questions: questions, Paper: paper || null, UpdatedAt: iso(clock()) }, test), audit('EDIT_SCHEDULED_TEST', test)]);
     return { ok: true, TestId: test.TestId, message: 'Scheduled test updated. The same candidate link is ready to use.' };
   }
-  async function deleteScheduled(input) {
+  async function deleteUnusedTest(input, expectedStatus) {
+    const label = expectedStatus === 'Draft' ? 'Draft' : 'Scheduled test';
     const test = await staffTest(input.TestId, true);
-    if (test.Status === 'Deleted' && test.DeletedFromRevision === input.Revision) return { ok: true, message: 'Scheduled test already deleted.' };
-    await checkUnused(test, input.Revision);
+    if (test.Status === 'Deleted' && test.DeletedFromRevision === input.Revision) return { ok: true, message: label + ' already deleted.' };
+    await checkUnused(test, input.Revision, expectedStatus);
     const removal = { Status: 'Deleted', NextTestId: await cbtHash(crypto.randomUUID()), DeletedFromRevision: test.__updateTime, DeletedAt: iso(clock()), CompanionTestId: '' };
-    const writes = [{ ...write(CBT.tests, test.TestId, removal, test), updateMask: Object.keys(removal) }, audit('DELETE_SCHEDULED_TEST', test)];
+    const writes = [{ ...write(CBT.tests, test.TestId, removal, test), updateMask: Object.keys(removal) }, audit(expectedStatus === 'Draft' ? 'DELETE_DRAFT' : 'DELETE_SCHEDULED_TEST', test)];
     if (test.CompanionTestId) {
       const sibling = await staffTest(test.CompanionTestId);
       if (sibling.CompanionTestId !== test.TestId) throw fail('Check the linked papers before deleting this test.', 409);
       writes.push({ ...write(CBT.tests, sibling.TestId, { CompanionTestId: '' }, sibling), updateMask: ['CompanionTestId'] });
     }
     await commit(env, writes);
-    return { ok: true, message: 'Scheduled test deleted. Its candidate link is closed.' };
+    return { ok: true, message: label + ' deleted. Its candidate link is closed.' };
   }
+  const deleteDraft = input => deleteUnusedTest(input, 'Draft');
+  const deleteScheduled = input => deleteUnusedTest(input, 'Scheduled');
   async function cards(input) {
     const test = await staffTest(input.TestId);
     if (automaticStudentAccess(test)) return { ok: true, test: publicTest(test), cards: [], automaticAccess: true };
@@ -652,5 +678,5 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     }
     return { ok: true, results: report };
   }
-  return { examLocations, state, options, assessment, uploadOptions, uploadedTests, previewUploaded, uploadedResults, useUploadedTest, updateSchedule, editScheduled, deleteScheduled, create, details, enroll, schedule, cards, login, candidateAction, paperPage, review, approve, post, offlinePackage, offlineResults };
+  return { examLocations, state, options, assessment, uploadOptions, uploadedTests, previewUploaded, uploadedResults, useUploadedTest, updateSchedule, editScheduled, deleteScheduled, deleteDraft, create, details, enroll, schedule, cards, login, candidateAction, paperPage, review, approve, post, offlinePackage, offlineResults };
 }

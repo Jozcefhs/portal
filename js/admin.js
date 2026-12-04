@@ -17932,7 +17932,7 @@ function academicManagementHeader(data, rows, message = '') {
   <div class="academic-homework-actions academic-toolbar-actions" role="group" aria-label="Academic shortcuts">
     ${scoreRegisterLabel ? `<button type="button" data-academic-open-score-register>${escapeHtml(scoreRegisterLabel)}</button>` : ''}
     ${data.permissions?.canAllocateClassStudents ? `<button type="button" data-academic-open-allocation>Allocate ${escapeHtml(learner.plural)}</button>` : ''}
-    ${data.permissions?.canReviewScores ? `<a class="btn secondary" href="/exams-admin.html?audience=student&branch=${encodeURIComponent(selectedBranchId || 'main')}&section=${encodeURIComponent(academicManagementFilters.section || 'secondary')}">Entrance / remote exams</a>` : ''}
+    ${data.permissions?.canReviewScores ? `<a class="btn secondary" target="_blank" rel="noopener" href="/exams-admin.html?audience=student&branch=${encodeURIComponent(selectedBranchId || 'main')}&section=${encodeURIComponent(academicManagementFilters.section || 'secondary')}">Entrance / remote exams</a>` : ''}
     ${data.permissions?.canEnterScores ? '<button type="button" data-academic-diary>Teaching diaries</button><button type="button" data-teacher-homework>Homework / parent message</button>' : ''}
     ${data.permissions?.canManageStructure ? '<button type="button" data-staff-meetings>Staff meetings</button>' : ''}
   </div>
