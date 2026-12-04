@@ -229,6 +229,7 @@ try {
   const studentTest = studentTests.find(test => test.PaperPart === 'objective');
   assert.equal(studentTests.find(test => test.PaperPart === 'theory').Status, 'Scheduled');
   const student = await browser.newPage({ viewport: { width: 390, height: 844 } }); student.on('pageerror', error => errors.push(error.message));
+  await student.clock.install();
   await student.goto(`${base}/exam.html?test=${studentTest.TestId}`); await student.locator('#examReference').fill('ST/001'); await student.locator('#examPassword').fill('StudentPass1!');
   await student.locator('#examLogin button[type=submit]').click(); await student.locator('#startExam').click(); await student.locator('#dialogConfirm').click();
   await student.locator('#candidatePaper img').waitFor();
@@ -240,7 +241,31 @@ try {
   assert.ok(panels[0].x + panels[0].width <= panels[1].x && panels[1].x + panels[1].width <= panels[2].x);
   await student.screenshot({path:resolve(output,'split-desktop.png')});
   await student.locator('[name=Q1][value=B]').check(); await student.locator('[name=Q2][value=D]').check();
+  async function extendStudentDeadline(newTime) {
+    await admin.locator('[data-refresh]').click();
+    await admin.locator('#testDetails tr').filter({hasText:'ST/001'}).getByRole('button',{name:'Extend time'}).click();
+    await admin.getByLabel('New deadline (WAT)').fill(newTime);
+    await admin.getByRole('button',{name:'Save new deadline'}).click();
+    await admin.locator('[data-time-extension]').waitFor({state:'detached'});
+    await admin.locator('#managerStatus').filter({hasText:'New deadline saved'}).waitFor();
+  }
+  await extendStudentDeadline(wat(Date.now() + 75*60000));
+  // Cross the deadline still displayed in the pupil's tab before its next normal poll.
+  // The portal checks with the server and re-enables the same answer controls.
+  await student.clock.fastForward(31*60000);
+  await student.waitForFunction(() => parseInt(document.querySelector('#examTimer').textContent,10) >= 73, null, {timeout:45000});
+  assert.equal(await student.locator('#submitExam').isEnabled(),true);
+  fixture.setClockOffset(80*60000);
+  await student.locator('#examDone').waitFor({state:'visible',timeout:45000});
+  await extendStudentDeadline(wat(Date.now() + 100*60000));
+  await student.locator('#examWork').waitFor({state:'visible',timeout:45000});
+  assert.equal(await student.locator('#examDone').isVisible(),false);
+  assert.equal(await student.locator('[name=Q1][value=B]').isChecked(),true);
+  assert.equal(await student.locator('[name=Q2][value=D]').isChecked(),true);
+  assert.equal(await student.locator('#submitExam').isEnabled(),true);
+  assert.ok(parseInt(await student.locator('#examTimer').innerText(),10)>=18);
   await student.locator('#submitExam').click(); await student.locator('#dialogConfirm').click(); await student.locator('#examDone').waitFor({ state: 'visible' });
+  fixture.setClockOffset(0);
   assert.equal(await student.locator('#nextPaper').getAttribute('href'), '/exam.html?test=' + studentTest.CompanionTestId);
   await student.locator('#nextPaper').click(); await student.locator('#examReference').fill('ST/001');
   await student.locator('#examPassword').fill('StudentPass1!'); await student.locator('#examLogin button[type=submit]').click();
@@ -322,5 +347,5 @@ try {
   await assert.rejects(fixture.staff.details(unused), /not available/);
 
   assert.deepEqual(errors, []);
-  console.log('PASS: native and uploaded split exams, paper previews and retry, scheduled edits and deletion, clipboard, candidate login, answer pad, autosave, marking and posting.');
+  console.log('PASS: split exams, schedules, individual time extensions, live countdown, automatic reopening with saved answers, marking and posting.');
 } finally { await browser?.close(); await new Promise(resolve => server.close(resolve)); }

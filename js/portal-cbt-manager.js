@@ -536,6 +536,30 @@
     }); };
     holder.prepend(form); form.scrollIntoView(); fields.Title.focus({ preventScroll: true });
   }
+  function extendCandidateTime(test, row) {
+    const holder = $('testDetails');
+    holder.querySelector('[data-time-extension]')?.remove();
+    const form = document.createElement('form');
+    form.dataset.timeExtension = '';
+    form.innerHTML = `<h3>Extend time for ${escape(row.DisplayName)} · ${escape(row.Reference)}</h3>
+      <p>${escape(test.Title)} · Current deadline: ${escape(time(row.ExpiresAt))}</p>
+      <label>New deadline (WAT)<input type="datetime-local" name="deadline" step="1" required></label>
+      <div class="exam-actions"><button type="submit">Save new deadline</button><button type="button" data-cancel>Cancel</button></div>`;
+    const deadline = form.elements.deadline;
+    const fullDuration = Date.parse(row.StartedAt) + test.DurationMinutes * 60000;
+    const suggested = Math.max(Date.parse(row.ExpiresAt), Date.now(), fullDuration);
+    deadline.value = new Date(Math.ceil(suggested / 1000) * 1000 + 3600000).toISOString().slice(0, 19);
+    form.querySelector('[data-cancel]').onclick = () => form.remove();
+    form.onsubmit = event => {
+      event.preventDefault();
+      run(async () => {
+        const result = await api('extendTime', { TestId: test.TestId, CandidateId: row.CandidateId,
+          PreviousExpiresAt: row.ExpiresAt, ExpiresAt: deadline.value + '+01:00' });
+        await details(test.TestId); status(result.message);
+      });
+    };
+    holder.querySelector('.exam-table').before(form); deadline.focus();
+  }
   async function openRegister(id) {
     await details(id);
     $('testEditor').hidden = $('remoteSchedule').hidden = $('uploadedPicker').hidden = true;
@@ -557,7 +581,7 @@
       ${automatic ? `<p>All eligible active students in this class and subject have access automatically. Share the link above. Students sign in with their admission number and existing student password; no separate registration or examination password is needed.</p>${data.test.Status === 'Draft' ? '<div class="exam-actions"><button type="button" data-edit>Edit draft</button><button type="button" data-schedule>Open examination</button></div>' : ''}` : data.test.Status === 'Draft' ? `<p>Register candidates, then open the examination. Opening freezes its questions, candidates and delivery assignments.</p><div class="exam-actions"><button type="button" data-edit>Edit draft</button><button type="button" data-select-all>Select all unregistered</button><select aria-label="Delivery mode" data-delivery>${data.test.Audience === 'applicant' ? '<option value="offline">School network (offline)</option>' : ''}<option value="online">Remote over internet</option></select><button type="button" data-enroll>Register selected candidates</button><button type="button" data-schedule>Open examination</button></div><div class="exam-options">${available.map(row => `<label class="row-check"><input type="checkbox" value="${escape(row.Reference)}" data-candidate-check>${escape(row.DisplayName)} · ${escape(row.Reference)}</label>`).join('') || '<p>No unregistered candidates in this class and period.</p>'}</div>` : '<p>Offline applicants: open Local CBT Server → Entrance exams, then pull this examination before disconnecting the internet. Each offline exam is reserved to one CBT server.</p>'}
       <div class="exam-actions"><button type="button" data-cards>Preview / print access cards</button><button type="button" data-refresh>Refresh results</button>${manual ? '' : '<button type="button" data-post-all>Post approved results</button>'}</div>
       ${manual ? '<p>Enter approved Theory marks manually in the scorebook.</p>' : ''}
-      <div class="exam-table"><table><thead><tr><th>Candidate</th><th>Reference</th><th>Delivery</th><th>Attempt</th><th>Score</th><th>Online result</th><th></th></tr></thead><tbody>${data.candidates.map(row => `<tr><td>${escape(row.DisplayName)}</td><td>${escape(row.Reference)}</td><td>${escape(row.Delivery)}</td><td>${escape(row.Status)}</td><td>${row.Status === 'Ready' || row.Status === 'In progress' ? '—' : row.NeedsMarking ? 'Needs marking' : escape(row.RawScore)}</td><td>${escape(row.PostMessage || (manual ? 'Manual entry' : 'Not posted'))}</td><td>${['Submitted', 'Approved', 'In progress'].includes(row.Status) ? `<button type="button" data-review="${row.CandidateId}">${row.Status === 'In progress' ? 'Review' : 'Answers / print'}</button>` : ''}${row.Status === 'Approved' && !manual ? `<button type="button" data-post="${row.CandidateId}">Post result</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7">No candidates registered.</td></tr>'}</tbody></table></div>`;
+      <div class="exam-table"><table><thead><tr><th>Candidate</th><th>Reference</th><th>Delivery</th><th>Attempt</th><th>Score</th><th>Online result</th><th></th></tr></thead><tbody>${data.candidates.map(row => `<tr><td>${escape(row.DisplayName)}</td><td>${escape(row.Reference)}</td><td>${escape(row.Delivery)}</td><td>${escape(row.Status)}${row.CanExtendTime ? `<br>${escape(time(row.ExpiresAt))}` : ''}</td><td>${row.Status === 'Ready' || row.Status === 'In progress' ? '—' : row.NeedsMarking ? 'Needs marking' : escape(row.RawScore)}</td><td>${escape(row.PostMessage || (manual ? 'Manual entry' : 'Not posted'))}</td><td>${['Submitted', 'Approved', 'In progress'].includes(row.Status) ? `<button type="button" data-review="${row.CandidateId}">${row.Status === 'In progress' ? 'Review' : 'Answers / print'}</button>` : ''}${row.CanExtendTime ? `<button type="button" data-extend="${escape(row.CandidateId)}">Extend time</button>` : ''}${row.Status === 'Approved' && !manual ? `<button type="button" data-post="${row.CandidateId}">Post result</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7">No candidates registered.</td></tr>'}</tbody></table></div>`;
     if (data.test.Paper) {
       const button = document.createElement('button'); button.textContent = 'Preview question paper'; button.type = 'button';
       const preview = document.createElement('div'); preview.className = 'exam-paper-preview'; preview.hidden = true;
@@ -586,6 +610,9 @@
     });
     if (find('[data-schedule]')) find('[data-schedule]').onclick = () => run(async () => { const result = await api('schedule', { TestId: id }); await details(id); status(result.message); });
     find('[data-refresh]').onclick = () => run(() => details(id)); find('[data-cards]').onclick = () => run(() => cards(id));
+    for (const button of $('testDetails').querySelectorAll('[data-extend]')) {
+      button.onclick = () => extendCandidateTime(data.test, data.candidates.find(row => row.CandidateId === button.dataset.extend));
+    }
     $('testDetails').querySelectorAll('[data-review]').forEach(button => { button.onclick = () => run(() => review(id, button.dataset.review)); });
     $('testDetails').querySelectorAll('[data-post]').forEach(button => { button.onclick = () => run(async () => { const result = await api('post', { TestId: id, CandidateId: button.dataset.post }); await details(id); status(result.message); }); });
     if (!manual) find('[data-post-all]').onclick = () => run(async () => {

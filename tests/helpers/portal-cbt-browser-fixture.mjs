@@ -7,7 +7,7 @@ import { academicCbtPaperDigest } from '../../functions/lib/academic-cbt-papers.
 // Synthetic data only. Production examination rules and the Firestore codec run
 // unchanged; storage and academic context are kept entirely inside this process.
 export function browserFixture() {
-  const db = new Map(); let revision = 0;
+  const db = new Map(); let revision = 0, clockOffset = 0;
   const source = 'schoolBranches/main/sections/secondary/applications';
   const put = (path, id, data) => db.set(`${path}/${id}`, firestoreDocumentToObject({
     name: `${path}/${id}`, fields: objectToFirestoreFields(data), updateTime: `r${++revision}`
@@ -17,7 +17,7 @@ export function browserFixture() {
   const component = { Id: 'ca1', Name: 'CA1', MaximumScore: 100, SourceMode: 'any', ScoreEntryMode: 'objective-theory', ObjectiveMaximumScore: 40, TheoryMaximumScore: 60,
     ScoreParts: [{ Id: 'objective', SourceMode: 'built-in-cbt' }, { Id: 'theory', SourceMode: 'manual' }] };
   const allocation = { SessionId: 'session', TermId: 'term', ClassId: 'grade7', SubjectId: 'logic', TeacherUsername: 'teacher', Status: 'Active' };
-  const dependencies = { get, studentQuery: async (_env, _path, opts) => list('students').filter(row => opts.filters.every(filter => row[filter.field] === filter.value)).map(row => ({ ...row, __scopePath: 'students' })), query: async (_env, path, opts) => {
+  const dependencies = { get, now: () => Date.now() + clockOffset, studentQuery: async (_env, _path, opts) => list('students').filter(row => opts.filters.every(filter => row[filter.field] === filter.value)).map(row => ({ ...row, __scopePath: 'students' })), query: async (_env, path, opts) => {
     buildStructuredQuery(path, opts);
     return list(path).filter(row => opts.filters.every(filter => filter.field.split('.').reduce((value, key) => value?.[key], row) === filter.value));
   }, commit: async (_env, writes) => {
@@ -29,7 +29,11 @@ export function browserFixture() {
     for (const w of writes) {
       const key = `${w.collectionPath}/${w.documentId}`, previous = db.get(key);
       put(w.collectionPath, w.documentId, w.data);
-      if (w.updateMask) db.set(key, { ...previous, ...db.get(key) });
+      if (w.updateMask) {
+        const merged = { ...previous, ...db.get(key) };
+        for (const field of w.updateMask) if (!Object.hasOwn(w.data, field)) delete merged[field];
+        db.set(key, merged);
+      }
     }
   }, schoolRows: async (_env, collection) => list(collection === 'applications' ? source : 'students').map(row => ({ ...row, __scopePath: collection === 'applications' ? source : 'students' })),
   academic: async () => ({ component, context: { scheme: { Components: [component] }, allocation, roster: [{ StudentRef: 'ST/001' }],
@@ -60,5 +64,6 @@ export function browserFixture() {
       AssessmentComponentId: 'ca1', AssessmentComponentName: 'CA1', PaperMode: 'split', MaximumScore: 100, ObjectiveMaximumScore: 40, TheoryMaximumScore: 60,
       NumberOfQuestions: 2, Options: ['A', 'B', 'C', 'D'], AnswerKey: ['B', 'D'], DurationMinutes: 30, TheoryDurationMinutes: 40, PaperFiles: [paper], TheoryPaperFiles: [paper] });
   }
-  return { staff: createPortalCbtService(env, actor, dependencies), candidate: createPortalCbtService(env, null, dependencies), db, source, seedUploadedStudentExam };
+  return { staff: createPortalCbtService(env, actor, dependencies), candidate: createPortalCbtService(env, null, dependencies), db, source, seedUploadedStudentExam,
+    setClockOffset(ms) { clockOffset = ms; } };
 }

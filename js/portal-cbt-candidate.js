@@ -7,6 +7,7 @@
   const random = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('');
   let client, candidateId = '', attempt = null, answers = {}, version = 0, acknowledged = 0, offset = 0, busy = false, submissionPending = false, timer, lastContact = 0;
   let flags = new Set(), current = '', questionViews = new Map();
+  let checkingDeadline = false;
   const status = text => { $('examStatus').textContent = text; };
   const testId = new URLSearchParams(location.search).get('test') || '';
   $('testId').value = testId;
@@ -41,32 +42,34 @@
     try {
       const response = await fetch('/api/portal-cbt', { method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, CandidateId: candidateId, ClientId: client, ...extra }) });
-      const data = await response.json(); if (!response.ok || data.ok === false) throw new Error(data.message || 'The server did not confirm this request.');
+      const data = await response.json(); if (!response.ok || data.ok === false) throw Object.assign(new Error(data.message || 'The server did not confirm this request.'), { status: response.status });
       if (action !== 'paperPage') lastContact = Date.now(); // Paper reads do not renew the active-browser lease.
       return data;
     } finally { clearTimeout(timeout); }
   }
   function persist() {
-    try { sessionStorage.setItem(pendingKey(), JSON.stringify({ Answers: answers, SaveVersion: version, BaseVersion: acknowledged, submissionPending, flags: [...flags], current })); }
+    try { sessionStorage.setItem(pendingKey(), JSON.stringify({ Answers: answers, SaveVersion: version, BaseVersion: acknowledged, submissionPending, ExpiresAt: attempt.ExpiresAt, flags: [...flags], current })); }
     catch (_) { status('This browser could not keep a recovery copy. Keep this page open while answers save to the server.'); }
   }
   function updateTimer() {
     if (!attempt || attempt.Status !== 'In progress') return;
     const seconds = Math.max(0, Math.ceil((Date.parse(attempt.ExpiresAt) - (Date.now() + offset)) / 1000));
     $('examTimer').textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-    if (!seconds && !submissionPending) { submissionPending = true; version = Math.max(version, acknowledged + 1); freezeAnswers(); persist(); flush(); }
+    if (!seconds && !checkingDeadline) {
+      checkingDeadline = true; setAnswersDisabled(true); persist(); flush();
+    }
   }
-  function freezeAnswers() {
-    $('questions').querySelectorAll('fieldset').forEach(field => { field.disabled = true; });
-    $('answerPad').querySelectorAll('button').forEach(button => { button.disabled = true; });
-    $('submitExam').disabled = true;
+  function setAnswersDisabled(disabled) {
+    $('questions').querySelectorAll('fieldset').forEach(field => { field.disabled = disabled; });
+    $('answerPad').querySelectorAll('button').forEach(button => { button.disabled = disabled; });
+    $('submitExam').disabled = disabled;
   }
   function done(next) {
-    attempt = next; clearInterval(timer);
+    attempt = next; clearInterval(timer); submissionPending = checkingDeadline = false;
     document.body.classList.remove('active-sitting');
     $('examLogin').hidden = $('examLobby').hidden = $('examWork').hidden = true; $('examDone').hidden = false;
     $('examReceipt').textContent = `Reference: ${next.Reference} · Submitted: ${new Date(next.SubmittedAt).toLocaleString()} · Receipt: ${next.AttemptId}`;
-    $('saveState').textContent = ''; status(next.TimedOut ? 'Time expired. The school server submitted the answers it received before the deadline.' : 'Submission confirmed by the school server.');
+    $('saveState').textContent = ''; status(next.TimedOut ? 'Time expired. Your saved answers were submitted. Keep this page open if you are waiting for extra time.' : 'Submission confirmed by the school server.');
     try { sessionStorage.removeItem(pendingKey()); sessionStorage.removeItem(recoveryKey()); } catch (_) {}
   }
   function displayQuestion(id, focus = false) {
@@ -128,7 +131,8 @@
     }
     if (['Submitted', 'Approved'].includes(next.Status)) return done(next);
     if (next.Status !== 'In progress') { $('examLobby').hidden = false; return; }
-    $('examLobby').hidden = true; $('examWork').hidden = false;
+    $('examDone').hidden = $('examLobby').hidden = true; $('examWork').hidden = false;
+    submissionPending = checkingDeadline = false;
     document.body.classList.add('active-sitting');
     $('sittingTitle').textContent = next.Title; $('sittingSubject').textContent = next.SubjectName;
     $('sittingCandidate').textContent = next.DisplayName + ' · ' + next.Reference;
@@ -142,7 +146,7 @@
       current = saved?.current || '';
       const sameAnswers = saved && JSON.stringify(saved.Answers) === JSON.stringify(answers);
       if (saved && saved.SaveVersion > saved.BaseVersion && (saved.submissionPending || !sameAnswers)) {
-        if (saved.BaseVersion === acknowledged || (saved.submissionPending && sameAnswers)) { answers = saved.Answers; version = Math.max(saved.SaveVersion, acknowledged + 1); submissionPending = saved.submissionPending === true; }
+        if (saved.BaseVersion === acknowledged || (saved.submissionPending && sameAnswers)) { answers = saved.Answers; version = Math.max(saved.SaveVersion, acknowledged + 1); submissionPending = saved.submissionPending === true && (!next.TimeExtended || saved.ExpiresAt === next.ExpiresAt); }
         else {
           sessionStorage.setItem(recoveryKey(), JSON.stringify(saved.Answers));
           notice('Saved answers changed. Your unconfirmed answers are kept in the recovery copy on this page. Close duplicate tabs and compare the answers before continuing.');
@@ -189,7 +193,7 @@
       $('questions').append(field);
     });
     displayQuestion(questionViews.has(current) ? current : next.Questions[0]?.QuestionId); updateProgress();
-    if (submissionPending) freezeAnswers();
+    setAnswersDisabled(submissionPending);
     clearInterval(timer); timer = setInterval(updateTimer, 1000); updateTimer(); flush();
   }
   async function loadPaper(count) {
@@ -232,20 +236,41 @@
     }
   }
   async function flush() {
+    if (!busy && attempt?.Status === 'Submitted' && attempt.TimedOut) {
+      busy = true;
+      try {
+        const { attempt: latest } = await request('session');
+        if (latest.Status !== 'Submitted') {
+          render(latest);
+          if (latest.Status === 'In progress') status('Your time has been extended. Continue from your saved answers.');
+        }
+      } catch (error) {
+        if (error.status === 401) { attempt = null; status('Sign in again to check for extra time.'); $('examLogin').hidden = false; }
+      } finally { busy = false; }
+      return;
+    }
     if (busy || !attempt || attempt.Status !== 'In progress') return;
-    if (!submissionPending && version <= acknowledged && Date.now() - lastContact < 30000) return;
+    if (!checkingDeadline && !submissionPending && version <= acknowledged && Date.now() - lastContact < 10000) return;
     busy = true;
     const sendingVersion = Math.max(version, submissionPending ? acknowledged + 1 : 0);
     const sending = submissionPending ? 'submit' : sendingVersion > acknowledged ? 'save' : 'session';
     let confirmed = false;
     try {
-      const data = await request(sending, { Answers: { ...answers }, SaveVersion: sendingVersion, BaseVersion: acknowledged });
+      const data = await request(sending, sending === 'session' ? {} : { Answers: { ...answers }, SaveVersion: sendingVersion, BaseVersion: acknowledged, ExpectedExpiresAt: attempt.ExpiresAt });
       offset = Date.parse(data.attempt.ServerTime) - Date.now();
       acknowledged = Math.max(acknowledged, data.attempt.SaveVersion || 0);
       if (data.attempt.Status !== 'In progress') { done(data.attempt); return; }
+      const extended = attempt.ExpiresAt !== data.attempt.ExpiresAt;
+      if (extended || checkingDeadline) {
+        if (extended) submissionPending = false;
+        attempt.ExpiresAt = data.attempt.ExpiresAt;
+        checkingDeadline = false;
+        setAnswersDisabled(submissionPending);
+        updateTimer();
+      }
       persist();
       $('saveState').textContent = version > acknowledged ? 'Saving answers…' : 'All answers saved online';
-      status(''); confirmed = true;
+      status(extended ? 'Your time has been extended.' : ''); confirmed = true;
     } catch (error) {
       $('saveState').textContent = 'Not yet saved online — retrying';
       status(`${error.message} Keep this page open. The timer continues; reconnect as soon as possible.`);
@@ -271,7 +296,7 @@
   };
   $('submitExam').onclick = async () => {
     if (!await notice(`${$('examProgress').textContent}. ${$('reviewCount').textContent}. Submit this paper now?`, true)) return;
-    submissionPending = true; version = Math.max(version, acknowledged + 1); freezeAnswers(); persist(); flush();
+    submissionPending = true; version = Math.max(version, acknowledged + 1); setAnswersDisabled(true); persist(); flush();
   };
   window.addEventListener('online', flush);
   window.addEventListener('beforeunload', event => { if (attempt?.Status === 'In progress') { persist(); event.preventDefault(); event.returnValue = ''; } });

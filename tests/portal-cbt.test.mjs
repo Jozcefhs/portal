@@ -44,7 +44,11 @@ function fixture(overrides = {}) {
     writes.forEach(write => {
       const key = `${write.collectionPath}/${write.documentId}`, previous = db.get(key);
       events.push(structuredClone(write)); put(write.collectionPath, write.documentId, write.data);
-      if (write.updateMask) db.set(key, { ...previous, ...db.get(key) });
+      if (write.updateMask) {
+        const merged = { ...previous, ...db.get(key) };
+        for (const field of write.updateMask) if (!Object.hasOwn(write.data, field)) delete merged[field];
+        db.set(key, merged);
+      }
     });
   };
   put('settings', 'schoolProfile', { SchoolName: 'Fixture School', EntranceExamSubjects: [{ id: 'logic', name: 'Logic', maxScore: 100 }] });
@@ -240,6 +244,62 @@ test('server timer cannot be reset by start/resume, and late answer packets are 
   assert.equal(ended.attempt.Status, 'Submitted');
   const review = await f.service.review({ ...ready, CandidateId: login.CandidateId });
   assert.deepEqual(review.Answers, { Q1: 'B' }); assert.equal(review.candidate.RawScore, 60);
+});
+
+test('individual extensions outlast the shared window, survive autosave conflicts and never duplicate on retry', async () => {
+  const f = fixture(), paper = await f.ready(), login = await f.login(paper);
+  const other = await f.login({ ...paper, card: paper.cards[1] });
+  const original = (await f.action(login, 'start')).attempt;
+  await f.action(other, 'start');
+  const person = { TestId: paper.TestId, CandidateId: login.CandidateId };
+  const change = { ...person, PreviousExpiresAt: original.ExpiresAt, ExpiresAt: '2026-10-24T11:01:13+01:00' };
+  await f.action(login, 'save', { SaveVersion: 1, Answers: { Q1: 'B', Q2: ' 0012 ' } });
+  await assert.rejects(f.service.extendTime({ ...change, CandidateId: 'a'.repeat(64) }), /not in this test/);
+  const restricted = createPortalCbtService(f.env, { ...actor, schoolSectionAccess: 'primary' }, f.dependencies);
+  await assert.rejects(restricted.extendTime(change), /not assigned/);
+  await assert.rejects(f.service.extendTime({ ...change, ExpiresAt: original.ExpiresAt }), /later than/);
+  f.conflict();
+  await Promise.all([f.service.extendTime(change), f.service.extendTime(change)]);
+  assert.equal(f.events.filter(e => e.data.Action === 'EXTEND_CANDIDATE_TIME').length, 1);
+  assert.equal((await f.service.details(paper)).test.EndsAt, '2026-10-24T10:00:00.000Z');
+  assert.equal((await f.action(other, 'session')).attempt.ExpiresAt, original.ExpiresAt);
+  await assert.rejects(f.service.extendTime({ ...change, ExpiresAt: '2026-10-24T11:05:00Z' }), /deadline changed/);
+  f.advance(30 * 60000);
+  const stale = await f.action(login, 'submit', { SaveVersion: 2, ExpectedExpiresAt: original.ExpiresAt, Answers: { Q1: 'B', Q2: ' 0012 ' } });
+  assert.equal(stale.attempt.Status, 'In progress');
+  assert.deepEqual(stale.attempt.Answers, { Q1:'B', Q2:' 0012 ' });
+  assert.equal(stale.attempt.AttemptId, original.AttemptId);
+  assert.equal((await f.action(other, 'session')).attempt.TimedOut, true);
+  f.advance(30 * 60000);
+  assert.equal((await f.action(login, 'session')).attempt.Status, 'In progress');
+  await f.action(login, 'submit', { SaveVersion:3, ExpectedExpiresAt:stale.attempt.ExpiresAt, Answers: stale.attempt.Answers });
+  await assert.rejects(f.service.extendTime({ ...change, PreviousExpiresAt:stale.attempt.ExpiresAt, ExpiresAt:'2026-10-24T12:00:00Z' }), /timer-submitted/);
+});
+
+test('reopening a timed-out paper retains its saved answers and attempt ID while removing provisional marks', async () => {
+  const f = fixture(), paper = await f.ready(), login = await f.login(paper);
+  const original = (await f.action(login, 'start')).attempt;
+  const answers = { Q1:'B', Q2:' 0012 ' };
+  await f.action(login, 'save', { SaveVersion:1, Answers:answers });
+  f.advance(61 * 60000);
+  assert.equal((await f.action(login, 'session')).attempt.TimedOut, true);
+  const person = { TestId:paper.TestId, CandidateId:login.CandidateId };
+  const change = { ...person, PreviousExpiresAt:original.ExpiresAt, ExpiresAt:'2026-10-24T10:10:00Z' };
+  assert.equal((await f.service.details(paper)).candidates.find(row=>row.CandidateId===login.CandidateId).CanExtendTime,true);
+  await assert.rejects(f.service.extendTime({ ...change, ExpiresAt:'2026-10-24T09:50:00Z' }), /future/);
+  await f.service.extendTime(change);
+  const {attempt} = await f.action(login, 'session');
+  assert.equal(attempt.Status, 'In progress'); assert.equal(attempt.AttemptId, original.AttemptId);
+  assert.deepEqual(attempt.Answers,answers); assert.equal(attempt.SaveVersion,1);
+  const raw = await f.get(null,CBT.candidates,login.CandidateId);
+  for (const field of ['SubmittedAt','TimedOut','RawScore','QuestionMarks','NeedsMarking']) assert.equal(Object.hasOwn(raw,field),false);
+  await f.action(login, 'save', { SaveVersion:2, Answers:{Q1:'B',Q2:'Updated answer'} });
+  f.advance(10*60000);
+  assert.equal((await f.action(login,'session')).attempt.TimedOut,true);
+  const review=await f.service.review(person);
+  assert.equal(review.Answers.Q2,'Updated answer');
+  await f.service.approve({ ...person, Revision:review.candidate.Revision, Marks:{Q2:35} });
+  await assert.rejects(f.service.extendTime({...change,PreviousExpiresAt:attempt.ExpiresAt,ExpiresAt:'2026-10-24T12:00:00Z'}),/timer-submitted/);
 });
 
 test('schedule opening and closing are enforced on the server', async () => {

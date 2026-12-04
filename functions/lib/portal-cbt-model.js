@@ -79,7 +79,7 @@ export function publicAttempt(test, candidate, now) {
   const active = candidate.Status === 'In progress';
   return { ...publicTest(test), CandidateId: candidate.CandidateId, Reference: candidate.Reference, DisplayName: candidate.DisplayName,
     Status: candidate.Status, AttemptId: candidate.AttemptId || '', ExpiresAt: candidate.ExpiresAt || '', ServerTime: new Date(now).toISOString(),
-    SaveVersion: candidate.SaveVersion || 0, SubmittedAt: candidate.SubmittedAt || '', TimedOut: candidate.TimedOut === true,
+    SaveVersion: candidate.SaveVersion || 0, SubmittedAt: candidate.SubmittedAt || '', TimedOut: candidate.TimedOut === true, TimeExtended: Boolean(candidate.ExtendedFrom),
     Answers: active ? candidate.Answers || {} : {},
     Questions: active ? test.Questions.map(({ AnswerKey, ...question }) => question) : [],
     HasPaper: active && Boolean(test.Paper), PaperPageCount: active ? (test.Paper?.Pages?.length || 0) : 0, HasTheoryPaper: active && Boolean(test.TheoryPaper) };

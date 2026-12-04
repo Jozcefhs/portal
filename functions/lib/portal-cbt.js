@@ -22,6 +22,11 @@ export async function cbtHash(value) {
 }
 const token = () => b64(crypto.getRandomValues(new Uint8Array(32)));
 const actorName = user => clean(user.username || user.Username);
+function canExtendTime(row) {
+  return row.Delivery === 'online' && Boolean(row.AttemptId && row.ExpiresAt)
+    && !row.ApprovedAt && !row.PostedAt && !row.ScoreBatch
+    && (row.Status === 'In progress' || (row.Status === 'Submitted' && row.TimedOut === true));
+}
 const candidateView = row => Object.fromEntries(['CandidateId', 'Reference', 'LoginId', 'DisplayName', 'Delivery', 'Status', 'StartedAt', 'ExpiresAt', 'SubmittedAt', 'NeedsMarking', 'RawScore', 'PostedAt', 'PostMessage', 'OfflineServerId'].map(key => [key, row[key] ?? '']));
 
 // The legacy database import encoder coerces numeric-looking strings. Keep
@@ -368,7 +373,32 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     const splitSource = test.Status === 'Draft' && !test.CompanionTestId && test.SourceCbtTestId && test.Academic?.AssessmentPartId === 'objective'
       ? { CbtTestId: test.SourceCbtTestId, PackageDigest: test.SourcePackageDigest, Revision: test.SourceRevision } : null;
     return { ok: true, test: { ...publicTest(test), SplitSource: splitSource, ScheduledChangeBlock: scheduledChangeBlock(test, candidates), UsesUploadedPaper: Boolean(test.SourceCbtTestId), ContentMode: test.ContentMode || 'native', Paper: test.Paper ? { FileName: test.Paper.FileName, PageCount: test.Paper.Pages.length } : null, Academic: test.Academic, Revision: test.__updateTime, Questions: test.Questions },
-      candidates: candidates.map(candidateView), available: (test.Status === 'Draft' && !automaticStudentAccess(test) ? await sources(test) : []).map(row => sourceIdentity(test, row)).map(({ SourcePath, ...row }) => row) };
+      candidates: candidates.map(row => ({ ...candidateView(row), CanExtendTime: test.Status === 'Scheduled' && canExtendTime(row) })), available: (test.Status === 'Draft' && !automaticStudentAccess(test) ? await sources(test) : []).map(row => sourceIdentity(test, row)).map(({ SourcePath, ...row }) => row) };
+  }
+  async function extendTime(input) {
+    const test = await staffTest(input.TestId);
+    if (test.Status !== 'Scheduled') throw fail('Open the scheduled paper first.', 409);
+    const deadline = Date.parse(input.ExpiresAt);
+    if (!Number.isFinite(deadline)) throw fail('Choose a valid new deadline.');
+    const expiresAt = iso(deadline);
+    if (!/^[a-f0-9]{64}$/.test(clean(input.CandidateId))) throw fail('Choose a candidate in this register.');
+    return retry(async () => {
+      const row = await get(env, CBT.candidates, input.CandidateId);
+      if (!row || row.TestId !== test.TestId) throw fail('The candidate is not in this test.', 404);
+      if (row.ExtendedFrom && row.ExtendedFrom === input.PreviousExpiresAt && row.ExpiresAt === expiresAt) {
+        return { ok: true, message: 'This deadline was already saved.' };
+      }
+      if (!canExtendTime(row)) throw fail('Only a running or timer-submitted online attempt can receive extra time.', 409);
+      if (row.ExpiresAt !== input.PreviousExpiresAt) throw fail('The deadline changed. Refresh the register and check the new time.', 409);
+      if (deadline <= Math.max(clock(), Date.parse(row.ExpiresAt))) throw fail('Choose a future deadline later than the current one.');
+      const change = { ExpiresAt: expiresAt, ExtendedFrom: row.ExpiresAt, Status: 'In progress' };
+      const mask = Object.keys(change);
+      if (row.Status === 'Submitted') mask.push('SubmittedAt', 'TimedOut', 'QuestionMarks', 'RawScore', 'NeedsMarking');
+      const entry = audit('EXTEND_CANDIDATE_TIME', test, row.Reference);
+      Object.assign(entry.data, { CandidateId: row.CandidateId, PreviousExpiresAt: row.ExpiresAt, ExpiresAt: expiresAt, PreviousStatus: row.Status });
+      await commit(env, [{ ...write(CBT.candidates, row.CandidateId, change, row), updateMask: mask }, entry]);
+      return { ok: true, message: 'New deadline saved for ' + row.DisplayName + '.' };
+    });
   }
   async function enroll(input) {
     const test = await staffTest(input.TestId);
@@ -523,7 +553,10 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
         }
         if (version > (row.SaveVersion || 0)) next = { ...row, Answers: answers, SaveVersion: version, SavedAt: iso(clock()) };
         // A stale tab cannot submit another tab's newer answer packet.
-        if (input.action === 'submit') {
+        if (input.action === 'submit' && row.ExtendedFrom && !input.ExpectedExpiresAt) {
+          throw fail('Your time was extended. Reload this exam to see the new deadline before submitting.', 409);
+        }
+        if (input.action === 'submit' && (!row.ExtendedFrom || input.ExpectedExpiresAt === row.ExpiresAt)) {
           if (version < row.SaveVersion) throw fail('Newer answers were saved. Reload this test before submitting.', 409);
           next = completeAttempt(test, next, clock());
         }
@@ -681,5 +714,5 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     }
     return { ok: true, results: report };
   }
-  return { examLocations, state, options, assessment, uploadOptions, uploadedTests, previewUploaded, uploadedResults, useUploadedTest, updateSchedule, editScheduled, deleteScheduled, deleteDraft, create, details, enroll, schedule, cards, login, candidateAction, paperPage, review, approve, post, offlinePackage, offlineResults };
+  return { examLocations, state, options, assessment, uploadOptions, uploadedTests, previewUploaded, uploadedResults, useUploadedTest, updateSchedule, editScheduled, deleteScheduled, deleteDraft, create, details, extendTime, enroll, schedule, cards, login, candidateAction, paperPage, review, approve, post, offlinePackage, offlineResults };
 }
