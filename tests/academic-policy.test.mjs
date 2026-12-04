@@ -400,6 +400,7 @@ async function policyFixture() {
   let version = 0;
   const read = (_, collection, id) => records.get(collection + '/' + id);
   const store = { ...model, crypto, getDocument:read,
+    getDocuments:(_,collection,ids) => ids.map(id => read(null,collection,id)),
     createDocumentIfAbsent(_,collection,id,row) {
       assert.equal(collection,'academicPolicyRevisions');
       assert.ok(!read(null,collection,id));
@@ -430,6 +431,27 @@ async function policyFixture() {
   }
   return {store,target,load,draft,activate,academicAssessmentScheme,calculateAcademicStudentScore};
 }
+
+test('classroom layout badges resolve the active subject overrides used by individual scorebooks', async () => {
+  const {store,target,load,draft,activate}=await policyFixture();
+  const original=completePolicy(), org=target(), room=target('main','secondary','grade7');
+  await activate(org,await draft(org,original));
+  const [crs,science]=['crs','science'].map(Id=>{
+    const scope={Type:'subject',Id};
+    return {...room,scope,scopeChain:[...room.scopeChain,scope]};
+  });
+  const override=structuredClone(original);
+  override.Assessment.Components[0].WeightPercentage=35;
+  override.Assessment.Components[1].WeightPercentage=65;
+  await activate(science,await draft(science,override));
+  await draft(crs,override);
+  const activeEntries=await store.loadActivePolicyEntries({},[...crs.scopeChain,...science.scopeChain],room.period);
+  for (const subject of [crs,science]) {
+    const bulk=await load({...subject,activeEntries});
+    assert.deepEqual(bulk.ActivePolicy.Assessment,(await load(subject)).ActivePolicy.Assessment);
+  }
+  assert.notDeepEqual((await load({...crs,activeEntries})).ActivePolicy.Assessment,(await load({...science,activeEntries})).ActivePolicy.Assessment);
+});
 
 test('an assessment-only Primary draft can complete all four activation requirements inside its section', async () => {
   const {target,load,draft,activate}=await policyFixture();

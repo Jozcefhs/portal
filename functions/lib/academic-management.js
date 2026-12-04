@@ -41,7 +41,7 @@ import {
   normalizeAcademicGenerationRules, validateAcademicGeneratedEntries
 } from './academic-timetable-generator.js';
 import { academicCumulativePolicyIssues, academicPolicyIssues, academicPolicyScopeChain, normalizeAcademicPolicy } from './academic-policy.js';
-import { loadAcademicPolicyView } from './academic-policy-store.js';
+import { loadAcademicPolicyView, loadActivePolicyEntries } from './academic-policy-store.js';
 import { deleteStoredDocument, getStoredDocument, parseStoredDocumentReference } from './document-storage.js';
 import { safeStoredDocument } from './document-files.js';
 import { academicCbtPaperDigest } from './academic-cbt-papers.js';
@@ -6176,14 +6176,14 @@ async function academicResultReference(resultId) {
   return `TR-${[...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, '0')).join('').slice(0, 16).toUpperCase()}`;
 }
 
-async function academicAssessmentForPeriod(env, scope, session, term, { required = true, schoolClass, subjectId = '' } = {}) {
+async function academicAssessmentForPeriod(env, scope, session, term, { required = true, schoolClass, subjectId = '', activeEntries } = {}) {
   const scopeChain = academicPolicyScopeChain({
     BranchId: scope.branchId, SectionId: scope.section, ClassId: schoolClass?.ClassId, SchoolClass: schoolClass, SubjectId: subjectId
   });
   const view = await loadAcademicPolicyView(env, {
     scope: scopeChain.at(-1),
     scopeChain,
-    period: { Session: session.Name, Term: term.Name }
+    period: { Session: session.Name, Term: term.Name }, activeEntries
   });
   const sourceRevisionIds = (view.Sources || []).map((row) => clean(row.RevisionId)).filter(Boolean);
   const scheme = academicAssessmentScheme(view.ActivePolicy);
@@ -6417,6 +6417,39 @@ export async function getAcademicClassScoreRegister(env, user = {}, input = {}) 
     throw failure('Choose a permitted class, academic session and term.', 403, 'ACADEMIC_CLASS_REGISTER_FORBIDDEN');
   }
   return { ok: true, partialAcademicManagement: true, classScoreRegister: buildAcademicClassScoreRegister(data, input) };
+}
+
+async function getAcademicClassroomLayoutStatuses(env, user = {}, input = {}) {
+  if (!clean(input.ClassId) || !clean(input.ArmId)) throw failure('Choose a classroom to check its layouts.');
+  const { state, scope, permissions, session, term } = await academicOperationalContext(env, user, input, 'canApplyScoreLayout', {
+    stateKeys: ['sessions','terms','classes','arms','teacherAllocations'],
+    scoreReadScope: {WorkspaceRead:true, ClassId:input.ClassId, SessionId:input.SessionId, TermId:input.TermId}
+  });
+  const schoolClass = assertReference(findById(state.classes, input.ClassId), 'Choose an active class.');
+  const arm = assertReference(findById(state.arms, input.ArmId), 'Choose an active classroom arm.');
+  if (arm.ClassId !== schoolClass.ClassId) throw failure('The selected arm does not belong to this class.');
+  const classroom = {BranchId:scope.branchId, SessionId:session.SessionId, TermId:term.TermId,
+    ClassId:schoolClass.ClassId, ArmId:arm.ArmId, Status:'Draft'};
+  const drafts = await queryCollectionPages(env, ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSheets, {
+    filters:Object.entries(classroom).map(([field,value]) => ({field,op:'==',value})),
+    select:[...Object.keys(classroom),'SchoolSection','SubjectId','SheetId','AssessmentRevisionId'], readTime:nowIso()
+  });
+  const sheets = scopedAcademicRows(drafts, scope).filter(sheet => academicScoreTeacherAllocations(state, sheet)
+    .some(allocation => !permissions.teacherView || lower(allocation.TeacherUsername) === actorUsername(user)));
+  const scopes = sheets.flatMap(sheet => academicPolicyScopeChain({BranchId:scope.branchId, SectionId:scope.section,
+    ClassId:schoolClass.ClassId, SchoolClass:schoolClass, SubjectId:sheet.SubjectId}));
+  const activeEntries = await loadActivePolicyEntries(env, scopes, {Session:session.Name, Term:term.Name});
+  const layoutStatuses = await Promise.all(sheets.map(async sheet => {
+    const scheme = await academicAssessmentForPeriod(env, scope, session, term, {
+      schoolClass, subjectId:sheet.SubjectId, required:false, activeEntries
+    });
+    let status = 'unavailable';
+    if (scheme.Ready && scheme.RevisionId && sheet.AssessmentRevisionId) {
+      status = scheme.RevisionId === sheet.AssessmentRevisionId ? 'current' : 'required';
+    }
+    return {SheetId:sheet.SheetId, status};
+  }));
+  return {ok:true, partialAcademicManagement:true, layoutStatuses};
 }
 
 export async function getAcademicScorebookContext(env, user = {}, input = {}) {
@@ -10670,6 +10703,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
   if (['saveacademicscoredraft', 'saveacademicstudentscores'].includes(action)) return saveAcademicScoreDraft(env, user, input);
   if (action === 'lockacademicrecordedscores') return lockAcademicRecordedScores(env, user, input);
   if (action === 'submitacademicmidtermscores') return submitAcademicMidTermScores(env, user, input);
+  if (action === 'getacademicclassroomlayoutstatuses') return getAcademicClassroomLayoutStatuses(env, user, input);
   if (['getacademicscorebookcontext', 'openscorebook'].includes(action)) return getAcademicScorebookContext(env, user, input);
   if (action === 'getacademicclassscoreregister') return getAcademicClassScoreRegister(env, user, input);
   if (action === 'getacademicclassroomscoreregister') return getAcademicClassroomScoreRegister(env, user, input);

@@ -59,6 +59,11 @@ try {
         const selected = body.Items.map(item => sheets.find(sheet => sheet.SheetId === item.SheetId));
         selected.forEach(sheet => Object.assign(sheet, { ScoreEditingReactivated: true, RevisionToken:'rev-2' }));
         reply = { reactivatedSheets: selected, message: '2 reopened' };
+      } else if (body.action === 'getAcademicClassroomLayoutStatuses') {
+        if (body.ClassId !== 'class' || body.ArmId !== 'arm') throw Error('Wrong classroom');
+        if (calls.filter(call=>call.action===body.action).length === 1) throw Error('Could not load layouts');
+        reply = {layoutStatuses:sheets.filter(s=>s.ArmId===body.ArmId).map(s=>({SheetId:s.SheetId,
+          status:s.SubjectId==='art'?'current':s.SubjectId==='music'?'unavailable':'required'}))};
       } else if (body.action === 'applyActiveAcademicScoreLayout') {
         if (body.SheetId === 'sheet-science') throw Error('Incomplete A/B scores');
         const sheet = sheets.find(s => s.SheetId === body.SheetId);
@@ -103,8 +108,14 @@ try {
   assert.deepEqual(result.sheets.filter(s=>s.RevisionToken==='rev-2').map(s=>s.SheetId).sort(),['sheet-math','sheet-science']);
   const layouts = form.locator('[data-score-subject-layout]');
   await layouts.locator('summary').click();
+  await layouts.getByText('Could not load layouts').waitFor();
+  assert.equal(await layouts.locator('input:enabled').count(),0);
+  await layouts.getByRole('button',{name:'Check again'}).click();
+  await layouts.getByText('2 of 4 subjects require the new layout.', {exact:false}).waitFor();
+  assert.equal(await layouts.getByLabel(/Art.*Up to date/).isDisabled(),true);
+  assert.equal(await layouts.getByLabel(/Music.*Needs review/).isDisabled(),true);
   assert.equal(await layouts.getByRole('checkbox').count(),4);
-  for (const name of ['Mathematics','Science']) await layouts.getByLabel(name,{exact:true}).check();
+  for (const name of ['Mathematics','Science']) await layouts.getByLabel(new RegExp(name+'.*New layout required')).check();
   await layouts.getByRole('button',{name:'Apply to selected subjects'}).click();
   await page.getByRole('dialog').getByRole('button',{name:'Apply selected layouts'}).click();
   await page.waitForFunction(()=>document.querySelector('#academicManagementStatus').textContent.includes('Incomplete A/B scores'));

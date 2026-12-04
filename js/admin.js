@@ -16457,10 +16457,12 @@ function academicScorebookWorkspace(data, rows) {
       (!data.permissions.teacherView || lower(a.TeacherUsername) === lower(currentUser?.username)))) : [];
   const layoutPicker = layoutSheets.length ? `<details data-score-subject-layout>
     <summary>Apply active layout to selected subjects</summary>
+    <p role="status" data-layout-status-summary>Checking subject layouts…</p>
     ${academicCheckboxField({ name:'LayoutSheetIds', label:classroomLabel(selectedArm),
-      options:layoutSheets.map(row => ({value:row.SheetId, label:academicLabel(rows.subjects,row.SubjectId,row.SubjectId)}))
+      options:layoutSheets.map(row => ({value:row.SheetId, label:academicLabel(rows.subjects,row.SubjectId,row.SubjectId), disabled:true}))
         .sort((a,b) => a.label.localeCompare(b.label)) })}
     <button type="button" class="secondary" data-apply-selected-layout disabled>Apply to selected subjects</button>
+    <button type="button" class="secondary" data-retry-layout-check hidden>Check again</button>
   </details>` : '';
   const subjectUnlock = selectedArm && data.permissions?.canManageScoreCorrections
     ? `<details data-score-subject-unlock data-class-id="${escapeHtml(selectedArm.ClassId)}" data-arm-id="${escapeHtml(selectedArm.ArmId)}">
@@ -18894,8 +18896,57 @@ function bindAcademicSubjectLayouts(form) {
   const picker = form?.querySelector('[data-score-subject-layout]');
   const button = picker?.querySelector('[data-apply-selected-layout]');
   if (!button) return;
-  const chosen = () => [...picker.querySelectorAll('input[type=checkbox]:checked')].map(input =>
+  const chosen = () => [...picker.querySelectorAll('input[type=checkbox]:checked:enabled')].map(input =>
     academicFind(academicManagementData.scoreSheets, input.value)).filter(Boolean);
+  const summary = picker.querySelector('[data-layout-status-summary]');
+  const retry = picker.querySelector('[data-retry-layout-check]');
+  let checking = false;
+  async function checkLayouts() {
+    if (!picker.open || checking) return;
+    checking = true;
+    const inputs = [...picker.querySelectorAll('input[name=LayoutSheetIds]')];
+    const selected = new Set(inputs.filter(input => input.checked).map(input => input.value));
+    const scopeSheet = academicFind(academicManagementData.scoreSheets, inputs[0]?.value);
+    const labels = {required:'New layout required', current:'Up to date', unavailable:'Needs review'};
+    const show = (input, status) => {
+      const label = input.closest('label');
+      let badge = label.querySelector('small');
+      if (!badge) { badge = document.createElement('small'); label.append(badge); }
+      badge.dataset.layoutState = status;
+      badge.textContent = labels[status] || '';
+      input.disabled = status !== 'required';
+      input.checked = !input.disabled && selected.has(input.value);
+      label.classList.remove('academic-subject-locked');
+      label.setAttribute('aria-disabled', String(input.disabled));
+    };
+    retry.hidden = true;
+    inputs.forEach(input => show(input, 'checking'));
+    button.disabled = true;
+    summary.textContent = 'Checking subject layouts…';
+    try {
+      const {layoutStatuses} = await academicManagementRequest('getAcademicClassroomLayoutStatuses', {
+        SchoolSection:academicManagementFilters.section, SessionId:scopeSheet.SessionId, TermId:scopeSheet.TermId,
+        ClassId:scopeSheet.ClassId, ArmId:scopeSheet.ArmId
+      });
+      if (!picker.isConnected) return;
+      const statuses = new Map(layoutStatuses.map(row => [row.SheetId,row.status]));
+      for (const input of inputs) show(input, statuses.get(input.value) || 'unavailable');
+      const count = inputs.filter(input => !input.disabled).length;
+      const unknown = inputs.filter(input => !['required','current'].includes(statuses.get(input.value))).length;
+      summary.textContent = `${count} of ${inputs.length} subjects require the new layout.${unknown ? ' Needs review: ' + unknown + '.' : ''}`;
+      retry.hidden = !unknown;
+    } catch (error) {
+      if (!picker.isConnected) return;
+      inputs.forEach(input => show(input, 'unavailable'));
+      summary.textContent = error.message || 'Subject layouts could not be checked.';
+      retry.hidden = false;
+    } finally {
+      checking = false;
+      if (picker.isConnected) inputs[0]?.dispatchEvent(new Event('change', {bubbles:true}));
+    }
+  }
+  picker.addEventListener('toggle', checkLayouts);
+  retry.addEventListener('click', checkLayouts);
   picker.addEventListener('change', () => { button.disabled = form.dataset.scoreDirty === 'true' || !chosen().length; });
   button.addEventListener('click', async () => {
     const sheets = chosen(), status = document.getElementById('academicManagementStatus');

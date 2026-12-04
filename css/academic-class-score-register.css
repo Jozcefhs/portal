@@ -192,3 +192,13 @@ html[data-theme="dark"] [data-academic-class-score-register] .class-score-regist
 .attendance-sidebar-calendar .attendance-month-grid button { grid-template-columns: 1fr; align-content: center; justify-items: center; gap: 0; }
 .attendance-sidebar-calendar .attendance-calendar-key { gap: .2rem; }
 .attendance-sidebar-calendar .attendance-calendar-key span { font-size: .7rem; }
+[data-score-subject-layout] small[data-layout-state] {
+  margin-inline-start: auto;
+  padding: .1rem .45rem;
+  border-radius: .3rem;
+  font-weight: 700;
+}
+[data-layout-state="required"] { background: #fff0c2; color: #6a3700; }
+[data-layout-state="current"] { background: #def6ec; color: #095641; }
+[data-layout-state="unavailable"] { background: #e8edf2; color: #364353; }
+[data-retry-layout-check][hidden] { display: none; }

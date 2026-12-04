@@ -1,4 +1,4 @@
-import { createDocumentIfAbsent, getDocument, upsertDocument } from './firestore.js';
+import { createDocumentIfAbsent, getDocument, getDocuments, upsertDocument } from './firestore.js';
 import {
   academicPolicyAssignmentId,
   academicPolicyIssues,
@@ -53,10 +53,26 @@ async function activeScopeEntry(env, scope, period) {
   return { scope, assignment, revision };
 }
 
+// One classroom can share every ancestor policy while retaining subject overrides.
+export async function loadActivePolicyEntries(env, scopes, period) {
+  const byId = new Map(scopes.map(scope => [academicPolicyAssignmentId(scope, period), scope]));
+  const ids = [...byId.keys()];
+  const assignments = await getDocuments(env, ACADEMIC_POLICY_ASSIGNMENTS_COLLECTION, ids);
+  const revisionIds = [...new Set(assignments.map(row => row?.ActiveRevisionId).filter(Boolean))];
+  const revisions = await getDocuments(env, ACADEMIC_POLICY_REVISIONS_COLLECTION, revisionIds);
+  const byRevision = new Map(revisionIds.map((id, index) => [id, revisions[index]]));
+  return new Map(ids.map((id, index) => {
+    const assignment = assignments[index], revision = byRevision.get(assignment?.ActiveRevisionId);
+    if (assignment?.ActiveRevisionId && !revision) throw new Error('An active assessment policy revision is unavailable.');
+    return [id, {scope: byId.get(id), assignment, revision}];
+  }));
+}
+
 export async function loadAcademicPolicyView(env, {
   scope: scopeValue = {},
   scopeChain = [],
-  period: periodValue = {}
+  period: periodValue = {},
+  activeEntries: prefetchedEntries
 } = {}) {
   const scope = normalizeAcademicPolicyScope(scopeValue);
   const period = normalizeAcademicPolicyPeriod(periodValue);
@@ -71,10 +87,10 @@ export async function loadAcademicPolicyView(env, {
   const applicableChain = chain.slice(0, targetIndex + 1);
   const entries = [];
   for (const candidate of applicableChain) {
-    entries.push(await activeScopeEntry(env, candidate, period));
+    entries.push(prefetchedEntries ? prefetchedEntries.get(academicPolicyAssignmentId(candidate, period)) : await activeScopeEntry(env, candidate, period));
   }
   const targetEntry = entries.at(-1);
-  const draftRevision = await loadAcademicPolicyRevision(env, targetEntry?.assignment?.DraftRevisionId);
+  const draftRevision = prefetchedEntries ? null : await loadAcademicPolicyRevision(env, targetEntry?.assignment?.DraftRevisionId);
   const inheritedEntries = entries.slice(0, -1).filter((entry) => entry.revision);
   const inheritedRevisions = inheritedEntries.map((entry) => entry.revision);
   const inheritedPolicy = resolveAcademicPolicyChain(inheritedRevisions);
