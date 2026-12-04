@@ -15,7 +15,7 @@ export function browserFixture() {
   const get = async (_env, path, id) => structuredClone(db.get(`${path}/${id}`) || null);
   const list = path => [...db].filter(([key]) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/')).map(([, row]) => structuredClone(row));
   const component = { Id: 'ca1', Name: 'CA1', MaximumScore: 100, SourceMode: 'any', ScoreEntryMode: 'objective-theory', ObjectiveMaximumScore: 40, TheoryMaximumScore: 60,
-    ScoreParts: [{ Id: 'objective', SourceMode: 'any' }, { Id: 'theory', SourceMode: 'any' }] };
+    ScoreParts: [{ Id: 'objective', SourceMode: 'built-in-cbt' }, { Id: 'theory', SourceMode: 'manual' }] };
   const allocation = { SessionId: 'session', TermId: 'term', ClassId: 'grade7', SubjectId: 'logic', TeacherUsername: 'teacher', Status: 'Active' };
   const dependencies = { get, studentQuery: async (_env, _path, opts) => list('students').filter(row => opts.filters.every(filter => row[filter.field] === filter.value)).map(row => ({ ...row, __scopePath: 'students' })), query: async (_env, path, opts) => {
     buildStructuredQuery(path, opts);

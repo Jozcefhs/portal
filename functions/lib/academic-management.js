@@ -9171,6 +9171,11 @@ export async function academicCbtUploadId(target) {
   return `cbt-test-${[...new Uint8Array(digest)].map(value => value.toString(16).padStart(2, '0')).join('')}`;
 }
 
+export function portalCbtManualTheory(component, partId) {
+  return component.ScoreEntryMode === 'objective-theory' && partId === 'theory'
+    && component.ScoreParts?.find(part => part.Id === 'theory')?.SourceMode === 'manual';
+}
+
 // The remote service uses the same academic allocation, roster and assessment
 // authority as local CBT. This helper is never exposed to candidates.
 export async function portalCbtAcademicContext(env, user, input) {
@@ -9183,7 +9188,9 @@ export async function portalCbtAcademicContext(env, user, input) {
     const cells = component.ScoreEntryMode === 'objective-theory'
       ? [{ ComponentId: component.Id, Parts: [{ PartId: clean(input.AssessmentPartId) || 'objective', State: 'Numeric', RawScore: 0 }] }]
       : [{ ComponentId: component.Id, State: 'Numeric', RawScore: 0 }];
-    const issues = academicScoreSourceIssues(context.scheme, cells, 'built-in-cbt');
+    // Scheduling a written paper does not post a CBT mark to the scorebook.
+    const source = portalCbtManualTheory(component, input.AssessmentPartId) ? 'manual' : 'built-in-cbt';
+    const issues = academicScoreSourceIssues(context.scheme, cells, source);
     if (issues.length) throw failure(issues[0], 409);
   }
   return { context, component };

@@ -345,7 +345,8 @@ async function seedEligibleStudent(f, ref = 'ST/001') {
 
 async function uploadedFixture(split = false) {
   const f = fixture({ academic: async (_env, _actor, input) => ({ component: { Id: 'ca1', Name: 'CA1', MaximumScore: 100,
-    ...(split ? { ScoreEntryMode: 'objective-theory', ObjectiveMaximumScore: 40, TheoryMaximumScore: 60 } : {}) },
+    ...(split ? { ScoreEntryMode: 'objective-theory', ObjectiveMaximumScore: 40, TheoryMaximumScore: 60,
+      ScoreParts: [{ Id: 'objective', SourceMode: 'built-in-cbt' }, { Id: 'theory', SourceMode: 'manual' }] } : {}) },
     context: { subject: { SubjectId: 'logic', Name: 'Logic' }, schoolClass: { Name: 'Grade 7' }, session: { Name: '2026/2027' },
       term: { Name: 'First Term' }, allocation: { TeacherUsername: 'teacher' }, roster: [{ StudentRef: 'ST/001' }] } }) });
   await seedEligibleStudent(f);
@@ -475,7 +476,14 @@ test('split setup opens both uploaded papers once and enforces independent timer
   f.advance(30 * 60000);
   assert.equal((await f.action(b, 'start')).attempt.ExpiresAt, '2026-10-24T10:15:00.000Z');
   await f.action(b, 'submit', { SaveVersion: 1, Answers: { Q1: 'A written response.' } });
-  assert.equal((await f.service.review({ TestId: pair.TheoryTestId, CandidateId: b.CandidateId })).candidate.NeedsMarking, true);
+  const theory = { TestId: pair.TheoryTestId, CandidateId: b.CandidateId };
+  const review = await f.service.review(theory);
+  assert.equal(review.candidate.NeedsMarking, true);
+  await f.service.approve({ ...theory, Revision: review.candidate.Revision, Marks: { Q1: 45 } });
+  const writes = f.events.length;
+  await assert.rejects(f.service.post(theory), /manually in the scorebook/);
+  assert.equal(f.events.length, writes);
+  assert.equal((await f.service.review(theory)).candidate.RawScore, 45);
   assert.equal((await f.service.review({ TestId: pair.TestId, CandidateId: a.CandidateId })).candidate.RawScore, 40);
   assert.deepEqual(await f.get(null, 'academicCbtTests', 'uploaded-cbt'), f.sourceRecord);
 });

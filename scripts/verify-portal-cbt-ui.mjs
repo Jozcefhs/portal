@@ -254,6 +254,9 @@ try {
   await admin.setViewportSize({ width: 390, height: 844 });
   assert.equal(await admin.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await admin.screenshot({ path: resolve(output, 'automatic-student-access-mobile.png'), fullPage: true });
+  await admin.locator('#testList tr').filter({hasText:'Theory'}).getByRole('button',{name:'Open register'}).click();
+  await admin.getByText('Enter approved Theory marks manually in the scorebook.').waitFor();
+  assert.equal(await admin.locator('[data-post-all]').count(), 0);
   // Direct entry from Academic Area → Online CBT uses one source-specific read.
   const beforeLink=reviewApiRequests, beforeLinkRecords=JSON.stringify([...fixture.db]);
   await admin.goto(`${base}/exams-admin.html?audience=student&branch=main&section=secondary&source=uploaded-test&remote=1`);

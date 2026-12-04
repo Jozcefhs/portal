@@ -99,6 +99,24 @@ function placementFixture() {
   return f;
 }
 
+test('remote paper setup accepts manual Theory while score posting still enforces the configured source', async () => {
+  const f = placementFixture();
+  const assessment = scorebook.academicAssessmentScheme({ Assessment: { Components: [
+    { ...scheme.Components[0], ScoreEntryMode: 'objective-theory', ObjectiveMaximumScore: 40, TheoryMaximumScore: 60 }
+  ] } });
+  f.ctx.academicAssessmentForPeriod = async () => assessment;
+  f.put(collections.studentMemberships, 'test-student', { ...scope, StudentRef: 'TEST', SubjectIds: ['maths'], Status: 'Active' });
+  const setup = part => f.ctx.portalCbtAcademicContext(env, actor, { ...scope, AssessmentComponentId: 'exam', AssessmentPartId: part });
+  for (const part of ['objective', 'theory']) assert.equal((await setup(part)).component.Id, 'exam');
+  const cells = [{ ComponentId: 'exam', Parts: [{ PartId: 'theory', State: 'Numeric', RawScore: 45 }] }];
+  assert.match(scorebook.academicScoreSourceIssues(assessment, cells, 'built-in-cbt')[0], /accepts scores only from manual/);
+  assessment.Components[0].ScoreParts[1].SourceMode = 'external-cbt';
+  await assert.rejects(setup('theory'), /accepts scores only from external-cbt/);
+  assessment.Components[0].ScoreParts[0].SourceMode = 'manual';
+  await assert.rejects(setup('objective'), /accepts scores only from manual/);
+  assert.equal(f.commits.length, 0);
+});
+
 test('current class placement resolves missing/stale arms and missing subject selections without altering membership',async()=>{
   const f=placementFixture();
   f.put(collections.studentMemberships,'DCA-001',{...scope,RecordId:'DCA-001',StudentRef:'DCA/001',ArmId:'merit',SubjectIds:[],Status:'Active'});

@@ -5,7 +5,7 @@ import { assignedStaffBranches } from './staff-branch-access.js';
 import { enforceActorBranch } from './branch-scope.js';
 import { applyBranchProfileOverrides, BRANCH_PROFILE_OVERRIDE_COLLECTION } from './branch-profile-settings.js';
 import { requiredDeploymentIdentity } from './deployment-identity.js';
-import { academicManagementCapabilities, portalCbtAcademicContext, bootstrapAcademicManagement, resolveAcademicCbtScorePlacement, syncAcademicCbtScores, academicCbtScoreBatchDigest } from './academic-management.js';
+import { academicManagementCapabilities, portalCbtAcademicContext, portalCbtManualTheory, bootstrapAcademicManagement, resolveAcademicCbtScorePlacement, syncAcademicCbtScores, academicCbtScoreBatchDigest } from './academic-management.js';
 import { normalizeEntranceSubjects, entranceSubjectRows, entranceScoreUpdates } from './entrance-subjects.js';
 import { hashStudentPassword, verifyStudentPasswordHash } from './student-login-credentials.js';
 import { secureSecretEqual } from './request-security.js';
@@ -273,7 +273,8 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
       if (paired && (component.ScoreEntryMode !== 'objective-theory' || !['objective', 'theory'].includes(input.AssessmentPartId))) throw fail('Choose an assessment configured for Objective and Theory.');
       const part = component.ScoreEntryMode === 'objective-theory' ? clean(input.AssessmentPartId) || 'objective' : '';
       if (part && !['objective', 'theory'].includes(part)) throw fail('Choose Objective or Theory.');
-      if (paired && !['any', 'built-in-cbt'].includes((component.ScoreParts || []).find(p => p.Id === part)?.SourceMode || component.SourceMode || 'any')) throw fail('Both assessment parts must allow CBT marks.');
+      const manualTheory = portalCbtManualTheory(component, part);
+      if (manualTheory && questions.some(q => q.QuestionType !== 'extended')) throw fail('Use written questions for manually marked Theory.');
       if (paired && part === 'objective' && questions.some(q => q.QuestionType !== 'single')) throw fail('Use multiple-choice questions for the Objective paper. Enter written questions in Theory.');
       const expected = Number(part ? (part === 'theory' ? component.TheoryMaximumScore : component.ObjectiveMaximumScore) : component.MaximumScore);
       if (Math.abs(expected - maximum) > 0.0001) throw fail(`Question marks must total ${expected}, the configured ${part ? part + ' ' : ''}maximum.`);
@@ -283,6 +284,7 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
       academicFields.TeacherUsername = context.allocation.TeacherUsername;
       academicFields.AssessmentComponentName = component.Name;
       academicFields.ScoreEntryMode = component.ScoreEntryMode;
+      if (manualTheory) academicFields.ManualScoreEntry = true;
       if (part) academicFields.AssessmentPartId = part;
     }
     let id = await cbtHash(JSON.stringify([scope, audience, session, term, lower(className), subject.id, academicFields?.AssessmentComponentId || 'entrance', academicFields?.AssessmentPartId || '']));
@@ -567,12 +569,13 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     const marked = markAnswers(test, row.Answers || {}, input.Marks || {});
     if (marked.NeedsMarking) throw fail('Mark every written answer before approval.');
     await commit(env, [write(CBT.candidates, row.CandidateId, { ...row, ...marked, Status: 'Approved', ApprovedBy: actorName(user), ApprovedAt: iso(clock()) }, row), audit('APPROVE_RESULT', test, row.Reference)]);
-    return { ok: true, message: 'Result approved. Post it to the application or scorebook.' };
+    return { ok: true, message: test.Academic?.ManualScoreEntry ? 'Theory result approved. Enter the mark in the scorebook.' : 'Result approved. Post it to the application or scorebook.' };
   }
   async function post(input) {
     const test = await staffTest(input.TestId);
     const row = await get(env, CBT.candidates, clean(input.CandidateId));
     if (!row || row.TestId !== test.TestId || row.Status !== 'Approved') throw fail('Approve this result before posting.', 409);
+    if (test.Academic?.ManualScoreEntry) throw fail('Enter the approved Theory mark manually in the scorebook.', 409);
     if (test.Audience === 'student') return postStudent(test, row);
     return retry(async () => {
       const current = await get(env, CBT.candidates, row.CandidateId);
