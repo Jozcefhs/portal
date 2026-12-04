@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { normalizeSubmissionRules, applicableSubmissionRule, submissionSettings, commitAcademicSubmission,
-  initializeSubmissionPayment, verifySubmissionPayment, submissionPaymentAction, SUBMISSION_COLLECTIONS as C } from '../functions/lib/academic-submissions.js';
+  initializeSubmissionPayment, verifySubmissionPayment, submissionPaymentAction, scorebookButtonCharge, SUBMISSION_COLLECTIONS as C } from '../functions/lib/academic-submissions.js';
 import { deadlineButtonLabel } from '../js/academic-submissions.js';
 import { buildStructuredQuery } from '../functions/lib/firestore.js';
 globalThis.crypto ||= webcrypto;
@@ -55,6 +55,35 @@ test('deadline settings require management, preserve history, and reject stale s
   assert.equal(saved.settings.Rules[0].Deadline, '2026-10-01T08:00:00.000Z');
   await assert.rejects(f.enable(), /changed/);
   assert.equal([...f.docs.keys()].filter(key => key.startsWith(C.history)).length, 1);
+});
+
+test('the full-term button follows live rules and only the teacher’s exact pardoned reservation', async () => {
+  const f = fixture();
+  const saved = await f.enable();
+  const input = { SessionId: '2026', TermId: 'first', ClassId: 'g12', ArmId: 'excellence', SubjectId: 'biology', SheetId: 'sheet', RevisionToken: 'v1' };
+  f.docs.set('academicScoreSheets/sheet', { Status: 'Draft', __updateTime: 'v1' });
+  const writes = [{ collectionPath: 'academicScoreSheets', documentId: 'sheet', updateTime: 'v1', data: { Status: 'Submitted' } }];
+  const charge = async (changes = {}, teacher = user) =>
+    (await scorebookButtonCharge(f.env, context.scope, teacher, { ...input, ...changes }, f.io)).chargeKobo;
+  async function pardon(record) {
+    const reserve = commitAcademicSubmission(f.env, context, user, record, 'scorebook', writes, f.io);
+    await assert.rejects(reserve, { code: 'ACADEMIC_SURCHARGE_REQUIRED' });
+    const { submission } = await reserve.catch(error => error);
+    await submissionPaymentAction(f.env, context, { username: 'reviewer' }, { Reference: submission.Reference, Reason: 'Excused' }, 'pardonacademicsubmission', f.io);
+  }
+  await pardon({ ...input, ComponentId: 'ca1' });
+  assert.equal(await charge(), rule.AmountKobo);
+  await pardon(input);
+  assert.equal(await charge(), 0);
+  assert.equal(await charge({ SheetId: 'another-arm' }), rule.AmountKobo);
+  assert.equal(await charge({ RevisionToken: 'v2' }), rule.AmountKobo);
+  assert.equal(await charge({}, { username: 'another-teacher' }), rule.AmountKobo);
+  assert.equal(f.docs.get('academicScoreSheets/sheet').Status, 'Draft');
+  await commitAcademicSubmission(f.env, context, user, input, 'scorebook', writes, f.io);
+  assert.equal(f.docs.get('academicScoreSheets/sheet').Status, 'Submitted');
+  await submissionSettings(f.env, context, user, { Enabled: true, Rules: [], RevisionToken: saved.settings.RevisionToken }, true, f.io);
+  assert.equal(await charge({}, { username: 'another-teacher' }), 0);
+  assert.equal(f.calls.length, 0);
 });
 
 test('settings return active scoped catalog choices independently of the open workspace', async () => {

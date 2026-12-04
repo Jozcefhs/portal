@@ -870,13 +870,14 @@ export async function getDocuments(env, collectionPath, documentIds) {
   return names.map(name => found.get(name));
 }
 
-export async function getDocument(env, collectionPath, documentId) {
+export async function getDocument(env, collectionPath, documentId, { select = [] } = {}) {
   const cleanCollection = String(collectionPath || '').replace(/^\/+|\/+$/g, '');
   const encodedId = encodeURIComponent(String(documentId || '').trim());
   if (!cleanCollection) throw new Error('Collection path is required.');
   if (!encodedId) throw new Error('Document ID is required.');
   try {
-    return firestoreDocumentToObject(await firestoreRequest(env, `${cleanCollection}/${encodedId}`));
+    const mask = new URLSearchParams(select.map(field => ['mask.fieldPaths', field]));
+    return firestoreDocumentToObject(await firestoreRequest(env, `${cleanCollection}/${encodedId}${select.length ? '?' + mask : ''}`));
   } catch (error) {
     if (error && error.status === 404) return null;
     throw error;

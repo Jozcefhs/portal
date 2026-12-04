@@ -24,6 +24,62 @@ document.querySelector('#payment').onclick=()=>openSurchargeCheckout({request,su
 </script></body></html>`;
 const browser = await chromium.launch({ channel: 'msedge', headless: true });
 try {
+  // Keep the teacher's sheet open in a separate staff session while the reviewer acts.
+  const reviewer = await browser.newContext(), teacher = await browser.newContext();
+  let rules = [{ RecordType: 'scorebook', Enabled: true, Deadline: '2020-12-01T11:00:00Z', AmountKobo: 1000000 }], waived = false;
+  const requests = [];
+  const sheet = `<input aria-label="Draft score"><button id="submit">Submit full-term sheet</button><button id="rules">Deadlines</button>
+    <script type="module">
+    import {watchScorebookDeadline,openSubmissionSettings} from '/module.js';
+    const request = async (action, input) => (await fetch('/api', {method:'POST',body:JSON.stringify({action,...input})})).json();
+    watchScorebookDeadline(document.querySelector('#submit'),()=>request('getAcademicSubmissionSettings',{ScorebookButtonOnly:true}));
+    document.querySelector('#rules').onclick=()=>openSubmissionSettings({request,context:{}});
+    </script>`;
+  for (const session of [reviewer, teacher]) await session.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== 'http://localhost:4198') return route.abort();
+    if (url.pathname === '/module.js') return route.fulfill({ contentType:'text/javascript', body:source });
+    if (url.pathname !== '/api') return route.fulfill({ contentType:'text/html', body:sheet });
+    const input = route.request().postDataJSON();
+    requests.push(input.action);
+    let result = {};
+    if (input.ScorebookButtonOnly) result = {chargeKobo:rules.length && (session === reviewer || !waived) ? 1000000 : 0};
+    else if (input.action === 'pardonAcademicSubmission') waived = true;
+    else if (input.action === 'listAcademicSubmissions') result = {submissions:[{Status:waived?'Waived':'Awaiting payment',Reference:'test',Actor:'teacher',Description:'Scorebook submission',AmountKobo:1000000}]};
+    else {
+      if (input.action === 'saveAcademicSubmissionSettings') rules = input.Rules;
+      result = {settings:{Enabled:true, Rules:rules}, recordTypes:{scorebook:'Scorebook submission'}, canManage:session === reviewer};
+    }
+    return route.fulfill({json:result});
+  });
+  const teacherTab = await teacher.newPage(), reviewerTab = await reviewer.newPage();
+  await teacherTab.clock.install();
+  await Promise.all([teacherTab, reviewerTab].map(page=>page.goto('http://localhost:4198/')));
+  const submit = (page, label) => page.locator('#submit').filter({hasText:label}).waitFor();
+  const charged = 'Pay charges — NGN 10,000.00', normal = 'Submit full-term sheet';
+  await submit(teacherTab, charged);
+  await teacherTab.getByRole('textbox',{name:'Draft score'}).fill('23.5');
+  await reviewerTab.getByRole('button',{name:'Deadlines'}).click();
+  reviewerTab.on('dialog', dialog => dialog.accept('Excused'));
+  await reviewerTab.getByRole('button',{name:'Pardon',exact:true}).click();
+  await reviewerTab.getByText('Individual surcharge waived.').waitFor();
+  await teacherTab.clock.fastForward(31000);
+  await submit(teacherTab, normal);
+  await submit(reviewerTab, charged);
+  // Start a different outstanding submission, then remove the rule in the reviewer session.
+  waived = false;
+  await teacherTab.clock.fastForward(31000);
+  await submit(teacherTab, charged);
+  await reviewerTab.getByRole('button',{name:'Remove',exact:true}).click();
+  await reviewerTab.getByRole('button',{name:'Save settings',exact:true}).click();
+  await reviewerTab.getByText('Deadline and surcharge settings saved.').waitFor();
+  await submit(reviewerTab, normal);
+  await teacherTab.clock.fastForward(31000);
+  await submit(teacherTab, normal);
+  assert.equal(await teacherTab.getByRole('textbox',{name:'Draft score'}).inputValue(),'23.5');
+  assert.deepEqual([...new Set(requests)].sort(),['getAcademicSubmissionSettings','listAcademicSubmissions','pardonAcademicSubmission','saveAcademicSubmissionSettings']);
+  await reviewer.close(); await teacher.close();
+  console.log('PASS: separate teacher and reviewer sessions, individual pardon, rule removal and unsaved mark preserved.');
   for (const viewport of [{ width: 1366, height: 900 }, { width: 390, height: 844 }]) {
     const context = await browser.newContext({ viewport });
     const errors = [];

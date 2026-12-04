@@ -19290,7 +19290,9 @@ function bindAcademicTimetableGenerator(panel) {
   }));
 }
 
+let stopScorebookDeadlineWatch;
 async function updateAcademicDeadlineButtons() {
+  stopScorebookDeadlineWatch?.();
   if (!academicManagementFilters.sessionId || !academicManagementFilters.termId) return;
   const visibleButtons = [...panelEl.querySelectorAll('[data-academic-score-status="Submitted"], [data-academic-cbt-save], [data-academic-attendance-register] button[type="submit"]')]
     .filter(button => !button.closest('[hidden]'));
@@ -19298,9 +19300,16 @@ async function updateAcademicDeadlineButtons() {
   const period = { SchoolSection: academicManagementFilters.section, SessionId: academicManagementFilters.sessionId, TermId: academicManagementFilters.termId };
   const anchor = panelEl.querySelector('.academic-homework-actions');
   try {
-    const [{ settings }, { deadlineButtonLabel }] = await Promise.all([
-      academicManagementRequest('getAcademicSubmissionSettings', period), import('./academic-submissions.js')
-    ]);
+    const { deadlineButtonLabel, watchScorebookDeadline } = await import('./academic-submissions.js?v=scorebook-deadline');
+    if (!anchor?.isConnected) return;
+    const entry = visibleButtons.find(button => button.matches('[data-academic-score-status="Submitted"]') && button.closest('[data-academic-scorebook]'));
+    const sheet = entry && academicManagementData?.scoreSheets?.find(row => row.SheetId === entry.dataset.academicId);
+    if (sheet) {
+      const payload = { ...academicScoreSheetRequestPayload(sheet), ScorebookButtonOnly: true };
+      stopScorebookDeadlineWatch = watchScorebookDeadline(entry, () => academicManagementRequest('getAcademicSubmissionSettings', payload));
+    }
+    if (visibleButtons.every(button => button === entry)) return;
+    const { settings } = await academicManagementRequest('getAcademicSubmissionSettings', period);
     if (!anchor?.isConnected) return;
     const label = (button, type, input) => {
       if (!button) return;
@@ -19308,6 +19317,7 @@ async function updateAcademicDeadlineButtons() {
       button.textContent = deadlineButtonLabel(settings, type, input, button.dataset.deadlineNormal);
     };
     panelEl.querySelectorAll('[data-academic-score-status="Submitted"]').forEach(button => {
+      if (button.closest('[data-academic-scorebook]')) return;
       const sheet = (academicManagementData?.scoreSheets || []).find(row => row.SheetId === button.dataset.academicId);
       label(button, 'scorebook', sheet || {});
     });
@@ -19461,7 +19471,7 @@ function bindAcademicManagement() {
     try {
       const context = { SchoolSection: panelEl.querySelector('#academicManagementSection').value,
         SessionId: panelEl.querySelector('#academicManagementSession').value, TermId: panelEl.querySelector('#academicManagementTerm').value };
-      const { openSubmissionSettings } = await import('./academic-submissions.js?v=deadline-relief');
+      const { openSubmissionSettings } = await import('./academic-submissions.js?v=scorebook-deadline');
       await openSubmissionSettings({ request: academicManagementRequest, context,
         classes: academicManagementData?.classes || [], subjects: academicManagementData?.subjects || [] });
     } catch (error) { setStatus(document.getElementById('academicManagementStatus'), error.message, 'bad'); }

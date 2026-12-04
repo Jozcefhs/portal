@@ -1,6 +1,7 @@
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const money = value => `NGN ${(Number(value) / 100).toLocaleString('en-NG', { minimumFractionDigits: 2 })}`;
 const scope = row => Object.fromEntries(['BranchId', 'SchoolSection', 'SessionId', 'TermId'].map(key => [key, row[key]]));
+const policyChanged = () => window.dispatchEvent(new Event('dynamax:submission-policy-changed'));
 
 export function deadlineButtonLabel(settings, type, input, normal, now = Date.now()) {
   if (!settings?.Enabled) return normal;
@@ -9,6 +10,43 @@ export function deadlineButtonLabel(settings, type, input, normal, now = Date.no
     && keys.every(key => !row[key] || String(row[key]) === String(input[key] ?? '')))
     .sort((a, b) => keys.filter(key => b[key]).length - keys.filter(key => a[key]).length);
   return rules[0] && now > Date.parse(rules[0].Deadline) ? `Pay charges — ${money(rules[0].AmountKobo)}` : normal;
+}
+
+export function watchScorebookDeadline(button, readCharge) {
+  const normal = button.textContent;
+  let timer, busy = false, again = false, stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    window.removeEventListener('dynamax:submission-policy-changed', refresh);
+    window.removeEventListener('focus', refresh);
+    document.removeEventListener('visibilitychange', refresh);
+  };
+  async function refresh() {
+    clearTimeout(timer);
+    if (stopped || !button.isConnected || button.closest('[hidden]')) { stop(); return; }
+    if (document.hidden) return;
+    if (busy) { again = true; return; }
+    busy = true;
+    try {
+      const { chargeKobo } = await readCharge();
+      if (!stopped && !again && button.isConnected && !button.closest('[hidden]') &&
+          button.getAttribute('aria-busy') !== 'true' && Number.isSafeInteger(chargeKobo) && chargeKobo >= 0) {
+        button.textContent = chargeKobo ? `Pay charges — ${money(chargeKobo)}` : normal;
+      }
+    } catch { /* Keep the last label during a connection failure and retry. */ }
+    finally {
+      busy = false;
+      if (!button.isConnected) stop();
+      if (!stopped && !document.hidden) timer = setTimeout(refresh, again ? 0 : 30000);
+      again = false;
+    }
+  }
+  window.addEventListener('dynamax:submission-policy-changed', refresh);
+  window.addEventListener('focus', refresh);
+  document.addEventListener('visibilitychange', refresh);
+  void refresh();
+  return stop;
 }
 
 export function openSurchargeCheckout({ request, submission }) {
@@ -113,6 +151,7 @@ export async function openSubmissionSettings({ request, context, classes = [], s
       const reason=window.prompt('Reason shown to teachers covered by this extension');
       if (!reason?.trim()) return;
       const saved=await request('saveAcademicSubmissionSettings',{...context,Enabled:true,RevisionToken:current.RevisionToken,PostponeRule:button.dataset.postpone,NewDeadline:value.trim().replace(' ','T')+':00+01:00',Reason:reason});
+      policyChanged();
       current=saved.settings; render();
       showDeadlines((await request('getAcademicSubmissionSettings',{...context,IncludeActiveDeadlines:true})).activeDeadlines);
       await loadRegister(); status.textContent='Deadline postponed for all teachers covered by this rule.';
@@ -124,6 +163,7 @@ export async function openSubmissionSettings({ request, context, classes = [], s
           Week: tr.querySelector('[data-week]').value, AssessmentComponentId: tr.querySelector('[data-component]').value.trim(),
           Deadline: `${tr.querySelector('[data-deadline]').value}:00+01:00`, AmountKobo: Math.round(Number(tr.querySelector('[data-amount]').value) * 100), Enabled: tr.querySelector('[data-enabled]').checked }));
         const result = await request('saveAcademicSubmissionSettings', { ...context, Enabled: settingsEl.querySelector('[name=Enabled]').checked, Rules, RevisionToken: current.RevisionToken });
+        policyChanged();
         current = result.settings; render();
         dialog.querySelector('[data-active-deadlines]').textContent = 'Refreshing saved deadlines…';
         const saved = await request('getAcademicSubmissionSettings', { ...context, IncludeChoices: true, IncludeActiveDeadlines: true });
@@ -140,6 +180,7 @@ export async function openSubmissionSettings({ request, context, classes = [], s
       const reason=pardon ? window.prompt('Reason for waiving this individual surcharge') : '';
       if (pardon && !reason?.trim()) return;
       await request(pardon?'pardonAcademicSubmission':'completeRelievedSubmission',{...context,Reference:item.Reference,Reason:reason});
+      if (pardon) policyChanged();
       await loadRegister(); status.textContent=pardon?'Individual surcharge waived.':'Submitted without payment.';
     }));
     register.querySelector('[data-reload]').onclick = () => void run(loadRegister);

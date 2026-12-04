@@ -22,7 +22,7 @@ import { loadAcademicResultsReadiness } from './academic-results-readiness.js';
 import { planAcademicResultBatch } from './academic-result-batch.js';
 import { commitAcademicResultBatch } from './academic-result-batch-commit.js';
 import { handleDiary } from './academic-diary.js';
-import { listActiveSubmissionDeadlines, SUBMISSION_TYPES, commitAcademicSubmission, submissionSettings, submissionPaymentAction } from './academic-submissions.js';
+import { listActiveSubmissionDeadlines, SUBMISSION_TYPES, commitAcademicSubmission, submissionSettings, submissionPaymentAction, scorebookButtonCharge } from './academic-submissions.js';
 import { checkClassroomRemovals } from './academic-classroom-removal.js';
 import { appendAcademicPlacementGuards, academicPlacementGuardWrites } from './academic-placement-guards.js';
 import { academicAttendanceId, findExistingAttendance, attendanceCorrectionMatches } from './academic-attendance-identity.js';
@@ -10542,6 +10542,9 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
     if (writing) requireWritableSubscription(user);
     const permissions = requireCapability(user, 'canEnterScores');
     const scope = await academicScope(env, user, input, { requireSection: true });
+    if (action === 'getacademicsubmissionsettings' && input.ScorebookButtonOnly === true) {
+      return scorebookButtonCharge(env, scope, user, input);
+    }
     const keys = ['sessions', 'terms',
       ...(action === 'getacademicsubmissionsettings' && input.IncludeChoices === true ? ['classes', 'subjects'] : [])];
     const state = submissionCalendarState(await loadAcademicState(env, scope.branchId, keys), scope);

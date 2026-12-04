@@ -81,6 +81,23 @@ function relieved(row, settings) {
     && Date.parse(row.Deadline) < Date.parse(item.Deadline) && Date.parse(row.CreatedAt) <= Date.parse(item.Deadline));
   return extension ? {...row,Status:'Deadline extended',Message:extension.Reason} : row;
 }
+export async function scorebookButtonCharge(env, branchScope, user, input, io = ioDefault) {
+  const scope = { BranchId: branchScope.branchId, SchoolSection: branchScope.section,
+    SessionId: clean(input.SessionId), TermId: clean(input.TermId) };
+  if (!scope.SessionId || !scope.TermId || !clean(input.SheetId) || !clean(input.RevisionToken) || input.ComponentId) {
+    throw fail('Choose a saved full-term score sheet.');
+  }
+  const id = await submissionHash(fields.map(key => scope[key]));
+  const settings = await io.getDocument(env, SUBMISSION_COLLECTIONS.settings, id);
+  const rule = applicableSubmissionRule(settings, 'scorebook', input);
+  if (!rule) return { ok: true, chargeKobo: 0 };
+  const reference = await reservationReference(env, scope, user, 'scorebook', input,
+    [['academicScoreSheets', input.SheetId, input.RevisionToken]]);
+  const pending = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, reference,
+    { select: ['Status', 'PaidAt', 'Rule', 'Deadline', 'CreatedAt', 'AmountKobo'] });
+  const waived = pending && ['Waived', 'Deadline extended'].includes(relieved(pending, settings).Status);
+  return { ok: true, chargeKobo: waived ? 0 : pending?.AmountKobo ?? rule.AmountKobo };
+}
 export async function submissionSettings(env, context, user, input, save = false, io = ioDefault) {
   const scope = scopeOf(context), id = await submissionHash(fields.map(key => scope[key]));
   const previous = await io.getDocument(env, SUBMISSION_COLLECTIONS.settings, id);
@@ -123,6 +140,13 @@ export function submissionSummary(row) {
   return Object.fromEntries(summaryFields.map(key => [key, row[key] ?? '']));
 }
 
+// A full sheet, a component and a later sheet revision each have their own reservation.
+async function reservationReference(env, scope, user, type, input, targets) {
+  const key = [clean(env.FIREBASE_PROJECT_ID), scope, actor(user), type, selectorFields.map(field => clean(input[field])), targets];
+  if (type === 'scorebook' && clean(input.ComponentId)) key.push({ ComponentId: clean(input.ComponentId) });
+  return `ACS-${await submissionHash(key)}`;
+}
+
 // Called only AFTER the owning academic workflow has validated permissions,
 // completeness and optimistic revisions. Store server-built writes, never client writes.
 export async function commitAcademicSubmission(env, context, user, input, type, writes, io = ioDefault) {
@@ -137,12 +161,9 @@ export async function commitAcademicSubmission(env, context, user, input, type, 
   // a timeout. Audit/history UUIDs are excluded from the stable reservation key.
   const targets = writes.filter(w => !/audit|history/i.test(w.collectionPath))
     .sort((a, b) => `${a.collectionPath}/${a.documentId}`.localeCompare(`${b.collectionPath}/${b.documentId}`));
-  const reservationKey = [clean(env.FIREBASE_PROJECT_ID), scope, actor(user), type, selectorFields.map(key => clean(input[key])), targets.map(w => [w.collectionPath, w.documentId, w.updateTime || 'new'])];
   const componentId = type === 'scorebook' ? clean(input.ComponentId) : '';
-  // Different tests on the same saved sheet must not resume each other's
-  // checkout. Keep the existing key unchanged for full-sheet submissions.
-  if (componentId) reservationKey.push({ComponentId:componentId});
-  const reference = `ACS-${await submissionHash(reservationKey)}`;
+  const reference = await reservationReference(env, scope, user, type, input,
+    targets.map(w => [w.collectionPath, w.documentId, w.updateTime || 'new']));
   let pending = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, reference);
   if (pending && ['Waived','Deadline extended'].includes(relieved(pending,settings).Status)) {
     const effective = relieved(pending,settings);
