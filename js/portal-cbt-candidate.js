@@ -6,6 +6,7 @@
   if (logo.complete && !logo.naturalWidth) logo.hidden = true;
   const random = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('');
   let client, candidateId = '', attempt = null, answers = {}, version = 0, acknowledged = 0, offset = 0, busy = false, submissionPending = false, timer, lastContact = 0;
+  let flags = new Set(), current = '', questionViews = new Map();
   const status = text => { $('examStatus').textContent = text; };
   const testId = new URLSearchParams(location.search).get('test') || '';
   $('testId').value = testId;
@@ -46,40 +47,99 @@
     } finally { clearTimeout(timeout); }
   }
   function persist() {
-    try { sessionStorage.setItem(pendingKey(), JSON.stringify({ Answers: answers, SaveVersion: version, BaseVersion: acknowledged, submissionPending })); }
+    try { sessionStorage.setItem(pendingKey(), JSON.stringify({ Answers: answers, SaveVersion: version, BaseVersion: acknowledged, submissionPending, flags: [...flags], current })); }
     catch (_) { status('This browser could not keep a recovery copy. Keep this page open while answers save to the server.'); }
   }
   function updateTimer() {
     if (!attempt || attempt.Status !== 'In progress') return;
     const seconds = Math.max(0, Math.ceil((Date.parse(attempt.ExpiresAt) - (Date.now() + offset)) / 1000));
-    $('examTimer').textContent = `Time left: ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    $('examTimer').textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
     if (!seconds && !submissionPending) { submissionPending = true; version = Math.max(version, acknowledged + 1); freezeAnswers(); persist(); flush(); }
   }
   function freezeAnswers() {
     $('questions').querySelectorAll('fieldset').forEach(field => { field.disabled = true; });
+    $('answerPad').querySelectorAll('button').forEach(button => { button.disabled = true; });
     $('submitExam').disabled = true;
   }
   function done(next) {
     attempt = next; clearInterval(timer);
+    document.body.classList.remove('active-sitting');
     $('examLogin').hidden = $('examLobby').hidden = $('examWork').hidden = true; $('examDone').hidden = false;
     $('examReceipt').textContent = `Reference: ${next.Reference} · Submitted: ${new Date(next.SubmittedAt).toLocaleString()} · Receipt: ${next.AttemptId}`;
     $('saveState').textContent = ''; status(next.TimedOut ? 'Time expired. The school server submitted the answers it received before the deadline.' : 'Submission confirmed by the school server.');
     try { sessionStorage.removeItem(pendingKey()); sessionStorage.removeItem(recoveryKey()); } catch (_) {}
   }
+  function displayQuestion(id, focus = false) {
+    const view = questionViews.get(id);
+    if (!view) return;
+    questionViews.get(current)?.jump.removeAttribute('aria-current');
+    current = id; view.jump.setAttribute('aria-current', 'true');
+    if (focus) {
+      view.field.scrollIntoView({ block: 'nearest' });
+      view.field.focus({ preventScroll: true });
+    }
+  }
+  function updateQuestion(q) {
+    const view = questionViews.get(q.QuestionId), answer = answers[q.QuestionId];
+    const answered = Boolean(answer?.trim()), flagged = flags.has(q.QuestionId);
+    view.jump.classList.toggle('answered', answered);
+    view.jump.classList.toggle('flagged', flagged);
+    view.jump.setAttribute('aria-label', `Question ${q.Ordinal}, ${answered ? 'answered' : 'unanswered'}${flagged ? ', flagged' : ''}`);
+    view.flag.setAttribute('aria-pressed', String(flagged));
+    view.flag.textContent = flagged ? 'Flagged' : 'Flag';
+    for (const [value, button] of view.choices) button.setAttribute('aria-pressed', String(answer === value));
+    view.field.querySelectorAll('input[type=radio]').forEach(radio => { radio.checked = radio.value === answer; });
+  }
+  function updateProgress() {
+    const count = attempt.Questions.filter(q => answers[q.QuestionId]?.trim()).length;
+    $('examProgress').textContent = `${count} of ${attempt.Questions.length} answered`;
+    $('reviewCount').textContent = `${attempt.Questions.length - count} unanswered · ${flags.size} flagged`;
+  }
+  function control(label, action, accessibleName) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.textContent = label; button.onclick = action;
+    if (accessibleName) button.setAttribute('aria-label', accessibleName);
+    return button;
+  }
+  $('togglePad').onclick = () => {
+    const collapse = !$('answerPad').hidden;
+    $('answerPad').hidden = collapse; $('togglePad').textContent = collapse ? 'Show' : 'Hide';
+    $('togglePad').setAttribute('aria-expanded', String(!collapse));
+    $('sittingLayout').classList.toggle('pad-collapsed', collapse);
+  };
+  $('examFullscreen').hidden = !document.fullscreenEnabled;
+  $('examFullscreen').onclick = async () => {
+    try { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen(); }
+    catch { status('Fullscreen is unavailable in this browser. You can continue your test.'); }
+  };
+  document.addEventListener('fullscreenchange', () => { $('examFullscreen').textContent = document.fullscreenElement ? 'Exit fullscreen' : 'Enter fullscreen'; });
   function render(next) {
     attempt = next; offset = Date.parse(next.ServerTime) - Date.now();
     $('examTitle').textContent = next.Title; $('examSchool').textContent = next.SchoolName;
     $('candidateName').textContent = next.DisplayName; $('examLogin').hidden = true;
     $('examSchedule').textContent = `${next.SubjectName} · ${next.DurationMinutes} minutes · Opens ${new Date(next.StartsAt).toLocaleString()} · Closes ${new Date(next.EndsAt).toLocaleString()}`;
     $('examInstructions').textContent = next.Instructions || 'Read each question carefully. Answers save automatically while connected. The timer continues if you disconnect.';
+    for (const link of [$('nextPaper'), $('lobbyOtherPaper')]) {
+      link.hidden = !next.CompanionTestId;
+      if (next.CompanionTestId) {
+        link.href = '/exam.html?test=' + encodeURIComponent(next.CompanionTestId);
+        link.textContent = next.PaperPart === 'objective' ? 'Go to Paper 2 · Theory' : 'Go to Paper 1 · Objective';
+      }
+    }
     if (['Submitted', 'Approved'].includes(next.Status)) return done(next);
     if (next.Status !== 'In progress') { $('examLobby').hidden = false; return; }
     $('examLobby').hidden = true; $('examWork').hidden = false;
+    document.body.classList.add('active-sitting');
+    $('sittingTitle').textContent = next.Title; $('sittingSubject').textContent = next.SubjectName;
+    $('sittingCandidate').textContent = next.DisplayName + ' · ' + next.Reference;
+    $('saveState').textContent = 'All answers saved online';
     const paperHolder = $('candidatePaper'); paperHolder.hidden = !next.HasPaper;
     if (next.HasPaper) loadPaper(next.PaperPageCount);
     answers = { ...next.Answers }; version = acknowledged = next.SaveVersion || 0;
     try {
       const saved = JSON.parse(sessionStorage.getItem(pendingKey()) || 'null');
+      flags = new Set(next.Questions.filter(q => saved?.flags?.includes(q.QuestionId)).map(q => q.QuestionId));
+      current = saved?.current || '';
       const sameAnswers = saved && JSON.stringify(saved.Answers) === JSON.stringify(answers);
       if (saved && saved.SaveVersion > saved.BaseVersion && (saved.submissionPending || !sameAnswers)) {
         if (saved.BaseVersion === acknowledged || (saved.submissionPending && sameAnswers)) { answers = saved.Answers; version = Math.max(saved.SaveVersion, acknowledged + 1); submissionPending = saved.submissionPending === true; }
@@ -94,19 +154,41 @@
         $('recoveryAnswers').value = next.Questions.map(q => `${q.Ordinal}. ${q.Prompt.Text}\n${q.QuestionType === 'single' ? (q.Options.find(option => option.Id === recovery[q.QuestionId])?.Text || 'No answer') : (recovery[q.QuestionId] || 'No answer')}`).join('\n\n');
       }
     } catch (_) {}
-    $('questions').replaceChildren();
+    $('questions').replaceChildren(); $('questionMap').replaceChildren(); $('answerPad').replaceChildren(); questionViews = new Map();
     next.Questions.forEach(q => {
-      const field = document.createElement('fieldset'); field.className = 'exam-question';
-      const title = document.createElement('legend'); title.textContent = `${q.Ordinal}. ${q.Prompt.Text} (${q.MaximumScore} marks)`; field.append(title);
-      const changed = value => { answers[q.QuestionId] = value; version++; persist(); $('saveState').textContent = 'Saving answers…'; flush(); };
+      const field = document.createElement('fieldset'); field.className = 'exam-question'; field.tabIndex = -1;
+      const title = document.createElement('legend'); title.textContent = `Question ${q.Ordinal} · ${Number(q.MaximumScore.toFixed(2))} marks`; field.append(title);
+      const prompt = document.createElement('p'); prompt.textContent = q.Prompt.Text; field.append(prompt);
+      const id = q.QuestionId, jump = control(String(q.Ordinal), () => { displayQuestion(id, true); persist(); });
+      $('questionMap').append(jump);
+      const row = document.createElement('div'); row.className = 'pad-row'; row.setAttribute('role', 'group'); row.setAttribute('aria-label', 'Question ' + q.Ordinal);
+      const number = control(String(q.Ordinal), () => displayQuestion(id, true), 'Go to question ' + q.Ordinal);
+      row.append(number);
+      const flag = control('Flag', () => {
+        if (flags.has(id)) flags.delete(id); else flags.add(id);
+        updateQuestion(q); updateProgress(); persist();
+      }, 'Flag question ' + q.Ordinal);
+      const view = { field, jump, flag, choices: new Map() }; questionViews.set(id, view);
+      const changed = value => {
+        if (submissionPending) return;
+        displayQuestion(id); answers[id] = value; version++; updateQuestion(q); updateProgress();
+        persist(); $('saveState').textContent = 'Saving answers…'; flush();
+      };
       if (q.QuestionType === 'single') q.Options.forEach(option => {
         const label = document.createElement('label'), radio = document.createElement('input'), text = document.createElement('span');
         radio.type = 'radio'; radio.name = q.QuestionId; radio.value = option.Id; radio.checked = answers[q.QuestionId] === option.Id;
         radio.onchange = () => changed(radio.value); text.textContent = option.Id === option.Text ? option.Id : `${option.Id}. ${option.Text}`; label.append(radio, text); field.append(label);
+        const pick = control(option.Id, () => changed(option.Id), `Question ${q.Ordinal}, answer ${option.Id}`);
+        view.choices.set(option.Id, pick); row.append(pick);
       });
-      else { const area = document.createElement('textarea'); area.maxLength = 12000; area.value = answers[q.QuestionId] || ''; area.setAttribute('aria-label', `Answer question ${q.Ordinal}`); area.oninput = () => changed(area.value); field.append(area); }
+      else { const area = document.createElement('textarea'); area.maxLength = 12000; area.value = answers[q.QuestionId] || ''; area.setAttribute('aria-label', `Answer question ${q.Ordinal}`); area.oninput = () => changed(area.value); field.append(area);
+        row.append(control('Write', () => { displayQuestion(id, true); area.focus(); }, 'Write answer ' + q.Ordinal));
+      }
+      field.onfocusin = () => displayQuestion(id);
+      row.append(flag); $('answerPad').append(row); updateQuestion(q);
       $('questions').append(field);
     });
+    displayQuestion(questionViews.has(current) ? current : next.Questions[0]?.QuestionId); updateProgress();
     if (submissionPending) freezeAnswers();
     clearInterval(timer); timer = setInterval(updateTimer, 1000); updateTimer(); flush();
   }
@@ -119,6 +201,18 @@
     viewport.append(pages); holder.append(controls, viewport);
     let zoom = 100;
     const zoomLabel = document.createElement('span'); zoomLabel.setAttribute('aria-live', 'polite');
+    let page = 0;
+    const pageLabel = document.createElement('span'); pageLabel.setAttribute('aria-live', 'polite');
+    const prev = control('Previous', () => showPage(page - 1), 'Previous paper page');
+    const next = control('Next', () => showPage(page + 1), 'Next paper page');
+    function showPage(index) {
+      const images = pages.children;
+      page = Math.max(0, Math.min(index, images.length - 1));
+      for (let i = 0; i < images.length; i++) images[i].hidden = i !== page;
+      prev.disabled = page === 0; next.disabled = page + 1 >= images.length;
+      pageLabel.textContent = images.length ? `Page ${page + 1} of ${images.length}` : '';
+    }
+    controls.append(prev, pageLabel, next); showPage(0);
     const resize = value => { zoom = Math.max(100, Math.min(300, value)); pages.style.width = `${zoom}%`; zoomLabel.textContent = `${zoom}%`; };
     for (const [label, change] of [['Zoom out', () => resize(zoom - 50)], ['Zoom in', () => resize(zoom + 50)], ['Fit width', () => resize(100)]]) {
       const button = document.createElement('button'); button.type = 'button'; button.textContent = label; button.onclick = change; controls.append(button);
@@ -129,8 +223,9 @@
         const data = await request('paperPage', { PageIndex: index });
         if (attempt.Status !== 'In progress') return;
         await window.DynamaxExamPaperViewer.append(pages, data.page, `Question paper ${index + 1}`);
+        showPage(page);
       }
-      message.textContent = 'Read all paper pages below, then choose your answers in the numbered answer sheet. Use Zoom in for larger text.';
+      message.remove();
     } catch (error) {
       message.textContent = `The complete paper has not loaded: ${error.message}`;
       const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = 'Retry loading paper'; retry.onclick = () => loadPaper(count); message.append(retry);
@@ -175,7 +270,7 @@
     try { render((await request('start')).attempt); } catch (error) { notice(error.message); } finally { $('startExam').disabled = false; }
   };
   $('submitExam').onclick = async () => {
-    if (!await notice('Submit your answers now? You cannot change them after the school server confirms submission.', true)) return;
+    if (!await notice(`${$('examProgress').textContent}. ${$('reviewCount').textContent}. Submit this paper now?`, true)) return;
     submissionPending = true; version = Math.max(version, acknowledged + 1); freezeAnswers(); persist(); flush();
   };
   window.addEventListener('online', flush);

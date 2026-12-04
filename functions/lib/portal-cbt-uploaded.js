@@ -31,27 +31,32 @@ export function uploadedQuestions(source, part) {
     .map(question => ({ ...question, Options: labels }));
 }
 
-// Copy verified bytes to the remote exam's private namespace. Local-paper
-// replacement/retention can then never break an already opened remote sitting.
+export async function readUploadedFile(env, file) {
+  const stored = await getStoredDocument(env, file.Url);
+  if (stored.object.size > 8 * 1024 * 1024) throw fail('A question-paper file exceeds 8 MB.');
+  const bytes = new Uint8Array(await stored.object.arrayBuffer());
+  if (bytes.length > 8 * 1024 * 1024) throw fail('A question-paper file exceeds 8 MB.');
+  let binary = ''; for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  const encoded = btoa(binary), digest = await academicCbtPaperDigest(encoded);
+  if (digest !== lower(file.Digest)) throw fail('The uploaded paper changed or failed its integrity check. Reload the uploaded tests.', 409);
+  const validated = validateAcademicCbtPaper({ FileName: file.FileName, FileBase64: encoded });
+  if (validated.mimeType !== lower(file.MimeType)) throw fail('The uploaded paper type does not match its saved record.', 409);
+  return { bytes, encoded, digest, mimeType: validated.mimeType };
+}
+
+// The remote exam owns a verified private copy, independent of retention on the original.
 export async function copyUploadedPaper(env, source, part, testId) {
   const files = uploadedPaperFiles(source, part);
   if (!files.length || files.length > 12 || files.reduce((sum, file) => sum + Number(file.ByteLength || 0), 0) > 32 * 1024 * 1024) throw fail('This uploaded paper is unavailable or too large for remote delivery.');
   const pages = [];
   let total = 0;
   for (const [index, file] of files.entries()) {
-    const stored = await getStoredDocument(env, file.Url);
-    if (stored.object.size > 8 * 1024 * 1024) throw fail('A question-paper file exceeds 8 MB.');
-    const bytes = new Uint8Array(await stored.object.arrayBuffer());
+    const { bytes, mimeType, digest } = await readUploadedFile(env, file);
     total += bytes.length;
     if (total > 32 * 1024 * 1024) throw fail('The question paper exceeds 32 MB.');
-    let binary = ''; for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-    const encoded = btoa(binary), digest = await academicCbtPaperDigest(encoded);
-    if (digest !== lower(file.Digest)) throw fail('The uploaded paper changed or failed its integrity check. Reload the uploaded tests.', 409);
-    const validated = validateAcademicCbtPaper({ FileName: file.FileName, FileBase64: encoded });
-    if (validated.mimeType !== lower(file.MimeType)) throw fail('The uploaded paper type does not match its saved record.', 409);
     const key = `private-portal-cbt/${encodeURIComponent(requiredDeploymentIdentity(env).workspaceId)}/${testId}/uploaded-${digest}-${index + 1}`;
-    if (!await env.DYNAMAX_DOCUMENTS.put(key, bytes, { httpMetadata: { contentType: validated.mimeType } })) throw fail('The remote paper copy was not confirmed. Retry safely.', 503);
-    pages.push({ Key: key, FileName: file.FileName, MimeType: validated.mimeType, Digest: digest, ByteLength: bytes.length });
+    if (!await env.DYNAMAX_DOCUMENTS.put(key, bytes, { httpMetadata: { contentType: mimeType } })) throw fail('The remote paper copy was not confirmed. Retry safely.', 503);
+    pages.push({ Key: key, FileName: file.FileName, MimeType: mimeType, Digest: digest, ByteLength: bytes.length });
   }
   return { FileName: files[0].FileName, Pages: pages };
 }

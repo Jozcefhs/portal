@@ -10,7 +10,7 @@ import { hashStudentPassword, verifyStudentPasswordHash } from './student-login-
 import { secureSecretEqual } from './request-security.js';
 import { documentQuestions, saveExamPaper, readExamPage } from './portal-cbt-papers.js';
 import { clean, lower, fail, fields, condition, conflict, normalizeQuestions, normalizeSchedule, normalizeAnswers, markAnswers, publicTest, publicAttempt, startAttempt, completeAttempt } from './portal-cbt-model.js';
-import { automaticStudentAccess, uploadedScopeFields, uploadedPaperFiles, uploadedQuestions, copyUploadedPaper, eligibleRemoteStudent } from './portal-cbt-uploaded.js';
+import { automaticStudentAccess, uploadedScopeFields, uploadedPaperFiles, uploadedQuestions, readUploadedFile, copyUploadedPaper, eligibleRemoteStudent } from './portal-cbt-uploaded.js';
 
 export const CBT = Object.freeze({ tests: 'portalCbtTests', candidates: 'portalCbtCandidates', audit: 'portalCbtAudit' });
 const encoder = new TextEncoder();
@@ -83,14 +83,14 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
   async function rows(collection, field, value) {
     return (await query(env, collection, { filters: [{ field, op: '==', value }], pageSize: 500, maxRows: 10000 })).map(decodeExamRecord);
   }
-  async function testById(id) {
+  async function testById(id, includeDeleted = false) {
     if (!/^[a-f0-9]{64}$/.test(clean(id))) throw fail('Choose a valid test.', 404);
     const test = await get(env, CBT.tests, id);
-    if (!test || test.Scope?.WorkspaceId !== requiredDeploymentIdentity(env).workspaceId) throw fail('This test is not available.', 404);
+    if (!test || (!includeDeleted && test.Status === 'Deleted') || test.Scope?.WorkspaceId !== requiredDeploymentIdentity(env).workspaceId) throw fail('This test is not available.', 404);
     return test;
   }
-  async function staffTest(id) {
-    const test = await testById(id);
+  async function staffTest(id, includeDeleted = false) {
+    const test = await testById(id, includeDeleted);
     const scope = portalCbtScope(env, user, { ...test.Scope, Audience: test.Audience });
     if (Object.keys(scope).some(key => scope[key] !== test.Scope[key])) throw fail('This test belongs to another workspace.', 403);
     return test;
@@ -119,7 +119,7 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
   async function state(input) {
     const scope = portalCbtScope(env, user, input);
     const [tests, profile] = await Promise.all([rows(CBT.tests, 'Scope.BranchId', scope.BranchId), entranceProfile(scope.BranchId)]);
-    return { ok: true, subjects: normalizeEntranceSubjects(profile?.EntranceExamSubjects), tests: tests.filter(test => test.Scope?.SchoolSection === scope.SchoolSection && test.Scope?.WorkspaceId === scope.WorkspaceId && test.Audience === input.Audience)
+    return { ok: true, subjects: normalizeEntranceSubjects(profile?.EntranceExamSubjects), tests: tests.filter(test => test.Status !== 'Deleted' && test.Scope?.SchoolSection === scope.SchoolSection && test.Scope?.WorkspaceId === scope.WorkspaceId && test.Audience === input.Audience)
       .map(test => ({ ...publicTest(test), ...test.Scope, Revision: test.__updateTime, CandidateCount: test.CandidateCount || 0 })) };
   }
   async function options(input) {
@@ -169,11 +169,11 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     if (!source || source.CbtTestId !== id || lower(source.BranchId || 'main') !== lower(scope.BranchId)
       || source.SchoolSection !== scope.SchoolSection) throw fail('This uploaded CBT test is not available in the selected branch and section.', 403);
     const linked = await rows(CBT.tests, 'SourceCbtTestId', id);
-    return { ok: true, source: { Title: source.Title, CbtTestId: id }, tests: linked.filter(test => test.Audience === 'student'
+    return { ok: true, source: { Title: source.Title, CbtTestId: id }, tests: linked.filter(test => test.Status !== 'Deleted' && test.Audience === 'student'
       && test.Scope?.WorkspaceId === scope.WorkspaceId && test.Scope?.BranchId === scope.BranchId && test.Scope?.SchoolSection === scope.SchoolSection)
       .map(test => ({ ...publicTest(test), ...test.Scope, Revision: test.__updateTime, CandidateCount: test.CandidateCount || 0 })) };
   }
-  async function useUploadedTest(input) {
+  async function uploadedSource(input) {
     const scope = portalCbtScope(env, user, { ...input, Audience: 'student' });
     if (!/^[\w.:-]{1,250}$/.test(clean(input.CbtTestId))) throw fail('Choose an uploaded CBT test.');
     const source = await get(env, 'academicCbtTests', input.CbtTestId);
@@ -181,14 +181,44 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
       || source.SchoolSection !== scope.SchoolSection || ['superseded', 'archived', 'cancelled'].includes(lower(source.Status))) throw fail('This uploaded CBT test is not available in the selected branch and section.', 403);
     if (source.CloudPaperRemovedAt) throw fail('The cloud copy of this paper was removed. Its local copies and scores are preserved.', 409);
     if (input.PackageDigest ? input.PackageDigest !== source.PackageDigest : !input.Revision || input.Revision !== source.__updateTime) throw fail('This uploaded test changed. Reload its list before continuing.', 409);
-    const part = source.PaperMode === 'split' ? clean(input.AssessmentPartId) : '';
-    if (source.PaperMode === 'split' && !['objective', 'theory'].includes(part)) throw fail('Choose the Objective or Theory paper.');
-    return create({ ...scope, Audience: 'student', ...Object.fromEntries(['SessionId', 'TermId', 'ClassId', 'SubjectId', 'TeacherUsername', 'AssessmentComponentId'].map(key => [key, source[key]])),
-      AssessmentPartId: part, ContentMode: 'document', Title: `${source.Title}${part ? ` · ${part === 'theory' ? 'Theory' : 'Objective'}` : ''}`,
-      StartsAt: input.StartsAt, EndsAt: input.EndsAt, DurationMinutes: input.DurationMinutes,
-      Instructions: clean(input.Instructions) }, { source, part, questions: uploadedQuestions(source, part) });
+    return { source, scope };
   }
-  async function create(input, imported = null) {
+  async function previewUploaded(input) {
+    const { source } = await uploadedSource(input);
+    const parts = source.PaperMode === 'split' ? ['objective', 'theory'].filter(id => uploadedPaperFiles(source, id).length) : [''];
+    if (Object.hasOwn(input, 'PageIndex')) {
+      if (!parts.includes(input.AssessmentPartId)) throw fail('Choose a saved paper.');
+      const files = uploadedPaperFiles(source, input.AssessmentPartId), index = input.PageIndex;
+      if (!Number.isInteger(index) || index < 0 || index >= files.length) throw fail('This paper file is unavailable.', 404);
+      const file = files[index], { encoded, mimeType } = await readUploadedFile(env, file);
+      return { ok: true, page: { FileName: file.FileName, FileBase64: encoded, MimeType: mimeType } };
+    }
+    const options = source.Options || [];
+    return { ok: true, Options: options, AnswerKey: (source.AnswerKey || []).map(key => options.find(option => lower(option) === lower(key)) ?? ''),
+      NumberOfQuestions: source.NumberOfQuestions,
+      Teacher: source.TeacherName || source.TeacherUsername || '', MaximumScore: source.MaximumScore,
+      Parts: parts.map(Id => ({ Id, MaximumScore: Id === 'theory' ? source.TheoryMaximumScore : Id === 'objective' ? source.ObjectiveMaximumScore : source.MaximumScore,
+        Files: uploadedPaperFiles(source, Id).map(file => file.FileName) })) };
+  }
+  async function useUploadedTest(input) {
+    const { source, scope } = await uploadedSource(input);
+    const part = source.PaperMode === 'split' ? clean(input.AssessmentPartId) : '';
+    if (source.PaperMode === 'split' && !['objective', 'theory', 'both'].includes(part)) throw fail('Choose Objective, Theory or both papers.');
+    if (input.AnswerKey !== undefined && (part === 'theory' || !Array.isArray(input.AnswerKey) || input.AnswerKey.length !== Number(source.NumberOfQuestions)
+      || input.AnswerKey.some(answer => !source.Options.includes(answer)))) throw fail('Choose one valid answer for each Objective question.');
+    const questionSource = input.AnswerKey ? { ...source, AnswerKey: input.AnswerKey } : source;
+    const build = (part, window) => prepareDraft({ ...scope, Audience: 'student', ...Object.fromEntries(['SessionId', 'TermId', 'ClassId', 'SubjectId', 'TeacherUsername', 'AssessmentComponentId'].map(key => [key, source[key]])),
+      AssessmentPartId: part, ContentMode: 'document', Title: `${source.Title}${part ? ` · ${part === 'theory' ? 'Theory' : 'Objective'}` : ''}`,
+      StartsAt: window.StartsAt, EndsAt: window.EndsAt, DurationMinutes: window.DurationMinutes,
+      Instructions: clean(input.Instructions) }, { source, part, changedKey: Boolean(input.AnswerKey) && part !== 'theory', questions: uploadedQuestions(questionSource, part) }, part !== '' && input.AssessmentPartId === 'both');
+    if (input.AssessmentPartId === 'both') {
+      if (source.PaperMode !== 'split' || !uploadedPaperFiles(source, 'theory').length) throw fail('Both Objective and Theory files are required.');
+      normalizeSchedule(input.TheoryWindow || {});
+      return savePair(await build('objective', input), await build('theory', input.TheoryWindow));
+    }
+    return saveSingle(await build(part, input), true);
+  }
+  async function prepareDraft(input, imported = null, paired = false) {
     const audience = input.Audience;
     if (!['applicant', 'student'].includes(audience)) throw fail('Choose applicants or enrolled students.');
     const scope = portalCbtScope(env, user, input);
@@ -206,8 +236,11 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     } else {
       const { context, component } = await academic(env, user, { ...scope, ...input, View: 'cbt' });
       if (!component) throw fail('Choose the assessment test type.');
+      if (paired && (component.ScoreEntryMode !== 'objective-theory' || !['objective', 'theory'].includes(input.AssessmentPartId))) throw fail('Choose an assessment configured for Objective and Theory.');
       const part = component.ScoreEntryMode === 'objective-theory' ? clean(input.AssessmentPartId) || 'objective' : '';
       if (part && !['objective', 'theory'].includes(part)) throw fail('Choose Objective or Theory.');
+      if (paired && !['any', 'built-in-cbt'].includes((component.ScoreParts || []).find(p => p.Id === part)?.SourceMode || component.SourceMode || 'any')) throw fail('Both assessment parts must allow CBT marks.');
+      if (paired && part === 'objective' && questions.some(q => q.QuestionType !== 'single')) throw fail('Use multiple-choice questions for the Objective paper. Enter written questions in Theory.');
       const expected = Number(part ? (part === 'theory' ? component.TheoryMaximumScore : component.ObjectiveMaximumScore) : component.MaximumScore);
       if (Math.abs(expected - maximum) > 0.0001) throw fail(`Question marks must total ${expected}, the configured ${part ? part + ' ' : ''}maximum.`);
       subject = { id: context.subject.SubjectId, name: context.subject.Name, maxScore: expected };
@@ -218,15 +251,26 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
       academicFields.ScoreEntryMode = component.ScoreEntryMode;
       if (part) academicFields.AssessmentPartId = part;
     }
-    const id = await cbtHash(JSON.stringify([scope, audience, session, term, lower(className), subject.id, academicFields?.AssessmentComponentId || 'entrance', academicFields?.AssessmentPartId || '']));
-    const previous = await get(env, CBT.tests, id);
-    if (imported && previous) return { ok: true, TestId: id, message: 'A remote examination already exists for this assessment. Open its existing test; its paper, answers and scores were preserved.' };
+    let id = await cbtHash(JSON.stringify([scope, audience, session, term, lower(className), subject.id, academicFields?.AssessmentComponentId || 'entrance', academicFields?.AssessmentPartId || '']));
+    let previous = await get(env, CBT.tests, id);
+    // A replacement gets its own link and register, even for the same assessment.
+    while (previous?.Status === 'Deleted') {
+      id = previous.NextTestId;
+      previous = await get(env, CBT.tests, id);
+    }
+    if (input.TestId && input.TestId !== id) throw fail('The draft belongs to a different assessment. Reopen its register.', 409);
+    if (previous && (imported || paired)) {
+      if (imported?.changedKey && (previous.Questions?.length !== questions.length || questions.some((q,i) => previous.Questions[i].AnswerKey !== q.AnswerKey))) throw fail('A remote test already exists for this paper. Open its register to edit its answer key.', 409);
+      if (paired && (imported ? previous.SourceCbtTestId !== imported.source.CbtTestId || (previous.SourcePackageDigest && previous.SourcePackageDigest !== imported.source.PackageDigest) : !input.SplitRequestId || previous.SplitRequestId !== input.SplitRequestId)) throw fail('A different examination already exists for this paper. Open its register to review it.', 409);
+      return { test: previous, previous, reuse: true };
+    }
     if (previous && (previous.Status !== 'Draft' || previous.CandidateCount)) throw fail('This examination already has a register. Open it to continue; its paper and existing attempts are preserved.', 409);
     if (previous && input.Revision !== previous.__updateTime) throw fail('Reload the existing draft before replacing its questions.', 409);
     const title = clean(input.Title) || `${className} · ${subject.name} · ${audience === 'applicant' ? 'Entrance exam' : academicFields.AssessmentComponentName}`;
     if (title.length > 180 || clean(input.Instructions).length > 8000) throw fail('The title or instructions are too long.');
     const paper = imported ? await copyUploadedPaper(env, imported.source, imported.part, id)
-      : documentMode ? (input.Paper ? await saveExamPaper(env, id, input.Paper) : previous?.Paper) : null;
+      : documentMode ? (input.Paper ? await saveExamPaper(env, id, input.Paper) : previous?.Paper)
+      : previous?.CompanionTestId && previous.Academic?.AssessmentPartId === 'theory' ? previous.Paper : null;
     if (documentMode && !paper) throw fail('Upload and preview the question paper first.');
     const test = { TestId: id, Scope: scope, Audience: audience, SubjectId: subject.id, SubjectName: subject.name, MaximumScore: maximum,
       ContentMode: documentMode ? 'document' : 'native', Paper: paper,
@@ -235,17 +279,57 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
       Academic: academicFields, AcademicSession: session, Term: term, ClassName: className, Title: title,
       SchoolName: clean(profile?.SchoolName || profile?.Name), Instructions: clean(input.Instructions), Questions: questions,
       ...schedule, Status: 'Draft', CandidateCount: 0, CreatedBy: actorName(user), CreatedAt: iso(clock()), UpdatedAt: iso(clock()) };
+    if (previous?.CompanionTestId) { test.CompanionTestId = previous.CompanionTestId; test.SplitRequestId = previous.SplitRequestId || ''; }
+    return { test, previous };
+  }
+  async function saveSingle({ test, previous, reuse }, imported = false) {
+    const id = test.TestId;
+    if (reuse) return { ok: true, TestId: id, message: 'A remote examination already exists for this assessment. Open its existing test; its paper, answers and scores were preserved.' };
     try { await commit(env, [write(CBT.tests, id, test, previous), audit('SAVE_DRAFT', test)]); }
     catch (error) {
       if (!imported || !conflict(error) || !await get(env, CBT.tests, id)) throw error;
       return { ok: true, TestId: id, message: 'This remote examination was already created. Its existing paper and results were preserved.' };
     }
-    return { ok: true, TestId: id, message: audience === 'student' ? 'Draft saved. Open the examination to allow all eligible students to sign in with their student login. No registration is needed.' : 'Draft saved. Register candidates and choose their delivery mode before opening the test.' };
+    return { ok: true, TestId: id, message: test.Audience === 'student' ? 'Draft saved. Open the examination to allow all eligible students to sign in with their student login. No registration is needed.' : 'Draft saved. Register candidates and choose their delivery mode before opening the test.' };
+  }
+  async function savePair(objective, theory, requestId = '') {
+    const writes = [];
+    for (const [part, sibling] of [[objective, theory], [theory, objective]]) {
+      if (part.test.CompanionTestId === sibling.test.TestId) continue;
+      if (part.test.CompanionTestId) throw fail('This paper is already linked to another examination.', 409);
+      const linked = { ...part.test, CompanionTestId: sibling.test.TestId, SplitRequestId: requestId };
+      writes.push(write(CBT.tests, linked.TestId, linked, part.previous), audit('LINK_SPLIT_PAPER', linked));
+    }
+    if (writes.length) {
+      try { await commit(env, writes); }
+      catch (error) {
+        if (!conflict(error)) throw error;
+        const [a, b] = await Promise.all([objective, theory].map(({ test }) => get(env, CBT.tests, test.TestId)));
+        if (a?.CompanionTestId !== theory.test.TestId || b?.CompanionTestId !== objective.test.TestId ||
+          (requestId ? a.SplitRequestId !== requestId : a.SourceCbtTestId !== objective.test.SourceCbtTestId)) throw error;
+      }
+    }
+    return { ok: true, TestId: objective.test.TestId, TheoryTestId: theory.test.TestId, message: 'Objective and Theory are linked. Each paper keeps its own timer, answers and marks.' };
+  }
+  async function create(input) {
+    if (!input.TheoryWindow) return saveSingle(await prepareDraft(input));
+    if (input.Audience !== 'student' || input.TestId || !/^[\w-]{16,80}$/.test(clean(input.SplitRequestId))) throw fail('Start a new split student examination.');
+    const window = normalizeSchedule(input.TheoryWindow);
+    const theory = input.TheoryWindow;
+    const objective = await prepareDraft({ ...input, AssessmentPartId: 'objective' }, null, true);
+    const part = await prepareDraft({ ...input, ...window, Title: input.Title ? input.Title + ' · Theory' : '', AssessmentPartId: 'theory',
+      ContentMode: 'native', Questions: [{ QuestionId: 'Q1', QuestionType: 'extended', Prompt: theory.Prompt, MaximumScore: theory.MaximumScore }] }, null, true);
+    if (!part.reuse && theory.Paper) part.test.Paper = await saveExamPaper(env, part.test.TestId, theory.Paper);
+    if (!input.Title) {
+      if (!objective.reuse) objective.test.Title += ' · Objective';
+      if (!part.reuse) part.test.Title += ' · Theory';
+    }
+    return savePair(objective, part, input.SplitRequestId);
   }
   async function details(input) {
     const test = await staffTest(input.TestId);
     const candidates = await rows(CBT.candidates, 'TestId', test.TestId);
-    return { ok: true, test: { ...publicTest(test), UsesUploadedPaper: Boolean(test.SourceCbtTestId), ContentMode: test.ContentMode || 'native', Paper: test.Paper ? { FileName: test.Paper.FileName, PageCount: test.Paper.Pages.length } : null, Academic: test.Academic, Revision: test.__updateTime, Questions: test.Questions },
+    return { ok: true, test: { ...publicTest(test), ScheduledChangeBlock: scheduledChangeBlock(test, candidates), UsesUploadedPaper: Boolean(test.SourceCbtTestId), ContentMode: test.ContentMode || 'native', Paper: test.Paper ? { FileName: test.Paper.FileName, PageCount: test.Paper.Pages.length } : null, Academic: test.Academic, Revision: test.__updateTime, Questions: test.Questions },
       candidates: candidates.map(candidateView), available: (test.Status === 'Draft' && !automaticStudentAccess(test) ? await sources(test) : []).map(row => sourceIdentity(test, row)).map(({ SourcePath, ...row }) => row) };
   }
   async function enroll(input) {
@@ -278,6 +362,18 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
   }
   async function schedule(input) {
     const test = await staffTest(input.TestId);
+    if (test.CompanionTestId) {
+      const sibling = await staffTest(test.CompanionTestId);
+      if (sibling.CompanionTestId !== test.TestId || ![test, sibling].every(automaticStudentAccess)) throw fail('Check the linked papers before opening this examination.', 409);
+      const writes = [];
+      for (const paper of [test, sibling]) {
+        if (paper.Status === 'Scheduled') continue;
+        if (paper.Status !== 'Draft' || Date.parse(paper.EndsAt) <= clock()) throw fail('Both papers need a valid examination window before opening.', 409);
+        writes.push(write(CBT.tests, paper.TestId, { ...paper, Status: 'Scheduled', OpenedBy: actorName(user), OpenedAt: iso(clock()) }, paper), audit('OPEN_TEST', paper));
+      }
+      if (writes.length) await commit(env, writes);
+      return { ok: true, message: 'Both papers are open for their scheduled windows.' };
+    }
     if (test.Status !== 'Draft' || (!automaticStudentAccess(test) && !test.CandidateCount)) throw fail('Save a draft and register at least one candidate first.', 409);
     if (Date.parse(test.EndsAt) <= clock()) throw fail('This test window has already ended.');
     await commit(env, [write(CBT.tests, test.TestId, { ...test, Status: 'Scheduled', OpenedBy: actorName(user), OpenedAt: iso(clock()) }, test), audit('OPEN_TEST', test)]);
@@ -291,6 +387,48 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     if (clean(input.Instructions).length > 8000) throw fail('The instructions are too long.');
     await commit(env, [write(CBT.tests, test.TestId, { ...test, ...window, Instructions: clean(input.Instructions) }, test), audit('EDIT_DRAFT_SCHEDULE', test)]);
     return { ok: true, TestId: test.TestId, message: 'Remote schedule saved. Its question paper was preserved.' };
+  }
+  function scheduledChangeBlock(test, candidates) {
+    if (candidates.some(row => row.OfflineServerId)) return 'A school CBT server has already collected this paper.';
+    if (test.FirstUsedAt || candidates.some(row => row.Status !== 'Ready' || row.AttemptId || row.StartedAt || row.SubmittedAt || row.PostedAt || Object.keys(row.Answers || {}).length)) return 'A candidate has already started this paper.';
+    return '';
+  }
+  async function checkUnused(test, revision) {
+    if (test.Status !== 'Scheduled' || !revision || revision !== test.__updateTime) throw fail('The examination changed. Reopen its register and try again.', 409);
+    const reason = scheduledChangeBlock(test, await rows(CBT.candidates, 'TestId', test.TestId));
+    if (reason) throw fail(reason, 409);
+  }
+  function firstUseWrites(test) {
+    return test.FirstUsedAt ? [] : [{ ...write(CBT.tests, test.TestId, { FirstUsedAt: iso(clock()) }, test), updateMask: ['FirstUsedAt'] }];
+  }
+  async function editScheduled(input) {
+    const test = await staffTest(input.TestId);
+    await checkUnused(test, input.Revision);
+    const window = normalizeSchedule(input);
+    if (Date.parse(window.EndsAt) <= clock()) throw fail('Choose a future closing time.');
+    const title = clean(input.Title), instructions = clean(input.Instructions);
+    if (!title || title.length > 180 || instructions.length > 8000) throw fail('Enter a title of up to 180 characters and instructions of up to 8,000 characters.');
+    const questions = normalizeQuestions(input.Questions);
+    const maximum = questions.reduce((sum, question) => sum + question.MaximumScore, 0);
+    if (Math.abs(maximum - test.MaximumScore) > 0.0001) throw fail('Question marks must total ' + test.MaximumScore + '.');
+    if (test.Academic?.AssessmentPartId === 'objective' && questions.some(q => q.QuestionType !== 'single')) throw fail('Use multiple-choice questions for the Objective paper.');
+    const paper = input.Paper ? await saveExamPaper(env, test.TestId, input.Paper) : test.Paper;
+    await commit(env, [write(CBT.tests, test.TestId, { ...test, ...window, Title: title, Instructions: instructions, Questions: questions, Paper: paper || null, UpdatedAt: iso(clock()) }, test), audit('EDIT_SCHEDULED_TEST', test)]);
+    return { ok: true, TestId: test.TestId, message: 'Scheduled test updated. The same candidate link is ready to use.' };
+  }
+  async function deleteScheduled(input) {
+    const test = await staffTest(input.TestId, true);
+    if (test.Status === 'Deleted' && test.DeletedFromRevision === input.Revision) return { ok: true, message: 'Scheduled test already deleted.' };
+    await checkUnused(test, input.Revision);
+    const removal = { Status: 'Deleted', NextTestId: await cbtHash(crypto.randomUUID()), DeletedFromRevision: test.__updateTime, DeletedAt: iso(clock()), CompanionTestId: '' };
+    const writes = [{ ...write(CBT.tests, test.TestId, removal, test), updateMask: Object.keys(removal) }, audit('DELETE_SCHEDULED_TEST', test)];
+    if (test.CompanionTestId) {
+      const sibling = await staffTest(test.CompanionTestId);
+      if (sibling.CompanionTestId !== test.TestId) throw fail('Check the linked papers before deleting this test.', 409);
+      writes.push({ ...write(CBT.tests, sibling.TestId, { CompanionTestId: '' }, sibling), updateMask: ['CompanionTestId'] });
+    }
+    await commit(env, writes);
+    return { ok: true, message: 'Scheduled test deleted. Its candidate link is closed.' };
   }
   async function cards(input) {
     const test = await staffTest(input.TestId);
@@ -354,7 +492,8 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
       if (next.Status === 'In progress' && Date.parse(next.LeaseUntil || '') - clock() < 35000) {
         next = { ...next, LeaseUntil: iso(clock() + 60000) };
       }
-      if (next !== row) await commit(env, [write(CBT.candidates, row.CandidateId, next, row)]);
+      if (next !== row) await commit(env, [write(CBT.candidates, row.CandidateId, next, row),
+        ...(row.Status === 'Ready' && next.Status === 'In progress' ? firstUseWrites(test) : [])]);
       return { ok: true, attempt: publicAttempt(test, next, clock()) };
     });
   }
@@ -460,15 +599,15 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     return { ok: true, message: completed.message, receipt };
   }
   async function offlinePackage(input) {
-    const test = await staffTest(input.TestId);
-    if (test.Audience !== 'applicant' || test.Status !== 'Scheduled') throw fail('Choose a scheduled entrance exam.', 409);
     const server = clean(input.ServerId);
     if (!/^[a-f0-9]{32,64}$/.test(server)) throw fail('The CBT server identity is required.');
     return retry(async () => {
+      const test = await staffTest(input.TestId);
+      if (test.Audience !== 'applicant' || test.Status !== 'Scheduled') throw fail('Choose a scheduled entrance exam.', 409);
       const candidates = (await rows(CBT.candidates, 'TestId', test.TestId)).filter(row => row.Delivery === 'offline');
       if (!candidates.length) throw fail('No candidates are assigned to the school network.');
       if (candidates.some(row => row.OfflineServerId && row.OfflineServerId !== server)) throw fail('This entrance exam is already assigned to another CBT server. Use that server or restore its backup.', 409);
-      await commit(env, candidates.filter(row => !row.OfflineServerId).map(row => write(CBT.candidates, row.CandidateId, { ...row, OfflineServerId: server }, row)), { allowLargeAtomicBatch: true });
+      await commit(env, [...candidates.filter(row => !row.OfflineServerId).map(row => write(CBT.candidates, row.CandidateId, { ...row, OfflineServerId: server }, row)), ...firstUseWrites(test)], { allowLargeAtomicBatch: true });
       return { ok: true, package: { Version: 1, TestId: test.TestId, Scope: test.Scope, Title: test.Title, SubjectId: test.SubjectId, SubjectName: test.SubjectName,
         AcademicSession: test.AcademicSession, Term: test.Term, ClassName: test.ClassName, MaximumScore: test.MaximumScore,
         StartsAt: test.StartsAt, EndsAt: test.EndsAt, DurationMinutes: test.DurationMinutes, Instructions: test.Instructions, Questions: test.Questions,
@@ -500,5 +639,5 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     }
     return { ok: true, results: report };
   }
-  return { state, options, assessment, uploadOptions, uploadedTests, uploadedResults, useUploadedTest, updateSchedule, create, details, enroll, schedule, cards, login, candidateAction, paperPage, review, approve, post, offlinePackage, offlineResults };
+  return { state, options, assessment, uploadOptions, uploadedTests, previewUploaded, uploadedResults, useUploadedTest, updateSchedule, editScheduled, deleteScheduled, create, details, enroll, schedule, cards, login, candidateAction, paperPage, review, approve, post, offlinePackage, offlineResults };
 }

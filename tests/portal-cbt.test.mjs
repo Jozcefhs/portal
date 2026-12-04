@@ -78,6 +78,56 @@ const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8
 const paperInput = () => ({ ContentMode: 'document', MaximumScore: 100, NumberOfQuestions: 2, OptionCount: 4, AnswerKey: 'B, D',
   Paper: { PreviewConfirmed: true, Source: { FileName: 'mathematics.pdf', FileBase64: btoa('%PDF-1.7 synthetic') }, Pages: [{ FileName: 'page-1.png', FileBase64: tinyPng }] } });
 
+test('an unused scheduled exam can be corrected after sign-in, but starting protects its paper and register', async () => {
+  const f = fixture(), test = await f.ready(), login = await f.login(test);
+  const { test: original, candidates } = await f.service.details(test);
+  const edited = { ...original, Title: 'Corrected logic', DurationMinutes: 20, Questions: [{ ...original.Questions[0], AnswerKey: 'A' }, original.Questions[1]] };
+  await f.service.editScheduled(edited);
+  const current = await f.service.details(test);
+  assert.equal(current.test.Title, edited.Title); assert.equal(current.test.DurationMinutes, 20); assert.equal(current.test.Questions[0].AnswerKey, 'A');
+  assert.deepEqual(current.candidates, candidates); assert.equal(current.test.Status, 'Scheduled');
+  await assert.rejects(f.service.deleteScheduled(original), /changed/);
+  await f.action(login, 'start');
+  const locked = (await f.service.details(test)).test;
+  assert.match(locked.ScheduledChangeBlock, /already started/);
+  await assert.rejects(f.service.editScheduled(locked), /already started/);
+  await assert.rejects(f.service.deleteScheduled(locked), /already started/);
+});
+
+test('deleting an unused test retires its link and allows a clean replacement for the same assessment', async () => {
+  const f = fixture(), ready = await f.ready(), login = await f.login(ready);
+  const original = (await f.service.details(ready)).test;
+  await f.service.deleteScheduled(original); const events = f.events.length;
+  await f.service.deleteScheduled(original); assert.equal(f.events.length, events);
+  assert.deepEqual((await f.service.state(scope)).tests, []);
+  const replacement = await f.create();
+  assert.notEqual(replacement.TestId, ready.TestId);
+  assert.equal((await f.service.details(replacement)).candidates.length, 0);
+  await assert.rejects(f.login(ready), /not available/);
+  await assert.rejects(f.action(login, 'start'), /not available/);
+});
+
+test('an issued offline package protects the scheduled exam even before results arrive', async () => {
+  const f = fixture(), ready = await f.ready('offline');
+  await f.service.offlinePackage({ ...ready, ServerId: 'a'.repeat(64) });
+  const locked = (await f.service.details(ready)).test;
+  await assert.rejects(f.service.deleteScheduled(locked), /server has already collected/);
+  await assert.rejects(f.service.editScheduled(locked), /server has already collected/);
+});
+
+test('a concurrent first start and deletion cannot both succeed', async () => {
+  const f = fixture(), ready = await f.ready(), login = await f.login(ready);
+  const exam = (await f.service.details(ready)).test;
+  const [start, removal] = await Promise.allSettled([f.action(login, 'start'), f.service.deleteScheduled(exam)]);
+  assert.equal([start, removal].filter(result => result.status === 'fulfilled').length, 1);
+  const row = await f.get(null, CBT.candidates, login.CandidateId);
+  if (start.status === 'fulfilled') {
+    assert.equal(row.Status, 'In progress'); assert.equal((await f.service.details(ready)).test.Status, 'Scheduled');
+  } else {
+    assert.equal(row.Status, 'Ready'); await assert.rejects(f.service.details(ready), /not available/);
+  }
+});
+
 test('document papers stay private until an active sitting and offline receives the same verified pages', async () => {
   const f = fixture(), created = await f.create(paperInput());
   await f.service.enroll({ ...created, References: ['APP/001'], Delivery: 'online' });
@@ -314,6 +364,50 @@ async function uploadedFixture(split = false) {
   return { ...f, input, sourceRecord, sourceKey: key };
 }
 
+test('single-paper previews preserve the uploaded image order and use the original option labels', async () => {
+  const f = await uploadedFixture(), digest = await academicCbtPaperDigest(tinyPng);
+  const files = ['first.png', 'second.png'].map(name => {
+    const key = 'v1/school/school-a/cbt/' + name; f.objects.set(key, Uint8Array.from(atob(tinyPng), c => c.charCodeAt(0)));
+    return { FileName:name, MimeType:'image/png', Url:'r2://dynamax-documents/' + key, Digest:digest, ByteLength:atob(tinyPng).length };
+  });
+  f.put('academicCbtTests', 'uploaded-cbt', { ...f.sourceRecord, PaperFiles:files });
+  const ref = { ...f.input, PackageDigest:f.sourceRecord.PackageDigest };
+  const info = await f.service.previewUploaded(ref);
+  assert.deepEqual(info.Parts, [{ Id:'', MaximumScore:f.sourceRecord.MaximumScore, Files:['first.png','second.png'] }]);
+  assert.deepEqual(info.Options, ['True','False']);
+  for (const [index, file] of files.entries()) {
+    const { page } = await f.service.previewUploaded({ ...ref, AssessmentPartId:'', PageIndex:index });
+    assert.equal(page.FileName, file.FileName); assert.equal(page.FileBase64,tinyPng);
+  }
+  await assert.rejects(f.service.previewUploaded({ ...ref, AssessmentPartId:'theory', PageIndex:0 }), /Choose a saved paper/);
+});
+
+test('staff can preview both original files and keys before scheduling, without writing or exposing storage URLs', async () => {
+  const f = await uploadedFixture(true), original = structuredClone([...f.db]);
+  const manifest = await f.service.previewUploaded(f.input);
+  assert.deepEqual(manifest.Parts.map(p => p.Id), ['objective','theory']);
+  assert.deepEqual(manifest.AnswerKey, ['True','False']); assert.ok(!JSON.stringify(manifest).includes('r2://'));
+  for (const p of manifest.Parts) {
+    const {page} = await f.service.previewUploaded({ ...f.input, AssessmentPartId: p.Id, PageIndex: 0 });
+    assert.equal(page.MimeType,'application/pdf'); assert.equal(atob(page.FileBase64), '%PDF-1.7 synthetic question paper');
+  }
+  await assert.rejects(f.service.previewUploaded({ ...f.input, BranchId:'other' }), /not available/);
+  await assert.rejects(f.service.previewUploaded({ ...f.input, Revision:'stale' }), /changed/);
+  await assert.rejects(f.service.previewUploaded({ ...f.input, PageIndex:1 }), /unavailable/);
+  assert.deepEqual([...f.db], original); assert.equal(f.events.length, 0);
+  const pair = await f.service.useUploadedTest({ ...f.input, AssessmentPartId:'both', AnswerKey:['False','True'], TheoryWindow:f.input });
+  assert.deepEqual((await f.service.details(pair)).test.Questions.map(q => q.AnswerKey), ['B','A']);
+  assert.deepEqual((await f.service.previewUploaded(f.input)).AnswerKey, manifest.AnswerKey);
+  await f.service.schedule(pair);
+  const theory = (await f.service.details({ TestId:pair.TheoryTestId })).test;
+  await f.service.deleteScheduled(theory);
+  const objective = (await f.service.details(pair)).test;
+  assert.equal(objective.Status, 'Scheduled'); assert.equal(objective.CompanionTestId, undefined);
+  assert.equal((await f.service.uploadedResults(f.input)).tests.length,1);
+  f.objects.set(f.sourceKey, new Uint8Array([1,2,3]));
+  await assert.rejects(f.service.previewUploaded({ ...f.input, PageIndex:0 }), /integrity/);
+});
+
 test('separately scheduled uploads offer the correct date and duration for each remote paper', async () => {
   const f = await uploadedFixture(true);
   const objective = '2099-01-01T09:00:00.000Z', theory = '2099-01-03T14:00:00.000Z';
@@ -321,6 +415,48 @@ test('separately scheduled uploads offer the correct date and duration for each 
   const { tests } = await f.service.uploadedTests({ ...scope, SessionId: 'session', TermId: 'term', ClassId: 'class7' });
   assert.deepEqual(tests[0].Parts.map(p => [p.Id, p.StartsAt, p.DurationMinutes]),
     [['objective', objective, 30], ['theory', theory, 40]]);
+});
+
+test('split setup opens both uploaded papers once and enforces independent timers and results', async () => {
+  const f = await uploadedFixture(true);
+  const input = { ...f.input, AssessmentPartId: 'both', TheoryWindow: { StartsAt: '2026-10-24T09:30:00Z', EndsAt: '2026-10-24T11:30:00Z', DurationMinutes: 45 } };
+  await assert.rejects(f.service.useUploadedTest({ ...input, TheoryWindow: { ...input.TheoryWindow, DurationMinutes: 300 } }), /window/);
+  assert.equal(f.events.length, 0);
+  const [pair, retry] = await Promise.all([f.service.useUploadedTest(input), f.service.useUploadedTest(input)]);
+  assert.deepEqual(pair, retry);
+  assert.equal(f.events.filter(row => row.collectionPath === CBT.tests).length, 2);
+  await f.service.schedule(pair); await f.service.schedule({ TestId: pair.TheoryTestId });
+  const card = { Reference: 'ST/001', Password: 'StudentPass1!' };
+  const a = await f.login({ TestId: pair.TestId, card }), b = await f.login({ TestId: pair.TheoryTestId, card });
+  assert.equal(a.attempt.CompanionTestId, pair.TheoryTestId);
+  assert.equal(b.attempt.CompanionTestId, pair.TestId);
+  assert.equal((await f.action(a, 'start')).attempt.ExpiresAt, '2026-10-24T09:30:00.000Z');
+  await assert.rejects(f.action(b, 'start'), /not started/);
+  await f.action(a, 'submit', { SaveVersion: 1, Answers: { Q1: 'A', Q2: 'B' } });
+  f.advance(30 * 60000);
+  assert.equal((await f.action(b, 'start')).attempt.ExpiresAt, '2026-10-24T10:15:00.000Z');
+  await f.action(b, 'submit', { SaveVersion: 1, Answers: { Q1: 'A written response.' } });
+  assert.equal((await f.service.review({ TestId: pair.TheoryTestId, CandidateId: b.CandidateId })).candidate.NeedsMarking, true);
+  assert.equal((await f.service.review({ TestId: pair.TestId, CandidateId: a.CandidateId })).candidate.RawScore, 40);
+  assert.deepEqual(await f.get(null, 'academicCbtTests', 'uploaded-cbt'), f.sourceRecord);
+});
+
+test('new split drafts validate both parts together and retain existing dates and marks on retry', async () => {
+  const f = await uploadedFixture(true);
+  const input = { ...f.input, SessionId: 'session', TermId: 'term', ClassId: 'class7', SubjectId: 'logic', TeacherUsername: 'teacher',
+    AssessmentComponentId: 'ca1', SplitRequestId: 'paired-test-request-01',
+    Questions: [{ ...questions[0], MaximumScore: 40 }], TheoryWindow: { ...f.input, Prompt: 'Explain the diagram.', MaximumScore: 60, Paper: paperInput().Paper } };
+  await assert.rejects(f.service.create({ ...input, TheoryWindow: { ...input.TheoryWindow, MaximumScore: 1 } }), /total 60/);
+  assert.equal(f.events.length, 0);
+  const pair = await f.service.create(input);
+  await f.service.schedule(pair); const writes = f.events.length;
+  assert.deepEqual(await f.service.create(input), pair);
+  assert.equal(f.events.length, writes);
+  await assert.rejects(f.service.create({ ...input, SplitRequestId: 'different-request-id' }), /already exists/);
+  const theory = await f.service.details({ TestId: pair.TheoryTestId });
+  assert.equal(theory.test.Paper.PageCount, 1);
+  assert.equal(theory.test.Questions[0].Prompt.Text, 'Explain the diagram.');
+  assert.equal(theory.test.Questions[0].QuestionType, 'extended');
 });
 
 test('uploaded CBT selection is period-scoped, private, verified and safe to retry without changing local tests', async () => {

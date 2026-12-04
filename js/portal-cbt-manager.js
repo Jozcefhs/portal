@@ -15,12 +15,14 @@
 
   let state = {}, options = {}, selected = null, editing = '', revision = '', busy = false;
   let uploadedPaper = null, savedPaper = null;
+  let theoryPaper = null, splitRequestId = '';
   let uploadedOptions = null, remoteSource = null, remoteExisting = null;
+  let previewVersion = 0, preparedPart = null;
   const uploadedCache = new Map();
   const status = (message, bad = false) => { $('managerStatus').textContent = message; $('managerStatus').className = bad ? 'bad' : 'good'; };
   let sessionActive = false;
   async function request(url, body) {
-    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), body?.Paper ? 120000 : 30000);
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), body?.Paper || body?.TheoryWindow ? 120000 : 30000);
     try {
       const response = await fetch(url, { method: body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
         ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
@@ -53,6 +55,27 @@
     finally { busy = false; enabled.filter(el => el.isConnected).forEach(el => { el.disabled = false; }); }
   }
   const time = value => value ? new Date(value).toLocaleString('en-GB', { timeZone: 'Africa/Lagos' }) + ' WAT' : '—';
+  const examUrl = id => new URL('/exam.html?test=' + encodeURIComponent(id), location.origin).href;
+  function wireCopyLinks(container) {
+    for (const button of container.querySelectorAll('[data-copy-test]')) button.onclick = async () => {
+      const url = examUrl(button.dataset.copyTest);
+      try {
+        await navigator.clipboard.writeText(url);
+        status('Test link copied.'); button.textContent = 'Copied';
+      } catch {
+        let link = button.nextElementSibling;
+        if (!link?.matches('input[data-copy-fallback]')) {
+          link = document.createElement('input'); link.dataset.copyFallback = ''; link.readOnly = true; link.value = url;
+          link.setAttribute('aria-label', 'Test link to copy'); button.after(link);
+        }
+        link.focus(); link.select();
+        try {
+          if (document.execCommand('copy')) { link.remove(); status('Test link copied.'); button.textContent = 'Copied'; return; }
+        } catch { /* The selected link remains available for manual copying. */ }
+        status('The test link is selected. Copy it to share.');
+      }
+    };
+  }
   const selectOptions = (id, rows, key, label, chosen = '') => { $(id).innerHTML = rows.map(row => `<option value="${escape(row[key])}"${row[key] === chosen ? ' selected' : ''}>${escape(label(row))}</option>`).join(''); };
   async function load() {
     $('useUploaded').hidden = $('audience').value !== 'student';
@@ -63,6 +86,13 @@
   function renderTestList() {
     $('testList').innerHTML = `${state.source ? `<h2>Answers / print: ${escape(state.source.Title)}</h2><p>Open a remote test below, choose a submitted student’s Answers / print, then Preview / print answers.</p><p>Tests taken on a local CBT server keep their detailed answers there. Uploaded score totals do not include those answers. On that server, use Local CBT Server → Mark / Review. The Preview / print answers button requires an updated desktop installer.</p>` : ''}<table><thead><tr><th>Examination</th><th>Period</th><th>Window (WAT)</th><th>Status</th><th>Access</th><th></th></tr></thead><tbody>${state.tests.map(test => `<tr><td>${escape(test.Title)}</td><td>${escape(test.AcademicSession)} · ${escape(test.Term)}</td><td>${escape(time(test.StartsAt))}<br>${escape(time(test.EndsAt))}</td><td>${escape(test.Status)}</td><td>${test.AccessMode === 'eligible-students' ? 'All eligible students' : test.CandidateCount}</td><td><button data-open="${test.TestId}" type="button">Open register</button></td></tr>`).join('') || `<tr><td colspan="6">${state.source ? 'No remote attempts are available for this uploaded test. For a test taken on the school network, review it on the original local CBT server.' : 'No examinations in this branch and section. Use an uploaded CBT test or create an examination.'}</td></tr>`}</tbody></table>`;
     $('testList').querySelectorAll('[data-open]').forEach(button => { button.onclick = () => run(() => details(button.dataset.open)); });
+    for (const [index, button] of $('testList').querySelectorAll('[data-open]').entries()) {
+      const copy = document.createElement('button'); copy.type = 'button'; copy.dataset.copyTest = button.dataset.open;
+      copy.textContent = 'Copy test link'; button.after(copy);
+      const test = state.tests[index];
+      if (test.Status === 'Scheduled' && !sourceTest) addScheduledActions(button.parentElement, test, false);
+    }
+    wireCopyLinks($('testList'));
   }
   function uploadedTerms() { selectOptions('uploadedTerm', (uploadedOptions?.terms || []).filter(row => row.SessionId === $('uploadedSession').value), 'TermId', row => row.Name); }
   async function uploadedPicker() {
@@ -79,11 +109,22 @@
     const rows = uploadedCache.get(key).tests;
     $('uploadedStatus').textContent = `${rows.length} uploaded tests. Loaded data is retained while you switch classes; use Refresh for newer uploads.`;
     $('uploadedList').innerHTML = `<table><thead><tr><th>Uploaded test</th><th>Subject</th><th>Local status</th><th></th></tr></thead><tbody>${rows.map((row, index) => `<tr><td>${escape(row.Title)}</td><td>${escape(row.SubjectName)}</td><td>${escape(row.Status)}</td><td><button type="button" data-use-upload="${index}">Use for remote test</button></td></tr>`).join('') || '<tr><td colspan="4">No uploaded papers are available for this class and period.</td></tr>'}</tbody></table>`;
-    $('uploadedList').querySelectorAll('[data-use-upload]').forEach(button => { button.onclick = () => remoteSchedule(rows[Number(button.dataset.useUpload)]); });
+    $('uploadedList').querySelectorAll('[data-use-upload]').forEach(button => {
+      const test = rows[Number(button.dataset.useUpload)];
+      button.onclick = () => remoteSchedule(test);
+      const preview = document.createElement('button'); preview.type = 'button'; preview.textContent = 'Preview paper';
+      preview.onclick = () => { remoteSchedule(test); previewRemote(); };
+      button.after(' ', preview);
+    });
   }
   function remoteSchedule(source, existing = null) {
     remoteSource = source; remoteExisting = existing; $('remoteTitle').textContent = existing?.Title || source.Title;
-    $('remotePartLabel').hidden = Boolean(existing); selectOptions('remotePart', source?.Parts || [], 'Id', row => row.Name);
+    $('remoteContext').textContent = existing ? [existing.ClassName, existing.SubjectName].filter(Boolean).join(' · ')
+      : [$('uploadedClass').selectedOptions[0]?.textContent, source.SubjectName, source.AssessmentComponentName].filter(Boolean).join(' · ');
+    const parts = source?.Parts || [];
+    const hasBoth = ['objective', 'theory'].every(id => parts.some(part => part.Id === id));
+    $('remotePartLabel').hidden = Boolean(existing);
+    selectOptions('remotePart', hasBoth ? [{ Id: 'both', Name: 'Split · Objective and Theory' }, ...parts] : parts, 'Id', row => row.Name);
     $('remoteStart').value = existing ? new Date(Date.parse(existing.StartsAt) + 3600000).toISOString().slice(0, 16) : '';
     $('remoteEnd').value = existing ? new Date(Date.parse(existing.EndsAt) + 3600000).toISOString().slice(0, 16) : '';
     $('remoteDuration').value = existing?.DurationMinutes || source.Parts[0].DurationMinutes;
@@ -91,8 +132,18 @@
     $('remoteSchedule').hidden = false; $('testEditor').hidden = true; $('remoteSchedule').scrollIntoView({ behavior: 'smooth' });
   }
   function remotePartChanged() {
+    resetRemotePreview();
+    const both = !remoteExisting && $('remotePart').value === 'both';
+    showWindow('uploadedTheory', both);
+    $('remoteDurationLabel').textContent = both ? 'Objective duration (minutes)' : 'Duration (minutes)';
     if (!remoteExisting) {
-      const part = remoteSource?.Parts.find(row => row.Id === $('remotePart').value);
+      const part = remoteSource?.Parts.find(row => row.Id === (both ? 'objective' : $('remotePart').value));
+      if (both) {
+        const theory = remoteSource.Parts.find(row => row.Id === 'theory');
+        $('uploadedTheoryDuration').value = theory.DurationMinutes;
+        $('uploadedTheoryStart').value = theory.StartsAt ? watInput(Date.parse(theory.StartsAt)) : '';
+        $('uploadedTheoryEnd').value = theory.StartsAt ? watInput(Date.parse(theory.StartsAt) + theory.DurationMinutes * 60000) : '';
+      }
       $('remoteDuration').value = part?.DurationMinutes || 30;
       if (part?.StartsAt) {
         const localStart = Date.parse(part.StartsAt) + 3600000; // The form displays WAT.
@@ -100,10 +151,84 @@
         $('remoteEnd').value = new Date(localStart + part.DurationMinutes * 60000).toISOString().slice(0, 16);
       }
     }
-    $('remotePartNote').textContent = $('remotePart').value === 'theory' ? 'Students type their written answers, labelled by question number. Staff review and mark the theory paper.' : 'The saved paper and answer key are reused without another upload.';
+    $('remotePartNote').textContent = both ? 'Set the Objective window above and the Theory window below it. Opening the examination opens both papers for their scheduled times.' : $('remotePart').value === 'theory' ? 'Students type their written answers, labelled by question number. Staff review and mark the theory paper.' : 'The saved paper and answer key are reused without another upload.';
+  }
+  const watInput = ms => new Date(ms + 3600000).toISOString().slice(0, 16);
+  function resetRemotePreview() {
+    previewVersion++; preparedPart = null;
+    $('remoteSave').disabled = true; $('remoteRetry').hidden = true;
+    $('remotePreviewGrid').replaceChildren(); $('remoteDetailsStep').hidden = false; $('remotePaperStep').hidden = true;
+  }
+  function sourceReference() {
+    return { CbtTestId: remoteSource.CbtTestId, Revision: remoteSource.Revision, PackageDigest: remoteSource.PackageDigest };
+  }
+  async function previewRemote() {
+    const part = remoteExisting?.Academic?.AssessmentPartId || $('remotePart').value;
+    $('remoteDetailsStep').hidden = true; $('remotePaperStep').hidden = false;
+    if (preparedPart === part) return;
+    const version = ++previewVersion, grid = $('remotePreviewGrid');
+    const current = () => version === previewVersion && !$('remoteSchedule').hidden;
+    $('remotePreviewStatus').textContent = 'Loading saved papers…'; $('remoteRetry').hidden = true; $('remoteSave').disabled = true;
+    grid.replaceChildren();
+    try {
+      const existing = remoteExisting;
+      const ref = existing ? null : sourceReference();
+      const info = existing ? { Parts: [{ Id: part, Files: Array.from({ length: existing.Paper?.PageCount || 0 }, () => existing.Paper.FileName), MaximumScore: existing.MaximumScore }],
+        AnswerKey: existing.Questions.map(q => q.Options?.find(o => o.Id === q.AnswerKey)?.Text), Options: existing.Questions[0]?.Options.map(o => o.Text) || [] }
+        : await api('previewUploaded', ref);
+      if (!current()) return;
+      const parts = info.Parts.filter(p => !part || part === 'both' || p.Id === part);
+      if (!parts.length) throw new Error('The selected paper is unavailable. Reload the uploaded test list.');
+      const savedUploadKeys = info.AnswerKey || [];
+      if (part !== 'theory' && info.Options.length) {
+        const key = document.createElement('section'); key.className = 'remote-answer-key';
+        key.innerHTML = '<h4>Correct answer key</h4><div>' + savedUploadKeys.map((answer, i) =>
+          '<fieldset><legend>Question ' + (i + 1) + '</legend><b aria-hidden="true">' + (i + 1) + '</b>' + info.Options.map((opt,j) =>
+            '<label><input type="radio" name="remoteKey' + i + '" value="' + j + '"' + (opt === answer ? ' checked' : '') + (existing ? ' disabled' : '') + '><span>' + escape(opt) + '</span></label>').join('') + '</fieldset>').join('') + '</div>';
+        grid.append(key);
+      }
+      const papers = document.createElement('div'); papers.className = 'remote-paper-stack'; grid.append(papers);
+      for (const p of parts) {
+        const title = p.Id === 'theory' ? 'Paper 2 · Theory' : p.Id === 'objective' ? 'Paper 1 · Objective' : 'Question paper';
+        const panel = document.createElement('section'); panel.className = 'remote-paper-well'; panel.dataset.part = p.Id;
+        const summary = [existing?.SubjectName || remoteSource?.SubjectName, p.Id !== 'theory' && info.NumberOfQuestions ? info.NumberOfQuestions + ' questions' : '', p.MaximumScore + ' marks'].filter(Boolean);
+        panel.innerHTML = '<h4>' + title + '</h4><p>' + escape(summary.join(' · ')) + '</p><div class="exam-paper-preview"></div>';
+        papers.append(panel);
+        for (const [i, name] of p.Files.entries()) {
+          const result = existing ? await api('paperPage', { TestId: existing.TestId, PageIndex: i })
+            : await api('previewUploaded', { ...ref, AssessmentPartId: p.Id, PageIndex: i });
+          if (!current()) return;
+          const figure = document.createElement('figure'), caption = document.createElement('figcaption');
+          caption.textContent = result.page.FileName || name; figure.append(caption);
+          panel.querySelector('.exam-paper-preview').append(figure);
+          await window.DynamaxExamPaperViewer.append(figure, result.page, title);
+          if (!current()) return;
+        }
+      }
+      preparedPart = part; $('remoteSave').disabled = false; $('remotePreviewStatus').textContent = '';
+    } catch (error) {
+      if (current()) { $('remotePreviewStatus').textContent = error.message; $('remoteRetry').hidden = false; }
+    }
+  }
+  function showWindow(prefix, visible) {
+    $(prefix + 'Fields').hidden = !visible;
+    for (const field of $(prefix + 'Fields').querySelectorAll('input')) field.required = visible;
+  }
+  function theoryWindow(prefix) {
+    return { StartsAt: $(prefix + 'Start').value + ':00+01:00', EndsAt: $(prefix + 'End').value + ':00+01:00', DurationMinutes: Number($(prefix + 'Duration').value) };
   }
   async function saveRemoteSchedule() {
+    if (preparedPart === null || $('remotePaperStep').hidden) return;
     const window = { StartsAt: `${$('remoteStart').value}:00+01:00`, EndsAt: `${$('remoteEnd').value}:00+01:00`, DurationMinutes: Number($('remoteDuration').value), Instructions: $('remoteInstructions').value };
+    const choices = [...$('remotePreviewGrid').querySelectorAll('.remote-answer-key fieldset')];
+    if (!remoteExisting && choices.some(row => row.querySelector(':checked')?.defaultChecked === false)) {
+      window.AnswerKey = choices.map(row => {
+        const answer = row.querySelector(':checked');
+        if (!answer) throw new Error('Choose a correct answer for every Objective question.');
+        return answer.nextElementSibling.textContent;
+      });
+    }
+    if (!remoteExisting && $('remotePart').value === 'both') window.TheoryWindow = theoryWindow('uploadedTheory');
     const saved = await api(remoteExisting ? 'updateSchedule' : 'useUploadedTest', { ...window, ...(remoteExisting
       ? { TestId: remoteExisting.TestId, Revision: remoteExisting.Revision }
       : { CbtTestId: remoteSource.CbtTestId, Revision: remoteSource.Revision, PackageDigest: remoteSource.PackageDigest, AssessmentPartId: $('remotePart').value }) });
@@ -138,6 +263,10 @@
   async function editor(existing = null) {
     options = await api('options', $('academicSession').value ? { SessionId: $('academicSession').value, TermId: $('academicTerm').value } : {});
     editing = existing?.TestId || ''; revision = existing?.Revision || '';
+    splitRequestId = crypto.randomUUID(); theoryPaper = null;
+    $('paperSetup').value = 'single'; $('newTheoryStart').value = $('newTheoryEnd').value = '';
+    $('newTheoryDuration').value = 40; $('theoryFile').value = ''; $('theoryPrompt').value = '';
+    $('theoryPreview').replaceChildren(); $('theoryFileStatus').textContent = ''; $('confirmTheoryLabel').hidden = true; $('confirmTheory').checked = false;
     const applicant = $('audience').value === 'applicant';
     $('entranceFields').hidden = !applicant; $('academicFields').hidden = applicant;
     selectOptions('entranceSubject', state.subjects || [], 'id', row => `${row.name} (${row.maxScore} marks)`);
@@ -170,7 +299,7 @@
       $('admissionSession').value = existing.AcademicSession; $('admissionTerm').value = existing.Term; $('applyingClass').value = existing.ClassName;
       $('entranceSubject').value = (state.subjects || []).find(row => row.name === existing.SubjectName)?.id || '';
       $('startsAt').value = new Date(Date.parse(existing.StartsAt) + 3600000).toISOString().slice(0, 16); $('endsAt').value = new Date(Date.parse(existing.EndsAt) + 3600000).toISOString().slice(0, 16);
-      (existing.Questions || []).forEach(question);
+      (existing.Questions || []).forEach(row => question(row));
     } else question();
     modeChanged();
     $('testEditor').hidden = false; $('testEditor').scrollIntoView({ behavior: 'smooth' }); total();
@@ -188,20 +317,38 @@
       await window.DynamaxExamPaperViewer.append(holder, data.page, `Question paper ${index + 1}`);
     }
   }
-  function question(row = {}) {
+  function question(row = {}, holder = $('questionEditors')) {
     const card = document.createElement('div'); card.className = 'question-editor';
     card.innerHTML = `<div class="exam-grid"><label>Answer type<select data-type><option value="single">Multiple choice</option><option value="extended">Written answer</option></select></label><label>Marks<input data-marks type="number" min="0.01" max="100" step="0.01" value="${escape(row.MaximumScore || 1)}" required></label></div><label>Question<textarea data-prompt required maxlength="8000">${escape(row.Prompt?.Text || '')}</textarea></label><div data-choice-fields><label>Options — one per line (2–6)<textarea data-options>${escape(row.Options?.map(option => option.Text).join('\n') || '')}</textarea></label><label>Correct answer<select data-key>${['A', 'B', 'C', 'D', 'E', 'F'].map(value => `<option${value === row.AnswerKey ? ' selected' : ''}>${value}</option>`).join('')}</select></label></div><button type="button" data-remove>Remove question</button>`;
     card.querySelector('[data-type]').value = row.QuestionType || 'single';
     const toggle = () => { card.querySelector('[data-choice-fields]').hidden = card.querySelector('[data-type]').value !== 'single'; };
     card.querySelector('[data-type]').onchange = toggle; toggle();
-    card.querySelector('[data-remove]').onclick = () => { card.remove(); total(); };
-    card.querySelector('[data-marks]').oninput = total; $('questionEditors').append(card); total();
+    card.dataset.questionId = row.QuestionId || 'Q-' + crypto.randomUUID();
+    if (holder === $('questionEditors')) card.querySelector('[data-marks]').oninput = total;
+    else { card.querySelector('[data-marks]').step = 'any'; card.querySelector('[data-marks]').min = '0'; }
+    card.querySelector('[data-remove]').onclick = () => { card.remove(); if (holder === $('questionEditors')) total(); };
+    holder.append(card); if (holder === $('questionEditors')) total();
+  }
+  function readQuestion(row, questionId, original) {
+    const options = row.querySelector('[data-options]').value;
+    return { QuestionId: questionId, QuestionType: row.querySelector('[data-type]').value,
+      Prompt: row.querySelector('[data-prompt]').value, MaximumScore: Number(row.querySelector('[data-marks]').value),
+      Options: original?.Options?.map(o => o.Text).join('\n') === options ? original.Options : options.split('\n').map(value => value.trim()).filter(Boolean),
+      AnswerKey: row.querySelector('[data-key]').value };
   }
   function total() {
     const cards = [...$('questionEditors').children], sum = cards.reduce((value, row) => value + Number(row.querySelector('[data-marks]').value || 0), 0);
     const subject = (state.subjects || []).find(row => row.id === $('entranceSubject').value), component = (options.componentChoices || []).find(row => row.key === $('academicComponent').value);
     const target = $('audience').value === 'applicant' ? subject?.maxScore : component?.maximum;
     const documentMode = $('contentMode').value === 'document';
+    const hasBoth = $('audience').value === 'student' && !editing && component?.part && ['objective', 'theory'].every(part =>
+      options.componentChoices.some(row => row.Id === component.Id && row.part === part));
+    $('paperSetup').querySelector('[value="split"]').disabled = !hasBoth;
+    if (!hasBoth) $('paperSetup').value = 'single';
+    const split = $('paperSetup').value === 'split';
+    $('splitAvailability').textContent = $('audience').value !== 'student' || hasBoth || editing ? '' : 'Split setup is available for assessments configured with both Objective and Theory CBT marks.';
+    $('theoryEditor').hidden = !split; showWindow('newTheory', split); $('theoryPrompt').required = split;
+    $('durationLabel').textContent = split ? 'Objective duration (minutes)' : 'Duration (minutes)';
     $('questionTotal').textContent = documentMode ? `${$('documentCount').value} questions · ${target ?? 'Choose subject'} marks, shared equally` : `${cards.length} questions · Total ${Number(sum.toFixed(4))} / ${target ?? 'choose subject'} marks`;
   }
   async function saveDraft() {
@@ -212,9 +359,7 @@
       SessionId: $('academicSession').value, TermId: $('academicTerm').value, ClassId: $('academicClass').value, TeacherUsername: allocation.TeacherUsername,
       AssessmentComponentId: component?.Id || '', AssessmentPartId: component?.part || '', StartsAt: `${$('startsAt').value}:00+01:00`, EndsAt: `${$('endsAt').value}:00+01:00`,
       DurationMinutes: Number($('duration').value), Instructions: $('testInstructions').value, TestId: editing, Revision: revision,
-      Questions: [...$('questionEditors').children].map((row, index) => ({ QuestionId: `Q${index + 1}`, QuestionType: row.querySelector('[data-type]').value,
-        Prompt: row.querySelector('[data-prompt]').value, MaximumScore: Number(row.querySelector('[data-marks]').value),
-        Options: row.querySelector('[data-options]').value.split('\n').map(value => value.trim()).filter(Boolean), AnswerKey: row.querySelector('[data-key]').value })) };
+      Questions: [...$('questionEditors').children].map((row, index) => readQuestion(row, `Q${index + 1}`)) };
     body.ContentMode = $('contentMode').value;
     if (body.ContentMode === 'document') {
       if (!uploadedPaper && !savedPaper) throw new Error('Upload the Word or PDF paper first.');
@@ -224,7 +369,78 @@
       delete body.Questions;
       if (uploadedPaper) body.Paper = { ...uploadedPaper, PreviewConfirmed: true };
     }
+    if (!editing && $('paperSetup').value === 'split') {
+      const theory = options.componentChoices.find(row => row.Id === component.Id && row.part === 'theory');
+      if ($('theoryFile').files.length && (!theoryPaper || !$('confirmTheory').checked)) throw new Error('Check and confirm the theory paper preview.');
+      body.SplitRequestId = splitRequestId;
+      body.TheoryWindow = { ...theoryWindow('newTheory'), MaximumScore: theory.maximum, Prompt: $('theoryPrompt').value,
+        ...(theoryPaper ? { Paper: { ...theoryPaper, PreviewConfirmed: true } } : {}) };
+    }
     const saved = await api('create', body); $('testEditor').hidden = true; await load(); await details(saved.TestId); status(saved.message);
+  }
+  function addScheduledActions(holder, test, inRegister) {
+    for (const action of ['Edit', 'Delete']) {
+      const button = document.createElement('button'); button.type = 'button'; button.textContent = action + ' scheduled test';
+      button.disabled = Boolean(test.ScheduledChangeBlock); holder.append(' ', button);
+      if (button.disabled) { button.title = test.ScheduledChangeBlock; continue; }
+      button.onclick = async () => {
+        if (busy) return;
+        let current = inRegister ? test : null;
+        if (!inRegister) await run(async () => { await details(test.TestId); current = selected.test; });
+        if (!current || current.TestId !== test.TestId) return;
+        if (current.ScheduledChangeBlock) { status(current.ScheduledChangeBlock, true); return; }
+        if (action === 'Edit') { scheduledEditor(current); return; }
+        const confirmed = await window.DynamaxDialogs.confirm({ title: 'Delete scheduled test?', tone: 'danger', confirmText: 'Delete test',
+          message: current.Title + ' will be removed from the online register and its link will close.' + (current.CompanionTestId ? ' The other paper stays scheduled.' : '') });
+        if (confirmed) run(async () => {
+          const result = await api('deleteScheduled', { TestId: current.TestId, Revision: current.Revision });
+          await load(); status(result.message);
+        });
+      };
+    }
+    if (inRegister && test.ScheduledChangeBlock) {
+      const note = document.createElement('p'); note.textContent = test.ScheduledChangeBlock; holder.append(note);
+    }
+  }
+  function scheduledEditor(test) {
+    const holder = $('testDetails');
+    if (holder.querySelector('[data-scheduled-editor]')) { holder.scrollIntoView(); return; }
+    $('testEditor').hidden = $('remoteSchedule').hidden = $('uploadedPicker').hidden = true;
+    const form = document.createElement('form'); form.dataset.scheduledEditor = '';
+    form.innerHTML = `<h2>Edit scheduled test</h2><p>${escape(test.ClassName)} · ${escape(test.SubjectName)} · ${escape(test.MaximumScore)} marks</p>
+      <label>Test title<input name="Title" required maxlength="180"></label><div class="exam-grid"><label>Opens (WAT)<input name="StartsAt" type="datetime-local" step="1" required></label><label>Closes (WAT)<input name="EndsAt" type="datetime-local" step="1" required></label><label>Duration (minutes)<input name="DurationMinutes" type="number" min="1" max="480" required></label></div>
+      <label>Instructions<textarea name="Instructions" maxlength="8000"></textarea></label>
+      <details><summary>Question paper and answer key</summary><p>${escape(test.Paper?.FileName || 'Questions entered in the portal')}</p>
+      <label>Upload replacement paper (.docx or .pdf)<input name="file" type="file" accept=".docx,.pdf"></label><p data-file-status></p><div data-preview class="exam-paper-preview"></div>
+      <label class="row-check" data-confirm hidden><input name="checkedPaper" type="checkbox">I checked the replacement paper preview.</label>
+      <div data-questions></div><button type="button" data-add>Add question</button></details>
+      <div class="exam-actions"><button type="submit">Save scheduled test</button><button type="button" data-cancel>Cancel</button></div>`;
+    const fields = form.elements, questions = form.querySelector('[data-questions]');
+    for (const key of ['Title', 'DurationMinutes', 'Instructions']) fields[key].value = test[key];
+    for (const key of ['StartsAt', 'EndsAt']) fields[key].value = new Date(Date.parse(test[key]) + 3600000).toISOString().slice(0, 19);
+    const originals = new Map(test.Questions.map(q => [q.QuestionId, q]));
+    test.Questions.forEach(q => question(q, questions));
+    form.querySelector('[data-add]').onclick = () => question({}, questions);
+    form.querySelector('[data-cancel]').onclick = () => form.remove();
+    let replacement = null;
+    fields.file.onchange = () => run(async () => {
+      replacement = null; fields.checkedPaper.checked = false; form.querySelector('[data-confirm]').hidden = true;
+      const preview = form.querySelector('[data-preview]'), note = form.querySelector('[data-file-status]');
+      preview.replaceChildren(); note.textContent = '';
+      if (!fields.file.files.length) return;
+      const paper = await window.DynamaxExamDocumentUpload.convert(fields.file.files[0], msg => { note.textContent = msg; });
+      for (const [i, page] of paper.Pages.entries()) await window.DynamaxExamPaperViewer.append(preview, { ...page, MimeType: 'image/png' }, 'Replacement page ' + (i + 1));
+      replacement = paper; note.textContent = paper.Source.FileName; form.querySelector('[data-confirm]').hidden = false;
+    });
+    form.onsubmit = event => { event.preventDefault(); run(async () => {
+      if (fields.file.files.length && !(replacement && fields.checkedPaper.checked)) throw new Error('Check and confirm the replacement paper preview.');
+      const result = await api('editScheduled', { TestId: test.TestId, Revision: test.Revision, Title: fields.Title.value,
+        StartsAt: fields.StartsAt.value + '+01:00', EndsAt: fields.EndsAt.value + '+01:00', DurationMinutes: Number(fields.DurationMinutes.value),
+        Instructions: fields.Instructions.value, Questions: [...questions.children].map(row => readQuestion(row, row.dataset.questionId, originals.get(row.dataset.questionId))),
+        ...(replacement ? { Paper: { ...replacement, PreviewConfirmed: true } } : {}) });
+      await details(test.TestId); status(result.message);
+    }); };
+    holder.prepend(form); form.scrollIntoView(); fields.Title.focus({ preventScroll: true });
   }
   async function details(id) {
     const data = await api('details', { TestId: id }); selected = data;
@@ -244,6 +460,15 @@
       $('testDetails').append(button, preview);
     }
     const find = selector => $('testDetails').querySelector(selector);
+    const link = find('.test-link'), copy = document.createElement('button'); copy.type = 'button';
+    copy.textContent = 'Copy test link'; copy.dataset.copyTest = id; link.append(' ', copy); wireCopyLinks(link);
+    if (data.test.Status === 'Scheduled' && !sourceTest) addScheduledActions(link, data.test, true);
+    if (data.test.CompanionTestId) {
+      const sibling = document.createElement('button'); sibling.type = 'button';
+      sibling.textContent = data.test.PaperPart === 'objective' ? 'Open Theory register' : 'Open Objective register';
+      sibling.onclick = () => run(() => details(data.test.CompanionTestId)); link.after(sibling);
+      const open = find('[data-schedule]'); if (open) open.textContent = 'Open both papers';
+    }
     if (find('[data-edit]')) find('[data-edit]').onclick = () => run(() => data.test.UsesUploadedPaper ? remoteSchedule(null, data.test) : editor(data.test));
     if (automatic) { find('[data-cards]').textContent = 'View / print access instructions';
       if (!data.candidates.length) $('testDetails').querySelector('tbody').innerHTML = '<tr><td colspan="7">No students have signed in yet. Eligible students appear here when they access the test.</td></tr>'; }
@@ -289,9 +514,37 @@
   $('uploadedSession').onchange = () => { uploadedTerms(); $('uploadedList').replaceChildren(); };
   for (const id of ['uploadedTerm', 'uploadedClass']) $(id).onchange = () => { $('uploadedList').replaceChildren(); };
   $('closeUploaded').onclick = () => { $('uploadedPicker').hidden = true; };
-  $('remotePart').onchange = remotePartChanged; $('cancelRemote').onclick = () => { $('remoteSchedule').hidden = true; };
-  $('remoteSchedule').onsubmit = event => { event.preventDefault(); run(saveRemoteSchedule); };
+  $('remotePart').onchange = remotePartChanged;
+  $('remoteSchedule').noValidate = true;
+  $('remoteNext').onclick = $('remoteRetry').onclick = previewRemote;
+  $('remoteBack').onclick = () => { previewVersion++; $('remoteDetailsStep').hidden = false; $('remotePaperStep').hidden = true; };
+  for (const button of document.querySelectorAll('[data-cancel-remote]')) button.onclick = () => { resetRemotePreview(); $('remoteSchedule').hidden = true; };
+  $('remoteSchedule').onsubmit = event => {
+    event.preventDefault();
+    if ($('remotePaperStep').hidden) { previewRemote(); return; }
+    if (!$('remoteSchedule').checkValidity()) {
+      $('remoteDetailsStep').hidden = false; $('remotePaperStep').hidden = true;
+      $('remoteSchedule').reportValidity(); return;
+    }
+    run(saveRemoteSchedule);
+  };
   $('contentMode').onchange = modeChanged; $('documentCount').oninput = total;
+  $('paperSetup').onchange = () => {
+    if ($('paperSetup').value === 'split') {
+      const component = options.componentChoices.find(row => row.key === $('academicComponent').value);
+      $('academicComponent').value = component.Id + ':objective';
+    }
+    total();
+  };
+  $('theoryFile').onchange = () => run(async () => {
+    theoryPaper = null; $('confirmTheory').checked = false; $('confirmTheoryLabel').hidden = true;
+    $('theoryPreview').replaceChildren(); $('theoryFileStatus').textContent = '';
+    if (!$('theoryFile').files.length) return;
+    theoryPaper = await window.DynamaxExamDocumentUpload.convert($('theoryFile').files[0], msg => { $('theoryFileStatus').textContent = msg; });
+    for (const [index, page] of theoryPaper.Pages.entries()) await window.DynamaxExamPaperViewer.append($('theoryPreview'), { ...page, MimeType: 'image/png' }, 'Theory page ' + (index + 1));
+    $('theoryFileStatus').textContent = theoryPaper.Source.FileName; $('confirmTheoryLabel').hidden = false;
+    if (!$('theoryPrompt').value.trim()) $('theoryPrompt').value = 'Answer the questions in the theory paper. Label each answer with its question number.';
+  });
   $('paperFile').onchange = () => run(async () => {
     uploadedPaper = null; savedPaper = null; $('paperConfirmed').checked = false; $('paperPreview').replaceChildren();
     $('paperStatus').textContent = 'Preparing question-paper preview…';
@@ -307,7 +560,7 @@
   $('academicSession').onchange = () => { academicTerms(); run(refreshAssessment); };
   $('academicTerm').onchange = $('academicClass').onchange = () => { academicChoices(); run(refreshAssessment); };
   $('academicAllocation').onchange = () => run(refreshAssessment);
-  $('academicComponent').onchange = $('entranceSubject').onchange = total;
+  $('academicComponent').onchange = () => { $('paperSetup').value = 'single'; total(); }; $('entranceSubject').onchange = total;
   for (const id of ['audience', 'section']) $(id).onchange = () => { sourceTest = ''; uploadedOptions = null; $('testEditor').hidden = $('uploadedPicker').hidden = $('remoteSchedule').hidden = true; run(load); };
   run(load);
 })();
