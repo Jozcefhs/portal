@@ -16451,6 +16451,17 @@ function academicScorebookWorkspace(data, rows) {
     ? rows.scoreSheets.filter(row => row.ClassId === selectedArm.ClassId && row.ArmId === selectedArm.ArmId
       && ['Draft', 'Submitted', 'Approved', 'Locked'].includes(row.Status))
     : [];
+  const layoutSheets = data.permissions?.canApplyScoreLayout && selectedArm ? rows.scoreSheets.filter(row =>
+    row.ClassId === selectedArm.ClassId && row.ArmId === selectedArm.ArmId && row.Status === 'Draft' &&
+    selectedAllocations.some(a => a.SubjectId === row.SubjectId &&
+      (!data.permissions.teacherView || lower(a.TeacherUsername) === lower(currentUser?.username)))) : [];
+  const layoutPicker = layoutSheets.length ? `<details data-score-subject-layout>
+    <summary>Apply active layout to selected subjects</summary>
+    ${academicCheckboxField({ name:'LayoutSheetIds', label:classroomLabel(selectedArm),
+      options:layoutSheets.map(row => ({value:row.SheetId, label:academicLabel(rows.subjects,row.SubjectId,row.SubjectId)}))
+        .sort((a,b) => a.label.localeCompare(b.label)) })}
+    <button type="button" class="secondary" data-apply-selected-layout disabled>Apply to selected subjects</button>
+  </details>` : '';
   const subjectUnlock = selectedArm && data.permissions?.canManageScoreCorrections
     ? `<details data-score-subject-unlock data-class-id="${escapeHtml(selectedArm.ClassId)}" data-arm-id="${escapeHtml(selectedArm.ArmId)}">
       <summary>Reactivate selected subjects</summary>
@@ -16480,7 +16491,7 @@ function academicScorebookWorkspace(data, rows) {
       ${sheet?.Status === 'Draft' && data.permissions?.canEnterScores ? `<button type="button" class="secondary" data-academic-submit-midterm ${scoreActions.canSubmit && scoreActions.midTermEnabled ? '' : 'disabled'}>Submit mid-term scores</button><button type="button" class="secondary" data-academic-score-status="Submitted" data-academic-id="${escapeHtml(sheet.SheetId)}" data-academic-revision="${escapeHtml(sheet.RevisionToken)}" ${scoreActions.canSubmit ? '' : 'disabled'}>Submit full-term sheet</button>` : ''}
       ${sheet && data.permissions?.canEnterScores ? `<button type="button" class="secondary" data-academic-test-review="${escapeHtml(sheet.SheetId)}">Review individual tests</button>` : ''}${reactivateButton}
     </div>
-    ${subjectUnlock}
+    ${subjectUnlock}${layoutPicker}
     <p class="muted" data-score-action-hint>${scoreActions.midTermEnabled ? `Mid-term tests: ${escapeHtml(midTermNames)}. ` : 'Mid-term submission requires an active mid-term policy. '}Save changes, lock recorded scores, then submit. Incomplete students remain pending.</p>
   </form>`;
   const workflow = `<div data-academic-batch-toolbar><div class="academic-batch-controls"><label>Review scope<select data-academic-review-scope></select></label><label>Classroom<select data-academic-review-room></select></label></div><div data-academic-score-workflow-filter></div><p class="muted">Test approvals and full-term approvals are separate. Approved includes locked sheets; publication is shown under Results. Pending students do not block ready classmates.</p>${data.permissions?.canReviewScores ? '<button type="button" data-academic-batch-review>Batch approve</button>' : ''}</div>` + table('Score Sheet Workflow', rows.scoreSheets, [
@@ -18879,6 +18890,52 @@ function bindAcademicSubjectUnlock(form) {
   });
 }
 
+function bindAcademicSubjectLayouts(form) {
+  const picker = form?.querySelector('[data-score-subject-layout]');
+  const button = picker?.querySelector('[data-apply-selected-layout]');
+  if (!button) return;
+  const chosen = () => [...picker.querySelectorAll('input[type=checkbox]:checked')].map(input =>
+    academicFind(academicManagementData.scoreSheets, input.value)).filter(Boolean);
+  picker.addEventListener('change', () => { button.disabled = form.dataset.scoreDirty === 'true' || !chosen().length; });
+  button.addEventListener('click', async () => {
+    const sheets = chosen(), status = document.getElementById('academicManagementStatus');
+    if (!sheets.length || form.dataset.scoreDirty === 'true') return;
+    const branch = selectedBranchId, user = currentUser;
+    const { section, sessionId, termId } = academicManagementFilters;
+    const current = () => form.isConnected && selectedBranchId === branch && user === currentUser && form.dataset.scoreDirty !== 'true'
+      && activeSection === 'academics' && academicManagementView === 'scorebook' && academicManagementTaskViews.scorebook === 'entry'
+      && section === academicManagementFilters.section && sessionId === academicManagementFilters.sessionId && termId === academicManagementFilters.termId;
+    const name = s => academicLabel(academicManagementData.subjects,s.SubjectId,s.SubjectId);
+    if (!await window.DynamaxDialogs.confirm({title:'Apply active layouts', message:sheets.map(name).join(', ') +
+      '. Each draft uses its own active layout. A subject that needs review will be listed separately.', confirmText:'Apply selected layouts'}) || !current()) return;
+    await runButtonAction(button,'Applying…',async () => {
+      form.inert = true;
+      const messages = [], snapshots = [];
+      let displayed = academicManagementData;
+      try {
+        for (const [index,sheet] of sheets.entries()) {
+          if (!current()) return;
+          setStatus(status,`Checking ${index + 1} of ${sheets.length}: ${name(sheet)}…`);
+          try {
+            const result = await academicManagementRequest('applyActiveAcademicScoreLayout', academicScoreSheetRequestPayload(sheet));
+            if (!current()) return;
+            snapshots.push(result.scorebookSnapshot);
+            if (sheet.SheetId === form.elements.SheetId.value) displayed = result;
+            messages.push(name(sheet) + (result.message?.includes('already uses') ? ' — already current' : ' — applied'));
+          } catch (error) {
+            if (!current()) return;
+            messages.push(name(sheet) + ' — ' + (error.message || 'Check the saved layout before retrying.'));
+          }
+        }
+        if (current()) {
+          for (const snapshot of snapshots) displayed = mergeAcademicScorebookSnapshot(displayed,snapshot);
+          renderAcademicManagement(displayed, messages.join(' • '));
+        }
+      } finally { form.inert = false; }
+    });
+  });
+}
+
 function academicScoreSheetRequestPayload(sheet, extra = {}) {
   return {
     SchoolSection: academicManagementFilters.section,
@@ -20287,7 +20344,7 @@ function bindAcademicManagement() {
     const trigger = event.currentTarget;
     trigger.disabled = true;
     try {
-      const { openAttendanceDays } = await import('./academic-attendance-days.js');
+      const { openAttendanceDays } = await import('./academic-attendance-days.js?v=term-calendar');
       if (!attendanceForm.isConnected) return;
       const { SchoolSection, SessionId, TermId } = Object.fromEntries(new FormData(attendanceForm));
       const { classId:ClassId, armId:ArmId } = academicAttendanceDraft;
@@ -20400,6 +20457,7 @@ function bindAcademicManagement() {
   }));
   const scorebookForm = panelEl.querySelector('[data-academic-scorebook]');
   bindAcademicSubjectUnlock(scorebookForm);
+  bindAcademicSubjectLayouts(scorebookForm);
   scorebookForm?.querySelector('[data-academic-scorebook-classroom]')?.addEventListener('change', (event) => {
     selectAcademicScorebookClassroom(event.target.value);
   });
@@ -20417,7 +20475,7 @@ function bindAcademicManagement() {
     const markDirty = event => {
       if (!event.target.matches('[data-academic-score-value],[data-academic-score-state]')) return;
       scorebookForm.dataset.scoreDirty = 'true';
-      scorebookForm.querySelectorAll('[data-academic-lock-scores],[data-academic-submit-midterm],[data-academic-score-status],[data-academic-test-review],[data-confirm-subject-unlock]').forEach(button => button.disabled = true);
+      scorebookForm.querySelectorAll('[data-academic-lock-scores],[data-academic-submit-midterm],[data-academic-score-status],[data-academic-test-review],[data-confirm-subject-unlock],[data-apply-selected-layout],[data-academic-score-layout-update]').forEach(button => button.disabled = true);
       scorebookForm.querySelector('[data-score-action-hint]').textContent = 'Unsaved changes. Save scores before locking or submitting.';
     };
     scorebookForm.addEventListener('input', markDirty);

@@ -153,7 +153,29 @@ html[data-theme="dark"] [data-academic-class-score-register] .class-score-regist
     box-shadow: none;
   }
 }
-.academic-attendance-days[open] { width: min(36rem, 94vw); box-sizing: border-box; }
+.academic-attendance-days[open] { width: min(61rem, 95vw); box-sizing: border-box; }
+.attendance-days-body { display: grid; grid-template-columns: minmax(16rem, 2fr) minmax(0, 3fr); gap: 1.5rem; align-items: start; }
+.attendance-days-body aside { padding: .8rem; border: 1px solid #acbdcc; border-radius: .6rem; }
+.attendance-days-body aside:empty { display: none; }
+.attendance-days-body h3 { margin: 0 0 .6rem; }
+.attendance-month-nav { display: flex; align-items: center; justify-content: space-between; }
+.attendance-month-grid { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: .2rem; text-align: center; }
+.academic-attendance-days .attendance-month-grid > * { display: grid; place-content: center; min-width: 0; min-height: 2rem; margin: 0; padding: .15rem; font-size: .82rem; }
+.attendance-month-grid [data-kind], .attendance-calendar-key span { border-radius: .35rem; }
+.attendance-month-grid [data-kind="closed"] { opacity: .55; }
+.attendance-days-body [data-kind="synced"] { background: #d2f0e2; color: #075238; }
+.attendance-days-body [data-kind="needed"] { background: #ffedc3; color: #674000; }
+.attendance-days-body [data-kind="partial"] { background: #ffdabf; color: #6e2a05; }
+.attendance-days-body [data-kind="upcoming"] { background: #e4edf9; color: #274765; }
+.attendance-month-grid button[data-kind] { border: 1px solid currentColor; }
+.attendance-month-grid [aria-current="date"] { outline: 2px solid currentColor; outline-offset: -3px; }
+.attendance-month-grid [data-kind="synced"]::after { content: "✓"; }
+.attendance-month-grid [data-kind="partial"]::after { content: "◐"; }
+.attendance-month-grid [data-kind="needed"]::after { content: "○"; }
+.attendance-month-grid button::after { font-size: .63rem; line-height: .7rem; }
+.attendance-calendar-key { display: flex; flex-wrap: wrap; gap: .35rem; margin: .75rem 0 0; }
+.attendance-calendar-key span { padding: .15rem .4rem; font-size: .78rem; }
+@media (max-width: 700px) { .attendance-days-body { grid-template-columns: minmax(0,1fr); gap: .75rem; } }
 .academic-attendance-days [data-filters] { display: flex; flex-wrap: wrap; gap: .4rem; }
 .academic-attendance-days button[aria-pressed="false"] { background: transparent; color: inherit; border: 1px solid #8197aa; }
 .academic-attendance-days [data-days] { list-style: none; margin: .75rem 0 0; padding: 0; max-height: 52vh; overflow-y: auto; }

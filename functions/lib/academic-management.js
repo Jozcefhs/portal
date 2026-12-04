@@ -7123,6 +7123,7 @@ export async function applyActiveAcademicScoreLayout(env, user = {}, input = {})
           ...previous,
           AssessmentRevisionId: activeScheme.RevisionId,
           ...calculated,
+          PreviousLayoutComponentScores: previous.ComponentScores || [],
           LockedComponentIds: academicRecordedScoreComponentIds(calculated.ComponentScores),
           LockedScoreCellIds: academicRecordedScoreCellIds(calculated.ComponentScores),
           AssessmentLayoutMigratedAt: timestamp,

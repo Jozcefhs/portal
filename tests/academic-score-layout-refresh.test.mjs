@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from './helpers/module-policy-vm.mjs';
-import { academicAssessmentScheme, migrateAcademicScoreLayout } from '../functions/lib/academic-scorebook.js';
+import { academicAssessmentScheme, academicEffectiveScoreSources, migrateAcademicScoreLayout } from '../functions/lib/academic-scorebook.js';
 import { academicManagementCapabilities, assertAcademicScoreSheetAuthority } from '../functions/lib/academic-management.js';
 
 const admin = await readFile(new URL('../js/admin.js', import.meta.url), 'utf8');
@@ -180,6 +180,32 @@ function migration({ conflict = false, excessive = false, status = 'Draft' } = {
 
 const teacher = {role: 'Teacher', username: 'teacher', edition: 'school', allowedSections: ['academics']};
 
+test('CA3 keeps its classroom label when the active policy interchanges CA2 and CA3 identifiers', () => {
+  const ca = (Id,Name,mode='single') => ({Id,Name,ScoreEntryMode:mode,MaximumScore:10,WeightPercentage:50,
+    ObjectiveMaximumScore:5,TheoryMaximumScore:5});
+  const scheme = Components => academicAssessmentScheme({Assessment:{Components,GradeBands:[
+    {Grade:'A',MinimumPercentage:0,MaximumPercentage:100,GradePoint:5}]}});
+  const old = scheme([ca('ca2','CA2','objective-theory'),ca('ca3','CA3')]);
+  const next = scheme([ca('ca3','CA2'),ca('ca2','CA3')]);
+  for (const [State,RawScore] of [['Numeric',0],['Numeric',9],['Absent',null],['Exempt',null]]) {
+    const record = {ComponentScores:[{ComponentId:'ca3',State,RawScore},{ComponentId:'ca2',Parts:[
+      {PartId:'objective',State:'Numeric',RawScore:3},{PartId:'theory',State:'Numeric',RawScore:4}]}],
+      CbtScoreSources:[{CellId:'ca3',AttemptId:'original'}]};
+    const result = migrateAcademicScoreLayout(old,next,record);
+    assert.equal(result.ComponentScores.find(c=>c.ComponentId==='ca2').State,State);
+    assert.equal(result.ComponentScores.find(c=>c.ComponentId==='ca2').RawScore,RawScore);
+    assert.equal(result.ComponentScores.find(c=>c.ComponentId==='ca3').RawScore,7);
+    assert.deepEqual(result.CbtScoreSources,[{CellId:'ca2',AttemptId:'original'}]);
+  }
+  assert.throws(()=>migrateAcademicScoreLayout(old,next,{ComponentScores:[{ComponentId:'ca2',Parts:[
+    {PartId:'objective',State:'Numeric',RawScore:3},{PartId:'theory',State:'Missing'}]}]}),/incomplete A\/B/);
+  const ambiguous = scheme([ca('ca2','CA3'),ca('ca3','CA 3')]);
+  assert.throws(()=>migrateAcademicScoreLayout(old,ambiguous,{}),/more than one/);
+  assert.doesNotThrow(()=>academicEffectiveScoreSources(old,ambiguous));
+  const removed = scheme([ca('ca2','CA2'),ca('different','Exam')]);
+  assert.throws(()=>migrateAcademicScoreLayout(old,removed,{ComponentScores:[{ComponentId:'ca3',RawScore:0}]}),/CA3 has a recorded score/);
+});
+
 test('assigned teacher applies the layout while preserving zero, CBT evidence and locked cells', async () => {
   const { runtime, scores, batches } = migration();
   const before = structuredClone(scores);
@@ -189,6 +215,7 @@ test('assigned teacher applies the layout while preserving zero, CBT evidence an
   const marks = batches[0].filter(write => write.collectionPath === 'scores');
   assert.equal(marks.length, 2);
   assert.equal(marks[0].data.AttemptId, 'keep-attempt');
+  assert.deepEqual(marks[0].data.PreviousLayoutComponentScores, before[0].ComponentScores);
   assert.equal(marks[0].data.ComponentScores[0].Parts[0].RawScore, 40);
   assert.deepEqual(marks[0].data.LockedScoreCellIds, ['ca1:objective']);
   assert.equal(marks[1].data.ComponentScores[0].Parts[1].RawScore, 0);

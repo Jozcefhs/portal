@@ -116,10 +116,13 @@ export function classroomAttendanceDays(term, calendar, roster, records, through
     if (!marks.has(row.AttendanceDate)) marks.set(row.AttendanceDate, new Set());
     marks.get(row.AttendanceDate).add(pupil);
   }
-  const days = [];
-  for (let time = end; time >= first; time -= 86400000) {
+  const days = [], upcoming = [];
+  for (let time = last; time >= first; time -= 86400000) {
     const date = new Date(time).toISOString().slice(0, 10);
-    if (schoolCalendarDayIsOpen(calendar, date)) days.push({ date, marked: marks.get(date)?.size || 0 });
+    if (!schoolCalendarDayIsOpen(calendar, date)) continue;
+    if (time > end) upcoming.push(date);
+    else days.push({ date, marked: marks.get(date)?.size || 0 });
   }
-  return { days, pupilCount: pupils.size, calendarConfigured: Boolean(calendar) };
+  return { days, upcoming, termStart: term.StartDate, termEnd: term.EndDate, asOf: throughDate,
+    pupilCount: pupils.size, calendarConfigured: Boolean(calendar) };
 }

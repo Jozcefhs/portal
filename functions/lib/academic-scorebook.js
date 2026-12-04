@@ -61,15 +61,29 @@ function normalizedComponents(policy = {}) {
     .sort((a, b) => a.Order - b.Order || a.Name.localeCompare(b.Name));
 }
 
-// Source permission is live policy, not a migration of the historical marking
-// scheme. Match stable IDs only; never copy active maxima, weights or layout.
+// A numbered CA can retain its label when the policy editor reuses its old ID
+// for a different assessment. Both the marker's screen and the paper use that label.
+function numberedCa(component) {
+  const match = /^ca[\s.-]*(\d+)$/i.exec(clean(component?.Name));
+  return match ? 'ca' + Number(match[1]) : '';
+}
+
+function correspondingComponent(component, definitions) {
+  const id = lower(component.Id);
+  const number = numberedCa(component);
+  const sameId = definitions.find(other => lower(other.Id) === id);
+  if (!number) return sameId && !numberedCa(sameId) ? sameId : undefined;
+  const matching = definitions.filter(other => numberedCa(other) === number);
+  return matching.length === 1 ? matching[0] : undefined;
+}
+
 export function academicEffectiveScoreSources(snapshot, active) {
   if (!active?.Ready) return snapshot;
-  const unrestricted = new Set((active.Components || [])
-    .filter(row => lower(row.SourceMode || 'any') === 'any').map(row => lower(row.Id)));
-  return { ...snapshot, Components: snapshot.Components.map(component => unrestricted.has(lower(component.Id))
-    ? { ...component, SourceMode: 'any', ScoreParts: (component.ScoreParts || []).map(part => ({ ...part, SourceMode: 'any' })) }
-    : component) };
+  return { ...snapshot, Components: snapshot.Components.map(component => {
+    const next = correspondingComponent(component, active.Components || []);
+    if (!next || lower(next.SourceMode || 'any') !== 'any') return component;
+    return { ...component, SourceMode: 'any', ScoreParts: (component.ScoreParts || []).map(part => ({ ...part, SourceMode: 'any' })) };
+  }) };
 }
 
 function normalizedGradeBands(policy = {}) {
@@ -312,8 +326,8 @@ function scoreStateRecorded(value) {
 function componentHasRecordedScore(score = {}) {
   const parts = Array.isArray(score.Parts) ? score.Parts : [];
   return parts.length
-    ? parts.some((part) => scoreStateRecorded(part.State))
-    : scoreStateRecorded(score.State);
+    ? parts.some((part) => scoreStateRecorded(inferredScoreState(part)))
+    : scoreStateRecorded(inferredScoreState(score));
 }
 
 export function migrateAcademicScoreLayout(previousSchemeValue = {}, nextSchemeValue = {}, scoreRecord = {}) {
@@ -321,19 +335,28 @@ export function migrateAcademicScoreLayout(previousSchemeValue = {}, nextSchemeV
   const nextScheme = nextSchemeValue.Components ? nextSchemeValue : academicAssessmentScheme(nextSchemeValue);
   if (!previousScheme.Ready) throw new Error(previousScheme.Issues?.[0] || 'The previous scorebook layout is invalid.');
   if (!nextScheme.Ready) throw new Error(nextScheme.Issues?.[0] || 'The active scorebook layout is invalid.');
+  for (const scheme of [previousScheme, nextScheme]) {
+    const names = new Set();
+    for (const component of scheme.Components) {
+      const ca = numberedCa(component);
+      if (!ca) continue;
+      if (names.has(ca)) throw new Error(`The layout contains more than one ${component.Name}. Give each assessment a distinct name before applying it.`);
+      names.add(ca);
+    }
+  }
   const previousDefinitions = new Map(previousScheme.Components.map((component) => [lower(component.Id), component]));
-  const nextDefinitions = new Map(nextScheme.Components.map((component) => [lower(component.Id), component]));
   const previousScores = suppliedComponentMap(scoreRecord.ComponentScores || []);
   previousScores.forEach((score, id) => {
-    if (!nextDefinitions.has(id) && componentHasRecordedScore(score)) {
+    const definition = previousDefinitions.get(id);
+    if ((!definition || !correspondingComponent(definition, nextScheme.Components)) && componentHasRecordedScore(score)) {
       const name = previousDefinitions.get(id)?.Name || score.ComponentId || id;
       throw new Error(`${name} has a recorded score but is not present in the active assessment layout.`);
     }
   });
   const sourceType = lower(scoreRecord.SourceType).replace(/[^a-z]/g, '');
   const migrated = nextScheme.Components.map((nextComponent) => {
-    const previousComponent = previousDefinitions.get(lower(nextComponent.Id));
-    const previousScore = previousScores.get(lower(nextComponent.Id));
+    const previousComponent = correspondingComponent(nextComponent, previousScheme.Components);
+    const previousScore = previousScores.get(lower(previousComponent?.Id));
     if (!previousComponent || !previousScore) return { ComponentId: nextComponent.Id };
     const previousMode = previousComponent.ScoreEntryMode || 'single';
     const nextMode = nextComponent.ScoreEntryMode || 'single';
@@ -382,7 +405,21 @@ export function migrateAcademicScoreLayout(previousSchemeValue = {}, nextSchemeV
     }
     throw new Error(`${nextComponent.Name} cannot be converted to the active assessment layout.`);
   });
-  return calculateAcademicStudentScore(nextScheme, migrated);
+  const result = calculateAcademicStudentScore(nextScheme, migrated);
+  for (const field of ['CbtScoreSources', 'ManualScoreCorrections']) {
+    if (!scoreRecord[field]?.length) continue;
+    result[field] = scoreRecord[field].map(evidence => {
+      const [id, part] = clean(evidence.CellId).split(':');
+      const old = previousDefinitions.get(lower(id));
+      const next = old && correspondingComponent(old, nextScheme.Components);
+      if (!next) throw new Error('A recorded score reference has no matching assessment in the new layout.');
+      if (old.Id === next.Id) return evidence;
+      if (old.ScoreEntryMode !== next.ScoreEntryMode) throw new Error(`${old.Name} has a linked score correction or CBT attempt that needs review before combining or splitting its fields.`);
+      return { ...evidence, CellId: part ? next.Id + ':' + part : next.Id,
+        ...(evidence.ComponentId ? { ComponentId:next.Id } : {}) };
+    });
+  }
+  return result;
 }
 
 export function academicScoreSourceIssues(schemeValue = {}, componentScores = [], sourceMode = 'manual') {

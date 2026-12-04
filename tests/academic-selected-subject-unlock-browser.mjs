@@ -13,6 +13,7 @@ try {
   const { data, rows } = fixture();
   const context = data.scorebookContext;
   data.permissions.canManageScoreCorrections = true;
+  data.permissions.canApplyScoreLayout = true;
   for (const [id, name] of [['science','Science'], ['music','Music'], ['art','Art']]) {
     rows.subjects.push({ SubjectId: id, Name: name });
     rows.teacherAllocations.push({ ...rows.teacherAllocations[0], SubjectId: id });
@@ -28,7 +29,7 @@ try {
   const functions = ['clean', 'lower', 'escapeHtml', 'academicRecordId', 'academicFind', 'academicLabel', 'academicIsActive',
     'academicCheckboxChoices', 'academicCheckboxField', 'academicSelectOptions', 'academicScoreStateOptions',
     'academicCbtUploadStatus', 'academicScoreActionState', 'academicScorebookWorkspace', 'bindAcademicSubjectUnlock',
-    'academicScoreSheetRequestPayload', 'academicManagementRequest', 'mergeAcademicScorebookSnapshot'];
+    'bindAcademicSubjectLayouts', 'academicScoreSheetRequestPayload', 'academicManagementRequest', 'mergeAcademicScorebookSnapshot'];
   const appFunctions = functions.map(name => {
     const match = source.match(new RegExp('^(?:async )?function ' + name + '\\([\\s\\S]*?^}', 'm'));
     assert.ok(match, name);
@@ -45,6 +46,7 @@ try {
         window.academicManagementData = result;
         panelEl.innerHTML = academicScorebookWorkspace(result,result);
         bindAcademicSubjectUnlock(panelEl.querySelector('[data-academic-scorebook]'));
+        bindAcademicSubjectLayouts(panelEl.querySelector('[data-academic-scorebook]'));
         document.getElementById('academicManagementStatus').textContent=message || '';
       }
     });
@@ -57,6 +59,11 @@ try {
         const selected = body.Items.map(item => sheets.find(sheet => sheet.SheetId === item.SheetId));
         selected.forEach(sheet => Object.assign(sheet, { ScoreEditingReactivated: true, RevisionToken:'rev-2' }));
         reply = { reactivatedSheets: selected, message: '2 reopened' };
+      } else if (body.action === 'applyActiveAcademicScoreLayout') {
+        if (body.SheetId === 'sheet-science') throw Error('Incomplete A/B scores');
+        const sheet = sheets.find(s => s.SheetId === body.SheetId);
+        sheet.AssessmentRevisionId = 'test';
+        reply = {refreshAcademicManagement:true,message:'Layout applied.'};
       } else if (body.action === 'getAcademicScorebookContext') {
         const sheet = sheets.find(s => s.SheetId === body.SheetId);
         reply = { scorebookContext: sheet, scorebookSnapshot: { SheetId:sheet.SheetId, sheet, scores:initial.studentScores } };
@@ -94,6 +101,16 @@ try {
   assert.deepEqual(result.calls[0].Items.map(row=>row.SheetId),['sheet-math','sheet-science']);
   assert.equal(result.calls[0].Reason,'Correct a transcription error');
   assert.deepEqual(result.sheets.filter(s=>s.RevisionToken==='rev-2').map(s=>s.SheetId).sort(),['sheet-math','sheet-science']);
+  const layouts = form.locator('[data-score-subject-layout]');
+  await layouts.locator('summary').click();
+  assert.equal(await layouts.getByRole('checkbox').count(),4);
+  for (const name of ['Mathematics','Science']) await layouts.getByLabel(name,{exact:true}).check();
+  await layouts.getByRole('button',{name:'Apply to selected subjects'}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Apply selected layouts'}).click();
+  await page.waitForFunction(()=>document.querySelector('#academicManagementStatus').textContent.includes('Incomplete A/B scores'));
+  assert.match(await page.locator('#academicManagementStatus').textContent(),/Mathematics — applied/);
+  assert.deepEqual(await page.evaluate(()=>calls.filter(r=>r.action==='applyActiveAcademicScoreLayout').map(r=>r.SheetId)),['sheet-math','sheet-science']);
+  assert.equal(await form.locator('[name=AllocationId]').inputValue(),'math::teacher');
   assert.deepEqual(errors,[]);
   console.log('Browser passed: selected subjects, one reason, cancellation, locked marks, same classroom and subject after confirmation.');
 } finally { await browser.close(); }

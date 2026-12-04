@@ -47,6 +47,8 @@ test('counts distinct daily marks within this classroom and term, including an o
     {date:'2026-12-01',marked:3}, {date:'2026-11-30',marked:0}
   ]);
   assert.equal(result.calendarConfigured,true);
+  assert.deepEqual(result.upcoming,['2026-12-10','2026-12-09','2026-12-08','2026-12-07']);
+  assert.deepEqual([result.termStart,result.termEnd,result.asOf],[term.StartDate,term.EndDate,'2026-12-05']);
 });
 test('calendar fallback omits weekends, future days and dates beyond term end', () => {
   const summary = classroomAttendanceDays(term,null,roster,[],'2027-01-01');
