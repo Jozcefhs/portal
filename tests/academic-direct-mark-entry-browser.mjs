@@ -8,8 +8,13 @@ const browser = await chromium.launch({headless:true,channel:process.env.BROWSER
 const model = fixture();
 const scheme = model.data.assessmentScheme;
 scheme.Components = [
-  {Id:'old-ca3',Name:'CA2',MaximumScore:10,WeightPercentage:50,SourceMode:'any'},
-  {Id:'ca2',Name:'CA3',MaximumScore:10,WeightPercentage:50,SourceMode:'any'}
+  {Id:'old-ca3',Name:'CA2',MaximumScore:10,WeightPercentage:10,SourceMode:'any'},
+  {Id:'ca2',Name:'CA3',MaximumScore:10,WeightPercentage:10,SourceMode:'any'},
+  {Id:'project',Name:'Practical test',MaximumScore:20,WeightPercentage:20,SourceMode:'manual'},
+  {Id:'final',Name:'Exam',MaximumScore:60,WeightPercentage:60,ScoreEntryMode:'objective-theory',ScoreParts:[
+    {Id:'objective',Name:'Objective',MaximumScore:25,SourceMode:'any'},
+    {Id:'theory',Name:'Theory',MaximumScore:35,SourceMode:'manual'}
+  ]}
 ];
 model.rows.scoreSheets = [{...model.data.scorebookContext,SheetId:'sheet',Status:'Draft'}];
 const saved = (ref,cell,locked=[])=>({SheetId:'sheet',StudentRef:ref,ScoreId:ref,RevisionToken:'1',LockedScoreCellIds:locked,
@@ -65,8 +70,47 @@ try {
     assert.ok(!rows.some(r=>r.StudentRef==='TEST/10'));
     assert.ok(!rows.find(r=>r.StudentRef==='TEST/2').ComponentScores.some(c=>c.ComponentId==='old-ca3'));
   }
+  const pupil = 'TEST/10';
+  const practical = cell(pupil, 'project');
+  const exam = cell(pupil, 'final');
+  const objective = exam.and(page.locator('[data-academic-score-part="objective"]'));
+  const theory = exam.and(page.locator('[data-academic-score-part="theory"]'));
+  for (const [field, mark] of [[practical, '12.5'], [objective, '0'], [theory, '32.25']]) {
+    assert.equal(await field.locator('select').inputValue(), 'Missing');
+    await field.locator('input').fill(mark);
+    assert.equal(await field.locator('select').inputValue(), 'Numeric');
+  }
+  async function savePupilMarks() {
+    await save.click();
+    assert.deepEqual(errors, []);
+    const rows = await page.evaluate(() => window.sent.Rows);
+    const supplied = rows.find(row => row.StudentRef === pupil).ComponentScores;
+    return normalizeAcademicComponentScores(supplied, scheme, { partial: true });
+  }
+  let savedMarks = await savePupilMarks();
+  assert.equal(savedMarks.find(c => c.ComponentId === 'project').RawScore, 12.5);
+  assert.deepEqual(savedMarks.find(c => c.ComponentId === 'final').Parts.map(p => p.RawScore), [0, 32.25]);
+  for (const field of [practical, theory]) {
+    await field.locator('input').fill('');
+    assert.equal(await field.locator('select').inputValue(), 'Missing');
+  }
+  savedMarks = await savePupilMarks();
+  const cleared = savedMarks.find(c => c.ComponentId === 'project');
+  assert.deepEqual([cleared.State, cleared.RawScore, cleared.StateExplicit], ['Missing', null, true]);
+  assert.deepEqual(savedMarks.find(c => c.ComponentId === 'final').Parts.map(p => [p.State, p.RawScore]),
+    [['Numeric', 0], ['Missing', null]]);
+  const previousMark = cell('TEST/1', 'ca2');
+  await previousMark.locator('input').fill('');
+  assert.equal(await previousMark.locator('select').inputValue(), 'Missing');
+  await save.click();
+  const clearedRow = (await page.evaluate(() => window.sent.Rows)).find(row => row.StudentRef === 'TEST/1');
+  const merged = normalizeAcademicComponentScores(clearedRow.ComponentScores, scheme, {
+    partial: true, existing: model.rows.studentScores[0].ComponentScores
+  });
+  assert.equal(merged.find(c => c.ComponentId === 'ca2').State, 'Missing');
   await input.fill('11');assert.ok(await input.evaluate(el=>el.validity.rangeOverflow));
   await state.selectOption('Absent'); assert.ok(await input.isDisabled());assert.equal(await input.inputValue(),'');
+  await state.selectOption('Incomplete'); assert.ok(await input.isDisabled());
   await state.selectOption('Numeric'); assert.equal(await state.inputValue(),'Missing');assert.ok(await input.isEnabled());
   await input.fill('10');assert.equal(await state.inputValue(),'Numeric');assert.ok(await input.evaluate(el=>el.validity.valid));
   scheme.Components[0].SourceMode='built-in-cbt';
@@ -85,5 +129,5 @@ try {
   assert.ok(await parts.locator('[data-academic-score-value]').last().isEnabled());
   assert.equal(await parts.locator('[data-academic-score-state]').last().inputValue(),'Missing');
   assert.deepEqual(errors,[]);
-  console.log('Direct CA2 entry, zero, decimals, clearing, untouched blanks, source rules, locks and submission checks passed.');
+  console.log('Direct CA, practical test and split exam entry passed, including save, clearing, zero, untouched blanks, source restrictions and locks.');
 } finally {await browser.close();}

@@ -16423,14 +16423,11 @@ function academicScorebookWorkspace(data, rows) {
           || (score.ManualScoreCorrections || []).some(row => row.CellId === field.cellId)));
       const cellLocked = lockedScoreCellIds.has(field.cellId) && !correctionActive;
       const cellEditable = canEdit && manualAllowed && !cellLocked;
-      const directCa2 = cellEditable && /^ca[\s.-]*0*2$/i.test(clean(component.Name));
-      const automaticMissing = clean(savedEntry?.State) === 'Missing' && savedEntry?.StateExplicit !== true;
-      const entry = !savedEntry || automaticMissing
-        ? { State: directCa2 ? 'Missing' : 'Numeric', RawScore: '' } : savedEntry;
-      const numeric = entry.State === 'Numeric';
-      const canTypeMark = cellEditable && (numeric || (directCa2 && entry.State === 'Missing'));
+      const emptyNumeric = savedEntry?.State === 'Numeric' && clean(savedEntry.RawScore) === '';
+      const state = emptyNumeric ? 'Missing' : (savedEntry?.State || 'Missing');
+      const canTypeMark = cellEditable && (state === 'Numeric' || state === 'Missing');
       if (cellEditable) editableCellCount += 1;
-      return `<td><div class="academic-score-component${manualAllowed ? '' : ' is-source-locked'}${cellLocked ? ' is-saved-locked' : ''}" data-academic-score-component="${escapeHtml(component.Id)}" data-academic-score-part="${escapeHtml(field.part?.Id || '')}" ${directCa2 ? 'data-direct-ca2 ' : ''}data-maximum="${field.maximum}" data-weight="${field.weight}" data-required="${component.Required === false ? 'false' : 'true'}" data-manual-allowed="${manualAllowed ? 'true' : 'false'}" data-cell-locked="${cellLocked ? 'true' : 'false'}" data-state-explicit="${entry.StateExplicit === true ? 'true' : 'false'}"${cellLocked ? ' title="Saved score locked. Admin or Management must reactivate this subject and arm before correction."' : ''}><input type="number" min="0" max="${field.maximum}" step="0.01" value="${numeric ? escapeHtml(entry.RawScore) : ''}" data-academic-score-value ${canTypeMark ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} score for ${escapeHtml(academicLabel(data.students, membership.StudentRef, membership.StudentRef))}"><select data-academic-score-state ${cellEditable ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} status">${academicScoreStateOptions(entry.State || 'Numeric')}</select>${cellLocked ? '<small class="academic-score-cell-lock">&#128274; Locked</small>' : (!manualAllowed ? '<small class="academic-score-cell-lock">CBT only</small>' : '')}</div></td>`;
+      return `<td><div class="academic-score-component${manualAllowed ? '' : ' is-source-locked'}${cellLocked ? ' is-saved-locked' : ''}" data-academic-score-component="${escapeHtml(component.Id)}" data-academic-score-part="${escapeHtml(field.part?.Id || '')}" data-maximum="${field.maximum}" data-weight="${field.weight}" data-required="${component.Required === false ? 'false' : 'true'}" data-manual-allowed="${manualAllowed ? 'true' : 'false'}" data-cell-locked="${cellLocked ? 'true' : 'false'}" data-state-explicit="${savedEntry?.StateExplicit === true ? 'true' : 'false'}"${cellLocked ? ' title="Saved score locked. Admin or Management must reactivate this subject and arm before correction."' : ''}><input type="number" min="0" max="${field.maximum}" step="0.01" value="${state === 'Numeric' ? escapeHtml(savedEntry.RawScore) : ''}" data-academic-score-value ${canTypeMark ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} score for ${escapeHtml(academicLabel(data.students, membership.StudentRef, membership.StudentRef))}"><select data-academic-score-state ${cellEditable ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} status">${academicScoreStateOptions(state)}</select>${cellLocked ? '<small class="academic-score-cell-lock">&#128274; Locked</small>' : (!manualAllowed ? '<small class="academic-score-cell-lock">CBT only</small>' : '')}</div></td>`;
     }).join('');
     return `<tr data-academic-score-student="${escapeHtml(membership.StudentRef)}" data-score-id="${escapeHtml(score.ScoreId || '')}" data-revision-token="${escapeHtml(score.RevisionToken || '')}"><td class="academic-serial">${index + 1}</td><td class="academic-student-cell"><strong>${escapeHtml(academicLabel(data.students, membership.StudentRef, membership.StudentRef))}</strong><small>${escapeHtml(membership.StudentRef)}</small></td>${componentCells}<td data-academic-score-total>${score.Percentage === null || score.Percentage === undefined ? '—' : `${score.Percentage}%`}</td><td data-academic-score-grade>${escapeHtml(score.Grade || '—')}</td><td data-academic-score-completion>${escapeHtml(score.CompletionStatus || 'Incomplete')}</td></tr>`;
   }).join('');
@@ -18763,9 +18760,7 @@ function populateAcademicForm(type, record) {
 function academicScorebookRowPayload(row) {
   const byComponent = new Map();
   [...row.querySelectorAll('[data-academic-score-component][data-manual-allowed="true"][data-cell-locked="false"]')]
-    // Leave untouched CA2 blanks out of the partial save. Clearing a mark explicitly saves Missing.
-    .filter(cell => !cell.hasAttribute('data-direct-ca2') || cell.dataset.stateExplicit === 'true'
-      || cell.querySelector('[data-academic-score-state]').value !== 'Missing')
+    // Omit untouched blanks from a partial save. A cleared mark is explicitly Missing.
     .map((cell) => ({
       ComponentId: cell.dataset.academicScoreComponent,
       PartId: clean(cell.dataset.academicScorePart),
@@ -18773,6 +18768,7 @@ function academicScorebookRowPayload(row) {
       RawScore: cell.querySelector('[data-academic-score-value]').value,
       ...(cell.dataset.stateExplicit === 'true' ? { StateExplicit: true } : {})
     }))
+    .filter(score => score.State !== 'Missing' || score.StateExplicit === true)
     .filter((score) => score.State !== 'Numeric' || clean(score.RawScore))
     .forEach((score) => {
       if (!score.PartId) {
@@ -18805,7 +18801,7 @@ function updateAcademicScorebookRow(row, scheme = academicManagementData?.assess
     const required = component.dataset.required !== 'false';
     const manualAllowed = component.dataset.manualAllowed === 'true';
     const cellLocked = component.dataset.cellLocked === 'true';
-    const acceptsMark = state === 'Numeric' || (state === 'Missing' && component.hasAttribute('data-direct-ca2'));
+    const acceptsMark = state === 'Numeric' || state === 'Missing';
     input.disabled = cellLocked || !manualAllowed || !acceptsMark || row.closest('[data-academic-scorebook]')?.dataset.editable !== 'true';
     if (state === 'Exempt') return;
     includedWeight += weight;
@@ -20568,15 +20564,15 @@ function bindAcademicManagement() {
     if (component) component.dataset.stateExplicit = 'true';
     const input = component?.querySelector('[data-academic-score-value]');
     if (event.target.value !== 'Numeric' && input) input.value = '';
-    const enteringCa2 = component?.hasAttribute('data-direct-ca2') && event.target.value === 'Numeric' && input.value === '';
-    if (enteringCa2) event.target.value = 'Missing';
+    const enteringMark = event.target.value === 'Numeric' && input?.value === '';
+    if (enteringMark) event.target.value = 'Missing';
     updateAcademicScorebookRow(event.target.closest('[data-academic-score-student]'));
-    if (enteringCa2) input.focus();
+    if (enteringMark) input.focus();
   });
   scorebookForm?.addEventListener('input', (event) => {
     const input = event.target;
     if (!input.matches('[data-academic-score-value]') || input.disabled) return;
-    const component = input.closest('[data-direct-ca2]');
+    const component = input.closest('[data-academic-score-component]');
     if (component && !input.validity.badInput) {
       component.querySelector('[data-academic-score-state]').value = input.value === '' ? 'Missing' : 'Numeric';
       component.dataset.stateExplicit = 'true';
