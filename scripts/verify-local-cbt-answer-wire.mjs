@@ -5,14 +5,19 @@ import assert from 'node:assert/strict';
 import { localCbtAnswerCopies, ANSWER_COPIES } from '../functions/lib/local-cbt-answer-copies.js';
 const desktop = process.env.DYNAMAX_DESKTOP_ROOT || resolve(import.meta.dirname, '../../suite');
 const script = `import json
+from unittest.mock import patch
 from tests.test_local_cbt_answers import AnswerUploadTests
+from tests.test_local_cbt import verified_receipt
 t=AnswerUploadTests(); t.setUp()
 copies=[]
 def request(action,body):
     copies.append(body)
     return t.request(action,body)
 try:
-    result=t.upload_scores(request)
+    def receipt_for_arm(payload):
+        return {**verified_receipt(payload), "SyncId": "score-sync__score-sheet__main__secondary__".ljust(303, "a")}
+    with patch("tests.test_local_cbt_answers.verified_receipt", receipt_for_arm):
+        result=t.upload_scores(request)
     assert result.get('Answers') == 1, result
     print(json.dumps(copies[-1],ensure_ascii=False))
 finally:
@@ -20,6 +25,7 @@ finally:
 `;
 const input = JSON.parse(execFileSync(process.env.PYTHON || 'python', ['-c', script], { cwd: desktop, encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONPATH: '.;tests' } }));
 const evidence = JSON.parse(input.EvidenceJson), scope = { BranchId: input.BranchId, SchoolSection: input.SchoolSection }, batch = input.ScoreBatch;
+assert.equal(evidence.SyncId.length, 303);
 const db = new Map([
   [`academicCbtTests/${batch.SourceTestId}`, { ...batch, ...scope, Title: 'Wire fixture' }],
   [`academicScoreSyncBatches/${evidence.SyncId}`, { ...batch, ...scope, ReceiptVersion: 2, RejectedScores: [] }]

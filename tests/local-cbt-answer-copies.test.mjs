@@ -10,14 +10,14 @@ const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 20
 const keyId = createHash('sha256').update(publicKey.export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 32);
 const actor = { username: 'ict', role: 'ICT', edition: 'school', allowedSections: ['academics'], schoolSectionAccess: 'All', branchId: 'main' };
 const scope = { BranchId: 'main', SchoolSection: 'secondary' };
-async function fixture() {
+async function fixture(syncId = 'receipt1') {
   const db = new Map(), reads = [], writes = [], queries = [];
   const env = { ORGANISATION_EDITION: 'school', DYNAMAX_WORKSPACE_ID: 'school', FIREBASE_PROJECT_ID: 'fixture' };
   const batch = { Version: 'dynamax-cbt-score-batch-v1', BatchId: 'batch1', SourceTestId: 'geography', SourceType: 'BuiltInCBT', ApprovalStatus: 'Approved',
     SessionId: 'session', TermId: 'term', ClassId: 'grade12', SubjectId: 'geography', AssessmentComponentId: 'ca1',
     Scores: [{ StudentRef: 'DCA/001', AttemptId: 'attempt1', State: 'Numeric', RawScore: 2 }] };
   batch.BatchDigest = await academicCbtScoreBatchDigest(batch);
-  db.set('academicScoreSyncBatches/receipt1', { ...batch, ...scope, ReceiptVersion: 2, SigningKeyId: keyId, RejectedScores: [] });
+  db.set(`academicScoreSyncBatches/${syncId}`, { ...batch, ...scope, ReceiptVersion: 2, SigningKeyId: keyId, RejectedScores: [] });
   db.set('academicCbtTests/geography', { ...batch, ...scope, Title: 'Geography', Status: 'Closed' });
   const dependencies = {
     get: async (_, path, id) => { reads.push(`${path}/${id}`); return structuredClone(db.get(`${path}/${id}`) || null); },
@@ -27,7 +27,7 @@ async function fixture() {
       for (const row of changes) { writes.push(row); db.set(`${row.collectionPath}/${row.documentId}`, firestoreDocumentToObject({ fields: objectToFirestoreFields(row.data) })); }
     }
   };
-  const evidence = { Version: 'dynamax-cbt-answer-copy-v1', ...scope, SyncId: 'receipt1', SourceTestId: 'geography', ScoreBatchDigest: batch.BatchDigest,
+  const evidence = { Version: 'dynamax-cbt-answer-copy-v1', ...scope, SyncId: syncId, SourceTestId: 'geography', ScoreBatchDigest: batch.BatchDigest,
     Questions: [{ QuestionId: 'Q1', QuestionType: 'single', Ordinal: 1, Prompt: { Text: 'Choose the code' }, Options: [{ Id: '0012', Text: 'Zero zero twelve' }], AnswerKey: '0012', MaximumScore: 2 }],
     Reports: [{ StudentRef: 'DCA/001', DisplayName: 'Learner', AttemptId: 'attempt1', AttemptStatus: 'Submitted', SubmittedAt: '2026-11-03T10:00:00Z', Answers: { Q1: '0012' }, QuestionMarks: { Q1: 2 } }] };
   async function signed(copy = evidence) {
@@ -52,6 +52,35 @@ test('signed answer upload is immutable, exact and independent of closed scores;
   assert.equal(review.QuestionMarks.Q1, 2); assert.equal(f.writes.length, 1);
   await f.service.list({ ...scope, CbtTestId: 'geography' });
   assert.equal(f.queries[0].limit, 51); assert.ok(!f.queries[0].select.includes('EvidenceJson'));
+});
+test('composite score receipts can upload, list and print answers after scores have been pushed', async () => {
+  for (const syncId of [
+    'score-sync__score-sheet__main__secondary__'.padEnd(303, 'a'),
+    'score-sync__score-sheet__'.padEnd(1400, 'b') + '__scope-v2'
+  ]) {
+    const f = await fixture(syncId);
+    const payload = await f.signed();
+    const saved = await f.service.upload(payload);
+    const list = await f.service.list({ ...scope, CbtTestId: 'geography' });
+    assert.equal(list.copies.length, 1);
+    const [copy] = list.copies;
+    const review = await f.service.review({ ...scope, CbtTestId: 'geography',
+      CopyId: copy.CopyId, AttemptId: copy.Candidates[0].AttemptId });
+    assert.equal(saved.answerCopyReceipt.SavedReports, 1);
+    assert.equal(review.Answers.Q1, '0012');
+    assert.equal(review.Questions[0].AnswerKey, '0012');
+    assert.equal((await f.service.upload(payload)).alreadySaved, true);
+    assert.equal(f.writes.length, 1);
+  }
+});
+test('invalid score receipt identifiers are rejected without any database access', async () => {
+  const f = await fixture();
+  for (const SyncId of ['', 123, '.', '..', 'another/record', 'score-sync'.padEnd(1501, 'a')]) {
+    const payload = await f.signed({ ...f.evidence, SyncId });
+    await assert.rejects(() => f.service.upload(payload));
+  }
+  assert.equal(f.reads.length, 0);
+  assert.equal(f.writes.length, 0);
 });
 test('a signed answer copy accepts the stored DCA version-2 receipt format and rejects other versions', async () => {
   const f = await fixture(), payload = await f.signed();

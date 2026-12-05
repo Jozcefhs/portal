@@ -10,6 +10,8 @@ const canonical = value => Array.isArray(value) ? value.map(canonical) : value &
 export const answerCopyDigest = input => cbtHash(typeof input === 'string' ? input : JSON.stringify(canonical(input)));
 const scoped = (row, scope) => ['BranchId', 'SchoolSection', 'WorkspaceId'].every(key => row?.[key] === scope[key]);
 const receiptView = row => ({ CopyId: row.CopyId, CopyDigest: row.CopyDigest, SavedReports: row.Candidates.length });
+// Score receipts use composite sheet and batch IDs; repaired receipts can also carry a scope suffix.
+const validReceiptId = id => typeof id === 'string' && /^[\w.:-]{1,1500}$/.test(id) && id !== '.' && id !== '..';
 
 // Immutable copies are independent of scorebook writes. A replay reads one
 // receipt document; it never recalculates, republishes or overwrites a score.
@@ -23,7 +25,7 @@ export function localCbtAnswerCopies(env, user, dependencies = {}) {
     try { evidence = typeof input.EvidenceJson === 'string' ? JSON.parse(input.EvidenceJson) : input.Evidence; }
     catch { throw fail('The signed answer copy is not valid JSON.'); }
     if (!evidence || evidence.Version !== 'dynamax-cbt-answer-copy-v1' || !scoreBatch
-      || !/^[\w.:-]{1,250}$/.test(evidence.SyncId || '') || !/^[\w.:-]{1,250}$/.test(evidence.SourceTestId || '')
+      || !validReceiptId(evidence.SyncId) || !/^[\w.:-]{1,250}$/.test(evidence.SourceTestId || '')
       || evidence.BranchId !== scope.BranchId || evidence.SchoolSection !== scope.SchoolSection
       || !Array.isArray(evidence.Reports) || !evidence.Reports.length || evidence.Reports.length > 10
       || !Array.isArray(evidence.Questions) || !evidence.Questions.length || evidence.Questions.length > 200
