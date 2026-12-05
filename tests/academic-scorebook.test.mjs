@@ -214,10 +214,10 @@ test('AM-009 saved score cells lock recorded values and require managed reactiva
   ], true), []);
 });
 
-test('AM-009 blank score-entry cells default to Score without submitting untouched blanks', () => {
+test('AM-009 blank score-entry cells omit untouched blanks and allow direct CA2 entry from Missing', () => {
   assert.match(adminSource, /function academicScoreStateOptions\(selected = 'Numeric'\)/);
   assert.match(adminSource, /automaticMissing = clean\(savedEntry\?\.State\) === 'Missing' && savedEntry\?\.StateExplicit !== true/);
-  assert.match(adminSource, /!savedEntry \|\| automaticMissing \? \{ \.\.\.\(savedEntry \|\| \{\}\), State: 'Numeric', RawScore: '' \}/);
+  assert.match(adminSource, /State: directCa2 \? 'Missing' : 'Numeric', RawScore: ''/);
   assert.match(adminSource, /\.filter\(\(score\) => score\.State !== 'Numeric' \|\| clean\(score\.RawScore\)\)/);
   assert.match(adminSource, /component\.dataset\.stateExplicit = 'true'/);
   const explicitlyMissing = calculateAcademicStudentScore(policy, [
