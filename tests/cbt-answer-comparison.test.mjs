@@ -18,6 +18,10 @@ test('comparison distinguishes incorrect, unanswered and saved zero marks withou
   const before = structuredClone(data), result = rows(data);
   assert.deepEqual(result.map(r => [r.outcome, r.mark]), [['Correct', '5 / 5'], ['Incorrect', '0 / 5'], ['Not answered', 'Pending']]);
   assert.equal(result[2].selected, 'Not answered');
+  const html = documentHtml(data, '/css/cbt-answer-comparison.css');
+  assert.match(html, /Correct answers<\/dt><dd>1<\/dd>/);
+  assert.match(html, /Wrong answers<\/dt><dd>1<\/dd>/);
+  assert.match(documentHtml({}, ''), /Wrong answers<\/dt><dd>0<\/dd>/);
   assert.deepEqual(data, before);
 });
 
