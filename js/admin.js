@@ -16479,6 +16479,8 @@ function academicScorebookWorkspace(data, rows) {
     <div class="academic-management-editor-heading"><div><small>AM-009 score recording</small><h3>Enter student scores</h3><p class="muted">Submit complete students’ scores; students with missing or incomplete marks remain pending. Use Review individual tests for completed tests such as CA1. Absent counts as zero only when explicitly recorded; Exempt is excluded from the applicable weight.</p></div><strong>${roster.length} students</strong></div>
     ${blocking}
     ${layoutUpdate}
+    ${layoutUpdateAvailable && data.permissions?.canApplyScoreLayout ? '<button type="button" data-review-layout="apply">Review and resolve layout</button>' : ''}
+    ${sheet?.LayoutArchiveIds?.length && data.permissions?.canApplyScoreLayout ? '<button type="button" data-review-layout="restore">Recover preserved scores</button>' : ''}
     ${lockingNotice}
     <input type="hidden" name="SchoolSection" value="${escapeHtml(academicManagementFilters.section)}"><input type="hidden" name="SessionId" value="${escapeHtml(sessionId)}"><input type="hidden" name="TermId" value="${escapeHtml(termId)}"><input type="hidden" name="SheetId" value="${escapeHtml(sheet?.SheetId || '')}"><input type="hidden" name="SheetRevisionToken" value="${escapeHtml(sheet?.RevisionToken || '')}">
     <div class="academic-management-form-grid academic-management-form-grid-3">
@@ -18356,7 +18358,7 @@ async function academicManagementRequest(action, payload = {}, requestOptions = 
     window.DynamaxAcademicWorkflow?.clearBranchSummary();
   }
   if (data.refreshAcademicManagement === true && clean(action).toLowerCase() !== 'bootstrap') {
-    if (['saveacademicscoredraft','lockacademicrecordedscores','submitacademicmidtermscores','reactivateacademicscoreediting'].includes(normalizedAction)) {
+    if (['saveacademicscoredraft','lockacademicrecordedscores','submitacademicmidtermscores','reactivateacademicscoreediting','applyreviewedacademicscorelayout','restoreacademicscorelayout'].includes(normalizedAction)) {
       const refreshed = await academicManagementRequest('getAcademicScorebookContext', {...payload, SheetId:data.SheetId || payload.SheetId}, requestOptions);
       return {...refreshed, refreshAcademicManagement:false, message:data.message};
     }
@@ -20533,7 +20535,7 @@ function bindAcademicManagement() {
     const markDirty = event => {
       if (!event.target.matches('[data-academic-score-value],[data-academic-score-state]')) return;
       scorebookForm.dataset.scoreDirty = 'true';
-      scorebookForm.querySelectorAll('[data-academic-lock-scores],[data-academic-submit-midterm],[data-academic-score-status],[data-academic-test-review],[data-confirm-subject-unlock],[data-apply-selected-layout],[data-academic-score-layout-update]').forEach(button => button.disabled = true);
+      scorebookForm.querySelectorAll('[data-academic-lock-scores],[data-academic-submit-midterm],[data-academic-score-status],[data-academic-test-review],[data-confirm-subject-unlock],[data-apply-selected-layout],[data-review-layout],[data-academic-score-layout-update]').forEach(button => button.disabled = true);
       scorebookForm.querySelector('[data-score-action-hint]').textContent = 'Unsaved changes. Save scores before locking or submitting.';
     };
     scorebookForm.addEventListener('input', markDirty);
@@ -20667,6 +20669,24 @@ function bindAcademicManagement() {
       } catch (error) { setStatus(status, error.message || String(error), 'bad'); }
     });
   }));
+  panelEl.querySelectorAll('[data-review-layout]').forEach(button => button.addEventListener('click',async () => {
+    if (scorebookForm.dataset.scoreDirty === 'true') return;
+    const sheet = academicFind(academicManagementData?.scoreSheets || [],scorebookForm.elements.SheetId.value);
+    if (!sheet) return;
+    await runButtonAction(button,'Opening…',async () => {
+      try {
+        const {openLayoutReview} = await import('./academic-layout-review.js?v=1');
+        if (!button.isConnected) return;
+        await openLayoutReview({
+          restore:button.dataset.reviewLayout === 'restore', archives:sheet.LayoutArchiveIds || [],
+          pupilName:ref=>academicLabel(academicManagementData?.students || [],ref,ref),
+          current:()=>button.isConnected && scorebookForm.dataset.scoreDirty !== 'true',
+          request:(action,options)=>academicManagementRequest(action,academicScoreSheetRequestPayload(sheet,options)),
+          saved:data=>renderAcademicManagement(data,data.message)
+        });
+      } catch (error) { setStatus(document.getElementById('academicManagementStatus'),error.message,'bad'); }
+    });
+  }));
   panelEl.querySelectorAll('[data-academic-score-layout-update]').forEach((button) => button.addEventListener('click', async () => {
     const sheet = academicFind(academicManagementData?.scoreSheets || [], button.dataset.academicId);
     if (!sheet) return;
@@ -20680,7 +20700,10 @@ function bindAcademicManagement() {
       try {
         const data = await academicManagementRequest('applyActiveAcademicScoreLayout', academicScoreSheetRequestPayload(sheet));
         renderAcademicManagement(data, data.message);
-      } catch (error) { setStatus(status, error.message || String(error), 'bad'); }
+      } catch (error) {
+        setStatus(status,error.message || String(error),'bad');
+        if (error.code === 'ACADEMIC_SCORE_LAYOUT_MIGRATION_UNSAFE') scorebookForm?.querySelector('[data-review-layout="apply"]')?.click();
+      }
     });
   }));
   const scoreImportForm = panelEl.querySelector('[data-academic-score-import]');

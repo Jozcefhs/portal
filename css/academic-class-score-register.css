@@ -1,3 +1,15 @@
+.score-layout-review {width:min(96vw,76rem);max-height:90vh;overflow:auto;border:1px solid #aac0d2;border-radius:12px;padding:1.25rem;color:#193653;background:#fff}
+.score-layout-review::backdrop {background:#152d43a6}
+.score-layout-review header,.score-layout-review footer {display:flex;align-items:center;justify-content:space-between;gap:.75rem}
+.score-layout-review header h2 {margin:0}
+.score-layout-review label {display:block;margin:.5rem 0}
+.score-layout-review [data-recovery][hidden] {display:none}
+.score-layout-review .layout-comparison {max-height:51vh;overflow:auto;margin:.75rem 0;border:1px solid #b8cbd9}
+.score-layout-review table {border-collapse:separate;border-spacing:0;width:100%;font-size:.88rem}
+.score-layout-review th,.score-layout-review td {padding:.55rem;text-align:left;border-bottom:1px solid #d6e2eb}
+.score-layout-review th {position:sticky;top:0;background:#e9f2fa;color:#143552}
+.score-layout-review tbody tr:nth-child(even) {background:#f5f9fc}
+.score-layout-review [data-reason] {width:100%;box-sizing:border-box}
 [data-academic-class-score-register] .class-register-load-controls {
   display: grid;
   grid-template-columns: minmax(160px, 1fr) auto;

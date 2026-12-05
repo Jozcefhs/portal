@@ -63,12 +63,12 @@ function normalizedComponents(policy = {}) {
 
 // A numbered CA can retain its label when the policy editor reuses its old ID
 // for a different assessment. Both the marker's screen and the paper use that label.
-function numberedCa(component) {
+export function numberedCa(component) {
   const match = /^ca[\s.-]*(\d+)$/i.exec(clean(component?.Name));
   return match ? 'ca' + Number(match[1]) : '';
 }
 
-function correspondingComponent(component, definitions) {
+export function correspondingComponent(component, definitions) {
   const id = lower(component.Id);
   const number = numberedCa(component);
   const sameId = definitions.find(other => lower(other.Id) === id);
@@ -413,8 +413,8 @@ export function migrateAcademicScoreLayout(previousSchemeValue = {}, nextSchemeV
       const old = previousDefinitions.get(lower(id));
       const next = old && correspondingComponent(old, nextScheme.Components);
       if (!next) throw new Error('A recorded score reference has no matching assessment in the new layout.');
-      if (old.Id === next.Id) return evidence;
       if (old.ScoreEntryMode !== next.ScoreEntryMode) throw new Error(`${old.Name} has a linked score correction or CBT attempt that needs review before combining or splitting its fields.`);
+      if (old.Id === next.Id) return evidence;
       return { ...evidence, CellId: part ? next.Id + ':' + part : next.Id,
         ...(evidence.ComponentId ? { ComponentId:next.Id } : {}) };
     });

@@ -9,6 +9,7 @@ import { academicCbtRosterAdditionPlan } from './academic-cbt-roster-additions.j
 import { commitAcademicCbtLateEntry } from './academic-cbt-late-entry-commit.js';
 import { copyAcademicCbtLateEntryPapers } from './academic-cbt-late-entry-papers.js';
 import { academicCbtScoreSources } from './academic-cbt-multiserver.js';
+import { layoutDigest, reviewLayoutRow, recoverLayoutRow, archivedCbtConflict } from './academic-layout-review.js';
 import { academicResultWithWeightedComponents } from './academic-result-marks.js';
 import { academicResultWithSubjectLabels } from './academic-result-subject-labels.js';
 import { buildAcademicClassScoreRegister } from './academic-class-score-register.js';
@@ -7129,6 +7130,97 @@ function academicTermResultId(scope, sessionId, termId, classId, armId, studentR
   return academicId(prefix, scope.branchId, scope.section, sessionId, termId, classId, armId, studentRef);
 }
 
+const layoutArchiveCollection = 'academicScoreLayoutArchives';
+
+async function reviewedAcademicScoreLayout(env, user, input, restore, commit) {
+  const context = await academicScoreSheetContext(env,user,input,'canApplyScoreLayout',ACADEMIC_SCOREBOOK_STATE_KEYS.filter(key => key !== 'scoreImports'),{workspaceRead:true});
+  const {existing, state, snapshotScheme: current} = context;
+  if (!existing) throw failure('Choose a saved score sheet.',404);
+  if (!context.permissions.canManageScoreCorrections && !existing.ScoreEditingReactivated)
+    throw failure('An administrator must reactivate score editing for this subject before resolving corrections.',403);
+  const action = restore ? 'RESTORE_SCORE_LAYOUT' : 'APPLY_REVIEWED_SCORE_LAYOUT';
+  if (commit && input.PreviewToken && existing.LastLayoutReviewToken === input.PreviewToken && existing.LastLayoutReviewAction === action)
+    return {ok:true,refreshAcademicManagement:true,message:'This reviewed change was already saved.'};
+  const reason = clean(input.Reason);
+  if (commit && (reason.length < 5 || reason.length > 500)) throw failure('Enter a correction reason of 5 to 500 characters.');
+  const identity = Object.fromEntries(['SheetId','BranchId','SchoolSection','SessionId','TermId','ClassId','ArmId','SubjectId'].map(key => [key,existing[key]]));
+  const scores = state.studentScores.filter(row => row.SheetId === existing.SheetId).sort((a,b)=>a.ScoreId.localeCompare(b.ScoreId));
+  const ids = scores.map(row=>row.ScoreId);
+  const refs = new Set(scores.map(row=>lower(row.StudentRef)));
+  if (refs.size !== ids.length || new Set(ids).size !== ids.length || scores.some(row=>!row.StudentRef || !row.__updateTime || Object.entries(identity).some(([key,value])=>row[key] !== value)))
+    throw failure('This sheet has ambiguous pupil records. Review their identities before changing the layout.',409);
+  const selected = new Set((Array.isArray(input.MissingStudentRefs) ? input.MissingStudentRefs : []).map(lower));
+  if ([...selected].some(ref=>!refs.has(ref))) throw failure('A selected pupil does not belong to this sheet.');
+  const archives = existing.LayoutArchiveIds || [];
+  const archiveId = restore ? clean(input.ArchiveId || archives.at(-1)) : '';
+  const recoverEarlier = restore && input.RecoverEarlier === true;
+  let target = context.activeScheme, snapshots = [], blocked = '';
+  if (restore) {
+    if (!archives.includes(archiveId)) throw failure('Choose a recovery copy from this sheet.',404);
+    const manifest = await getDocument(env,layoutArchiveCollection,archiveId);
+    if (!manifest || Object.entries(identity).some(([key,value])=>manifest[key]!==value)) throw failure('This recovery copy does not match the sheet.',409);
+    target = academicAssessmentScheme({Assessment:{Components:manifest.PreviousComponents,GradeBands:manifest.PreviousGradeBands}},{RevisionId:manifest.PreviousAssessmentRevisionId});
+    target.SourceRevisionIds = manifest.PreviousSourceRevisionIds;
+    if (current.RevisionId !== manifest.AppliedAssessmentRevisionId) blocked = 'This copy belongs to a different layout revision. You can inspect its preserved scores.';
+    snapshots = await getDocuments(env,layoutArchiveCollection,manifest.ScoreIds.map((_,i)=>archiveId+'__'+i));
+    if (snapshots.some((s,i)=>!s || s.ArchiveId!==archiveId || s.Before.ScoreId!==manifest.ScoreIds[i] || s.Before.SheetId!==existing.SheetId))
+      throw failure('The preserved pupil records are incomplete.',409);
+    if (JSON.stringify(ids)!==JSON.stringify(manifest.ScoreIds)) blocked = 'The set of saved pupil records has changed. Review the preserved scores before restoring.';
+  } else if (target?.RevisionId === current.RevisionId) blocked = 'This sheet already uses the active layout.';
+  if (!target?.Ready) throw failure('The requested assessment layout is unavailable.',409);
+  if (lower(existing.Status)!=='draft') blocked = 'Only a Draft sheet can change layout.';
+  const lookup = new Map(snapshots.map(s=>[s.Before.ScoreId,s]));
+  const plan = scores.map(previous=>{
+    const snapshot = lookup.get(previous.ScoreId);
+    const item = restore ? (snapshot && lower(snapshot.Before.StudentRef)===lower(previous.StudentRef)
+      ? recoverLayoutRow(previous,snapshot,target,current,recoverEarlier)
+      : {row:{StudentRef:previous.StudentRef,issue:'No matching preserved pupil record.'}})
+      : reviewLayoutRow(previous,current,target,selected.has(lower(previous.StudentRef)),state.scoreSyncBatches);
+    return {...item,previous};
+  });
+  if (restore) for (const s of snapshots.filter(s=>!ids.includes(s.Before.ScoreId))) {
+    const item = recoverLayoutRow(s.After,s,target,current,false);
+    plan.push({row:{...item.row,issue:'This pupil has no current score record.'}});
+  }
+  const token = await layoutDigest([action,identity,existing.__updateTime,target.RevisionId,archiveId,recoverEarlier,
+    [...selected].sort(),context.roster.map(r=>r.StudentRef).sort(),plan.map(p=>[p.previous?.ScoreId,p.previous?.__updateTime,p.row,p.result])]);
+  if (plan.some(p=>!p.result || !p.row.ca3Verified) && !blocked) blocked = 'Resolve the flagged pupils and review the comparison again.';
+  const rosterWithoutScores = context.roster.filter(r=>!refs.has(lower(r.StudentRef))).length;
+  if (!commit) return {ok:true,partialAcademicManagement:true,layoutReview:{token,blocked,rows:plan.map(p=>p.row),
+    archives,archiveId,rosterWithoutScores,subject:context.subject.Name,room:context.schoolClass.Name+' / '+context.arm.Name}};
+  if (input.PreviewToken!==token) throw failure('The sheet, layout or choices have changed. Review the latest comparison before saving.',409);
+  if (blocked) throw failure(blocked,409);
+  const timestamp = nowIso(), copyId = restore ? archiveId : 'layout-'+token;
+  const writes = [], records = [];
+  if (!restore) writes.push({collectionPath:layoutArchiveCollection,documentId:copyId,exists:false,restoreJsonTypes:true,data:{
+    ...identity,ArchiveId:copyId,ScoreIds:ids,PreviousComponents:current.Components,PreviousGradeBands:current.GradeBands,
+    PreviousAssessmentRevisionId:current.RevisionId,PreviousSourceRevisionIds:current.SourceRevisionIds || [],
+    AppliedAssessmentRevisionId:target.RevisionId,CreatedAt:timestamp,CreatedBy:actorUsername(user),Reason:reason}});
+  plan.forEach(({previous,result,row},i)=>{
+    if (recoverEarlier) for (const correction of result.ManualScoreCorrections || []) {
+      if (correction.LayoutRecovered === true) Object.assign(correction,{Reason:reason,CorrectedAt:timestamp,CorrectedBy:actorName(user),CorrectedByUsername:actorUsername(user)});
+    }
+    const record = {...previous,...result,AssessmentRevisionId:target.RevisionId,
+      LockedComponentIds:academicRecordedScoreComponentIds(result.ComponentScores),LockedScoreCellIds:academicRecordedScoreCellIds(result.ComponentScores),
+      UpdatedAt:timestamp,UpdatedBy:actorName(user),UpdatedByUsername:actorUsername(user)};
+    records.push(record);
+    if (!restore) writes.push({collectionPath:layoutArchiveCollection,documentId:copyId+'__'+i,exists:false,restoreJsonTypes:true,data:{ArchiveId:copyId,...identity,
+      Before:withoutMetadata(previous),After:{ScoreId:previous.ScoreId,StudentRef:previous.StudentRef,ComponentScores:result.ComponentScores,Percentage:result.Percentage,
+        CbtScoreSources:record.CbtScoreSources || [],ManualScoreCorrections:record.ManualScoreCorrections || []},
+      KeptMissing:!!row.keptMissing,History:row.history,CbtRecords:row.cbtRecords || []}});
+    writes.push({collectionPath:ACADEMIC_MANAGEMENT_COLLECTIONS.studentScores,documentId:previous.ScoreId,restoreJsonTypes:true,data:withoutMetadata(record),...writePrecondition(previous,previous.__updateTime)});
+  });
+  const sheet = academicScoreSheetRecord({...context,snapshotScheme:target},existing,user,timestamp,{
+    ...academicScoreSheetCounts(records),LayoutArchiveIds:restore ? archives : [...archives,copyId],
+    LastLayoutReviewAction:action,LastLayoutReviewToken:token,PreviousAssessmentRevisionId:current.RevisionId,
+    AssessmentLayoutMigratedAt:timestamp,AssessmentLayoutMigratedBy:actorName(user),AssessmentLayoutMigratedByUsername:actorUsername(user)});
+  writes.push(...academicScoreMembershipGuards(state,records),
+    {collectionPath:ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSheets,documentId:sheet.SheetId,data:withoutMetadata(sheet),...writePrecondition(existing,existing.__updateTime)},
+    auditWrite(user,action,'scoreSheet',sheet,reason+' | '+copyId+(recoverEarlier?' | recover prior CA2 marks':'')));
+  await commitAcademicBatch(env,writes,'The sheet changed while saving. Review it again.',{allowLargeAtomicBatch:true});
+  return {ok:true,refreshAcademicManagement:true,message:restore ? 'The reviewed scores and previous layout were restored.' : 'The reviewed layout was applied. The previous scores are available under Recover preserved scores.'};
+}
+
 export async function applyActiveAcademicScoreLayout(env, user = {}, input = {}) {
   const context = await academicScoreSheetContext(env, user, input, 'canApplyScoreLayout');
   const { scope, state, existing } = context;
@@ -8849,6 +8941,10 @@ async function syncAcademicCbtScoresAttempt(env, user = {}, input = {}) {
             && JSON.stringify(originSheet.GradeBands) === JSON.stringify(scheme.GradeBands)) {
           previous = holding[0]; ScoreId = previous.ScoreId;
         }
+      }
+      if (previous?.LayoutCbtGuards?.length && archivedCbtConflict(previous,component,input)) {
+        rejectedScores.push({StudentRef:row.StudentRef,Code:'ACADEMIC_CBT_SYNC_ATTEMPT_CONFLICT',Reason:'The reviewed layout preserves this result in history. This upload cannot replace the reviewed mark.'});
+        return [];
       }
       const cellOf = score => {
         const value = (score.ComponentScores || []).find(cell => cell.ComponentId === component.Id);
@@ -10707,6 +10803,8 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
   if (['getacademicscorebookcontext', 'openscorebook'].includes(action)) return getAcademicScorebookContext(env, user, input);
   if (action === 'getacademicclassscoreregister') return getAcademicClassScoreRegister(env, user, input);
   if (action === 'getacademicclassroomscoreregister') return getAcademicClassroomScoreRegister(env, user, input);
+  if (['previewacademicscorelayout','applyreviewedacademicscorelayout','previewacademicscorelayoutrecovery','restoreacademicscorelayout'].includes(action))
+    return reviewedAcademicScoreLayout(env,user,input,['previewacademicscorelayoutrecovery','restoreacademicscorelayout'].includes(action),['applyreviewedacademicscorelayout','restoreacademicscorelayout'].includes(action));
   if (['applyactiveacademicscorelayout', 'applyactivescorelayout'].includes(action)) return applyActiveAcademicScoreLayout(env, user, input);
   if (['reactivateacademicscoreediting', 'reactivatescoreediting'].includes(action)) return reactivateAcademicScoreEditing(env, user, input);
   if (action === 'reactivateacademicclassscoreediting') return reactivateAcademicClassScoreEditing(env, user, input);
