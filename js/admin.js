@@ -20675,7 +20675,7 @@ function bindAcademicManagement() {
     if (!sheet) return;
     await runButtonAction(button,'Opening…',async () => {
       try {
-        const {openLayoutReview} = await import('./academic-layout-review.js?v=1');
+        const {openLayoutReview} = await import('./academic-layout-review.js?v=2');
         if (!button.isConnected) return;
         await openLayoutReview({
           restore:button.dataset.reviewLayout === 'restore', archives:sheet.LayoutArchiveIds || [],

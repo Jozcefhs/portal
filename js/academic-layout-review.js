@@ -5,7 +5,10 @@ export async function openLayoutReview({restore,archives,pupilName,current,reque
   dialog.innerHTML = `<header><h2></h2><button type="button" data-close>Close</button></header>
     <p data-room></p><div data-recovery hidden><label>Recovery copy <select data-archive></select></label>
     <label>Scores to restore <select data-earlier><option value="">Sheet as saved before applying</option><option value="earlier">Include earlier CA2 marks changed to Missing</option></select></label></div>
-    <p role="status" data-status></p><div class="layout-comparison"><table><thead><tr>
+    <p role="status" data-status></p>
+    <div data-bulk-selection hidden><label><input type="checkbox" data-select-all> Select all eligible pupils</label>
+      <span data-selection-count></span><small>Preserve their old CA2 in history and set their new CA2 to Missing.</small></div>
+    <div class="layout-comparison"><table><thead><tr>
     <th>Pupil</th><th>Current CA2</th><th>Preserved CA2 history</th><th>Proposed CA2</th><th>CA3 before</th><th>CA3 after</th><th>Total % before → after</th><th>Review</th>
     </tr></thead><tbody></tbody></table></div>
     <label>Correction reason <input data-reason maxlength="500" minlength="5"></label>
@@ -20,6 +23,26 @@ export async function openLayoutReview({restore,archives,pupilName,current,reque
   dialog.showModal();
   let generation = 0, preview = null, saving = false;
   const selected = new Set();
+  const selectAll = find('[data-select-all]');
+  const choices = () => dialog.querySelectorAll('tbody input[data-pupil]');
+  function updateSelectionControl() {
+    const boxes = choices();
+    const checked = Array.from(boxes).filter(box => box.checked).length;
+    find('[data-bulk-selection]').hidden = !boxes.length;
+    selectAll.checked = boxes.length > 0 && checked === boxes.length;
+    selectAll.indeterminate = checked > 0 && checked < boxes.length;
+    find('[data-selection-count]').textContent = checked + ' of ' + boxes.length + ' selected';
+  }
+  function previewSelection() {
+    selected.clear();
+    for (const box of choices()) if (box.checked) selected.add(box.dataset.pupil);
+    updateSelectionControl();
+    refresh();
+  }
+  selectAll.onchange = () => {
+    for (const box of choices()) box.checked = selectAll.checked;
+    previewSelection();
+  };
   const status = text=>find('[data-status]').textContent = text;
   const options = ()=>({MissingStudentRefs:[...selected],ArchiveId:archive.value,RecoverEarlier:find('[data-earlier]').value === 'earlier'});
   const ready = ()=>{confirm.disabled = saving || !preview || !!preview.blocked || reason.value.trim().length < 5 || !current();};
@@ -52,12 +75,14 @@ export async function openLayoutReview({restore,archives,pupilName,current,reque
       if (!restore && row.canChooseMissing) {
         const label = document.createElement('label'),box = document.createElement('input');
         box.type='checkbox'; box.checked=selected.has(row.StudentRef);
-        box.onchange=()=>{if(box.checked) selected.add(row.StudentRef); else selected.delete(row.StudentRef); refresh();};
+        box.dataset.pupil=row.StudentRef;
+        box.onchange=previewSelection;
         label.append(box,' Preserve old CA2 in history and set new CA2 to Missing'); review.append(label);
       }
       fragment.append(tr);
     }
     find('tbody').replaceChildren(fragment);
+    updateSelectionControl();
     const count = plan.rows.filter(r=>r.ca3Verified).length, missing = plan.rows.filter(r=>r.keptMissing).length;
     status(count+' of '+plan.rows.length+' CA3 entries verified.'+(missing?' CA2 will stay Missing for '+missing+' pupils.':'')
       +(plan.rosterWithoutScores?' '+plan.rosterWithoutScores+' pupils have no saved scores.':'')+' '+(plan.blocked || 'Review each row before confirming.'));
@@ -70,7 +95,13 @@ export async function openLayoutReview({restore,archives,pupilName,current,reque
       const response=await request(restore?'previewAcademicScoreLayoutRecovery':'previewAcademicScoreLayout',options());
       if (seq!==generation || !dialog.open || !current()) return;
       preview=response.layoutReview; render(preview); ready();
-    } catch(error) { if(seq===generation && dialog.open) {find('tbody').replaceChildren(); status(error.message);} }
+    } catch(error) {
+      if(seq===generation && dialog.open) {
+        find('tbody').replaceChildren();
+        updateSelectionControl();
+        status(error.message);
+      }
+    }
   }
   find('[data-refresh]').onclick=refresh; archive.onchange=refresh; find('[data-earlier]').onchange=refresh; reason.oninput=ready;
   confirm.onclick=async()=>{

@@ -4,6 +4,9 @@
 .score-layout-review header h2 {margin:0}
 .score-layout-review label {display:block;margin:.5rem 0}
 .score-layout-review [data-recovery][hidden] {display:none}
+.score-layout-review [data-bulk-selection]:not([hidden]) {display:flex;align-items:center;flex-wrap:wrap;gap:.25rem 1rem}
+.score-layout-review [data-bulk-selection] label {display:inline-flex;align-items:center;gap:.4rem;font-weight:600}
+.score-layout-review input[type="checkbox"] {width:auto;min-height:0}
 .score-layout-review .layout-comparison {max-height:51vh;overflow:auto;margin:.75rem 0;border:1px solid #b8cbd9}
 .score-layout-review table {border-collapse:separate;border-spacing:0;width:100%;font-size:.88rem}
 .score-layout-review th,.score-layout-review td {padding:.55rem;text-align:left;border-bottom:1px solid #d6e2eb}
