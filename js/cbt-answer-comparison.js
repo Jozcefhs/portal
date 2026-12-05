@@ -46,7 +46,8 @@
       ['Class', test.ClassName], ['Subject', test.SubjectName],
       ['Session', test.AcademicSession], ['Term', test.Term], ['Attempt status', candidate.Status],
       ['Correct answers', items.filter(row => row.outcome === 'Correct').length],
-      ['Wrong answers', items.filter(row => row.outcome === 'Incorrect').length]
+      ['Wrong answers', items.filter(row => row.outcome === 'Incorrect').length],
+      ['Unanswered', items.filter(row => row.outcome === 'Not answered').length]
     ].filter(([, value]) => text(value));
     return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Answer comparison — ${escape(candidate.DisplayName)}</title><link rel="stylesheet" href="${escape(stylesheet)}"></head><body>
       <nav aria-label="Preview actions"><button id="printAnswers" type="button">Print / Save as PDF</button><button id="closeAnswers" type="button">Close preview</button></nav>

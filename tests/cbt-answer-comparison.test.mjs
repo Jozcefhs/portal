@@ -22,6 +22,8 @@ test('comparison distinguishes incorrect, unanswered and saved zero marks withou
   assert.match(html, /Correct answers<\/dt><dd>1<\/dd>/);
   assert.match(html, /Wrong answers<\/dt><dd>1<\/dd>/);
   assert.match(documentHtml({}, ''), /Wrong answers<\/dt><dd>0<\/dd>/);
+  assert.match(html, /Unanswered<\/dt><dd>1<\/dd>/);
+  assert.match(documentHtml({}, ''), /Unanswered<\/dt><dd>0<\/dd>/);
   assert.deepEqual(data, before);
 });
 
