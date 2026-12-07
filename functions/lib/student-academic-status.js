@@ -156,6 +156,7 @@ export async function saveStudentStatusWithMemberships(env, before, after, optio
   writes.push(...linked.writes);
   for (const guard of options.placementGuards || []) guards.set(`${guard.collectionPath}/${guard.documentId}`, guard);
   writes.push(...guards.values());
+  if (options.auditWrite) writes.push(options.auditWrite);
   const auditId = `STATUS-${crypto.randomUUID()}`;
   writes.push({ collectionPath: 'academicManagementAudit', documentId: auditId, exists: false,
     data: { AuditId: auditId, Timestamp: now, Action: 'STUDENT STATUS CHANGE', RecordType: 'student',

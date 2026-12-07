@@ -1,3 +1,4 @@
+import {accountValueAudit} from '../functions/api/staff-users.js';
 import * as branchAccess from '../functions/lib/staff-branch-access.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -210,7 +211,7 @@ test('large staff imports keep every permission grant and officer update in the 
     EXTERNAL_AUDITOR_ROLE: 'External Auditor',
     resolveStaffBranchAssignment: () => ({BranchAccess:'selected',BranchIds:['main'],BranchId:'main'}), assignmentActor: (_env, actor) => actor,
     schoolSectionAccessForRole: () => 'All', activeValue: value => value === true,
-    requisitionEditGrant, requisitionEditPermissionAuditWrite, scopedApprovalAccounts: () => [],
+    accountValueAudit, requisitionEditGrant, requisitionEditPermissionAuditWrite, scopedApprovalAccounts: () => [],
     explicitOptIn: value => value === true, scopedTabAccess: () => [], nowIso: () => '2026-09-27',
     batchUpsertDocuments: async (_env, batch) => batches.push(batch), audit: async () => {}, actorBranchScope: () => 'main'
   });
@@ -220,15 +221,17 @@ test('large staff imports keep every permission grant and officer update in the 
   });
   assert.equal(result.imported, 500);
   assert.equal(result.failures.length, 0);
-  assert.equal(batches.length, 3);
+  assert.equal(batches.length, 4);
   for (const batch of batches) {
     assert.ok(batch.length <= 500);
     assert.equal(batch.at(-1).documentId, 'staffAccountIntegrity');
-    for (let index = 0; index < batch.length - 1; index += 2) {
+    for (let index = 0; index < batch.length - 1; index += 3) {
       assert.equal(batch[index].collectionPath, 'staffUsers');
       assert.equal(batch[index].data.RequisitionEditEnabled, true);
       assert.equal(batch[index + 1].data.Username, batch[index].data.Username);
-      assert.equal(batch[index + 1].data.Action, 'GRANT REQUISITION EDIT ACCESS');
+      assert.equal(batch[index + 1].data.Action, 'CREATE USER');
+      assert.equal(batch[index + 2].data.Username, batch[index].data.Username);
+      assert.equal(batch[index + 2].data.Action, 'GRANT REQUISITION EDIT ACCESS');
     }
   }
 });

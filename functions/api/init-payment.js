@@ -2,7 +2,7 @@
 // Initializes Paystack checkout from the backend so the secret key stays private.
 
 import { getPayableFees, getSchoolCode, SCHOOL_FEES_TOTAL_CODE } from './backend.js';
-import { readParentSession, verifyStoredParentPassword } from '../lib/parent-auth.js';
+import { auditVerifiedParent, readParentSession, verifyStoredParentPassword } from '../lib/parent-auth.js';
 import { createDocumentIfAbsent, findOneByField, getDocument, requireFirestoreEnv } from '../lib/firestore.js';
 import { normalizeClassKey } from '../lib/class-names.js';
 import {
@@ -190,6 +190,7 @@ export async function onRequestPost(context) {
       return Response.json(feeData, { status: 400 });
     }
     const payableAccount = feeData.account || {};
+    if (!guestAccess) auditVerifiedParent(context, email, payableAccount.BranchId);
     const claimCheckout = async () => {
       const { turnstileToken: _turnstileToken, turnstileAction: _turnstileAction,
         idempotencyKey: _idempotencyKey, ...idempotencyPayload } = body;

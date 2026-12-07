@@ -1,3 +1,4 @@
+import {appendMarkHistory} from '../functions/lib/academic-management.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -43,7 +44,7 @@ function setup() {
     withoutMetadata:({__updateTime,...data})=>data,academicScoreSheetCounts:()=>({}),academicScoreMembershipGuards:()=>[],
     academicRecordedScoreComponentIds:()=>[],academicRecordedScoreCellIds:()=>[],writePrecondition:r=>({updateTime:r.__updateTime}),
     academicScoreSheetRecord:(ctx,prev,_u,_ts,updates)=>({...prev,AssessmentRevisionId:ctx.snapshotScheme.RevisionId,...updates}),
-    auditWrite:()=>({collectionPath:'audits',documentId:String(serial),data:{}}),
+    appendMarkHistory, auditWrite:()=>({collectionPath:'audits',documentId:String(serial),data:{}}),
     getDocument:async(_env,c,id)=>db.get(key(c,id)),getDocuments:async(_env,c,ids)=>ids.map(id=>db.get(key(c,id))),
     commitAcademicBatch:async(_env,writes)=>{for(const w of writes){
       const prev=db.get(key(w.collectionPath,w.documentId));

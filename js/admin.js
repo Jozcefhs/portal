@@ -18267,7 +18267,7 @@ function renderAcademicManagement(data = academicManagementData || {}, message =
     const branch = selectedBranchId, section = academicManagementFilters.section, user = currentUser;
     const isCurrent = () => root.isConnected && selectedBranchId === branch && currentUser === user
       && academicManagementView === 'audit' && academicManagementFilters.section === section;
-    import('./academic-audit-log.js').then(({mountAcademicAuditLog}) => {
+    import('./academic-audit-log.js?v=activity-history').then(({mountAcademicAuditLog}) => {
       if (isCurrent()) mountAcademicAuditLog(root, {
         scopeKey: JSON.stringify([user?.username, branch, section]), isCurrent,
         request: payload => academicManagementRequest('getAcademicAuditLog', { ...payload, SchoolSection: section })
@@ -24321,11 +24321,13 @@ function securityAuditFilteredRows() {
   return (securityAuditData.rows || []).filter((row) => {
     if (!filters.includeRoutineSystem && securityAuditRoutineSystemSuccess(row)) return false;
     const user = lower(filters.user);
+    if (filters.actorAccount && lower(row.ActorUsername) !== lower(filters.actorAccount)) return false;
     const userMatch = !user || [row.ActorUsername, row.Actor, row.Subject, row.SubjectDisplay].some((value) => lower(value) === user);
     const searchMatch = !search || [
       row.Action, row.Module, row.Actor, row.ActorUsername, row.Subject, row.ActorRole,
       row.EntityType, row.EntityId, row.BranchId, row.SourcePlatform, row.Summary, row.Details, row.Route,
-      row.SubjectDisplay, row.EntityDisplay, row.BranchDisplay, row.DetailsDisplay
+      row.SubjectDisplay, row.EntityDisplay, row.BranchDisplay, row.DetailsDisplay,
+      ...(row.Changes || []).map(change => change.StudentRef)
     ].some((value) => lower(value).includes(search));
     return (!filters.action || clean(row.Action) === clean(filters.action))
       && userMatch
@@ -24364,6 +24366,13 @@ function securityAuditDetail(row) {
   return details.length ? details.join(' | ') : '—';
 }
 
+function changeHistoryTable(changes = []) {
+  if (!changes.length) return '';
+  return `<details><summary>View ${changes.length} field change${changes.length === 1 ? '' : 's'}</summary>
+    <table class="admin-table"><thead><tr><th>Record</th><th>Field</th><th>Earlier saved value</th><th>New saved value</th></tr></thead>
+    <tbody>${changes.map(c => `<tr><td>${escapeHtml(c.StudentRef || c.Record || '—')}</td><td>${escapeHtml(c.Field)}</td><td>${escapeHtml(c.Before ?? 'Missing')}</td><td>${escapeHtml(c.After ?? 'Missing')}</td></tr>`).join('')}</tbody></table></details>`;
+}
+
 function securityAuditRowsHtml(rows) {
   return rows.length ? rows.map((row) => `
     <tr>
@@ -24375,7 +24384,7 @@ function securityAuditRowsHtml(rows) {
       <td><span class="security-audit-outcome is-${escapeHtml(lower(row.Outcome || 'success'))}">${escapeHtml(row.Outcome || 'Success')}</span></td>
       <td>${escapeHtml(row.BranchDisplay || row.BranchId || 'Main Branch')}</td>
       <td>${escapeHtml(row.SourcePlatform || 'Web')}</td>
-      <td title="${escapeHtml(securityAuditDetail(row))}">${escapeHtml(securityAuditDetail(row))}</td>
+      <td title="${escapeHtml(securityAuditDetail(row))}">${escapeHtml(securityAuditDetail(row))}${changeHistoryTable(row.Changes)}</td>
     </tr>`).join('') : '<tr><td colspan="9">No audit actions match the selected filters.</td></tr>';
 }
 
@@ -24425,12 +24434,13 @@ function renderSecurityAudit() {
         <label>From<input type="date" name="fromDate" value="${escapeHtml(securityAuditData.fromDate)}" required></label>
         <label>To<input type="date" name="toDate" value="${escapeHtml(securityAuditData.toDate)}" required></label>
         <label>Action<select name="action"><option value="">All actions</option>${(facets.actions || []).map((value) => securityAuditOption(value, filters.action)).join('')}</select></label>
-        <label>User<select name="user"><option value="">All users</option>${(facets.users || []).map((value) => securityAuditOption(value, filters.user)).join('')}</select></label>
+        <label>Acting account<input type="search" name="actorAccount" value="${escapeHtml(filters.actorAccount || '')}" placeholder="Exact staff username or parent email"></label>
+        <label>User or subject<select name="user"><option value="">All users</option>${(facets.users || []).map((value) => securityAuditOption(value, filters.user)).join('')}</select></label>
         <label>Module<select name="module"><option value="">All modules</option>${(facets.modules || []).map((value) => securityAuditOption(value, filters.module)).join('')}</select></label>
         <label>Outcome<select name="outcome"><option value="">All outcomes</option>${(facets.outcomes || []).map((value) => securityAuditOption(value, filters.outcome)).join('')}</select></label>
         <label>Source<select name="source"><option value="">All sources</option>${(facets.sources || []).map((value) => securityAuditOption(value, filters.source)).join('')}</select></label>
         <label>Branch<select name="branchId"><option value="">All permitted branches</option>${(facets.branches || []).map((value) => `<option value="${escapeHtml(value)}"${value === filters.branchId ? ' selected' : ''}>${escapeHtml((securityAuditData.rows || []).find(row => row.BranchId === value)?.BranchDisplay || value)}</option>`).join('')}</select></label>
-        <label class="security-audit-search">Search<input type="search" name="search" value="${escapeHtml(filters.search)}" placeholder="Action, person, reference or details"></label>
+        <label class="security-audit-search">Search<input type="search" name="search" value="${escapeHtml(filters.search)}" placeholder="Staff username, parent email, pupil reference or action"></label>
         <div class="security-audit-filter-actions"><button type="submit"${securityAuditData.loading ? ' disabled' : ''}>Load audit log</button><button type="button" id="stopSecurityAudit"${securityAuditData.loading ? '' : ' hidden'}>Stop loading</button><button type="button" id="resetSecurityAuditFilters" class="secondary">Clear filters</button></div>
       </form>
       <p class="status" role="status" data-security-audit-loading>${securityAuditData.loading ? 'Loading the selected audit period…' : securityAuditData.loadedAt ? '' : 'Select a From and To date, then click Load audit log. No audit records have been requested.'}</p>
@@ -24463,6 +24473,11 @@ function renderSecurityAudit() {
       securityAuditData.page = 0;
       updateSecurityAuditTable();
     });
+  });
+  form?.querySelector('[name="actorAccount"]')?.addEventListener('input', event => {
+    securityAuditData.filters.actorAccount = event.currentTarget.value.trim();
+    securityAuditData.page = 0;
+    updateSecurityAuditTable();
   });
   form?.querySelector('[name="search"]')?.addEventListener('input', (event) => {
     securityAuditData.filters.search = event.currentTarget.value;
@@ -24514,7 +24529,10 @@ function renderSecurityAudit() {
       });
       if (activeSection !== 'securityAudit' || securityAuditData !== printState || securityAuditData.complete === false) return;
       const printBody = panelEl.querySelector('[data-security-audit-rows]');
-      if (printBody) printBody.innerHTML = securityAuditRowsHtml(securityAuditFilteredRows());
+      if (printBody) {
+        printBody.innerHTML = securityAuditRowsHtml(securityAuditFilteredRows());
+        printBody.querySelectorAll('details').forEach(item => { item.open = true; });
+      }
       document.body.classList.add('security-audit-print');
       const finishPrint = () => {
         document.body.classList.remove('security-audit-print');

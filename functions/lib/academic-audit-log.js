@@ -93,7 +93,7 @@ export async function loadAcademicAuditLog(env, scope, input = {}, dependencies 
     AuditId:row.AuditId || row.__id, Timestamp:row.Timestamp, Action:row.Action, RecordType:row.RecordType,
     Subject:row.RecordLabel || row.RecordId, EntityId:row.RecordId, StudentRef:row.StudentRef || '',
     BranchId:row.BranchId, SchoolSection:sectionFor(row), Actor:row.Actor || row.ActorUsername,
-    Details:row.Details, Summary:row.Summary
+    Details:row.Details, Summary:row.Summary, Changes:row.Changes
   })));
   const last = page.at(-1);
   return {ok:true, academicAudit:{rows, from:period.from, to:period.to, scanned:page.length,

@@ -26,6 +26,7 @@ import { handleDiary } from './academic-diary.js';
 import { listActiveSubmissionDeadlines, SUBMISSION_TYPES, commitAcademicSubmission, submissionSettings, submissionPaymentAction, scorebookButtonCharge } from './academic-submissions.js';
 import { checkClassroomRemovals } from './academic-classroom-removal.js';
 import { appendAcademicPlacementGuards, academicPlacementGuardWrites } from './academic-placement-guards.js';
+import { studentProfileAuditWrite } from './student-profile-audit.js';
 import { academicAttendanceId, findExistingAttendance, attendanceCorrectionMatches } from './academic-attendance-identity.js';
 import { isAcademicArmTransfer, preserveAcademicArmSubjects, planAcademicArmDataTransfer } from './academic-arm-transfer.js';
 import { academicCarriedScoreSnapshot } from './academic-carried-score-review.js';
@@ -1984,18 +1985,24 @@ function writePrecondition(existing, revisionToken) {
   return { updateTime: expected };
 }
 
-function auditWrite(user, action, type, record, details = '', summary = '') {
+function auditWrite(user, action, type, record, details = '', summary = '', comparison = null) {
   const id = `ACADEMIC-${Date.now()}-${globalThis.crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   return {
     collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.audit,
     documentId: id,
     exists: false,
+    ...(comparison ? {restoreJsonTypes:true} : {}),
     data: {
       AuditId: id, Timestamp: nowIso(), Action: clean(action).toUpperCase(), RecordType: type,
-      RecordId: recordId(record), BranchId: record.BranchId, SchoolSection: record.SchoolSection,
+      RecordId: recordId(record), BranchId: clean(record.BranchId), SchoolSection: clean(record.SchoolSection),
       StudentRef: clean(record.StudentRef), RecordLabel: clean(record.StudentName || record.Name),
       SessionId: clean(record.SessionId), TermId: clean(record.TermId),
       Actor: actorName(user), ActorUsername: actorUsername(user), ActorRole: clean(user.role || user.Role),
+      ...(comparison ? {Changes:comparison.fields.flatMap(Field => {
+        const Before = comparison.before?.[Field] ?? null, After = comparison.after?.[Field] ?? null;
+        return JSON.stringify(Before) === JSON.stringify(After) ? []
+          : [{StudentRef:clean(record.StudentRef), Record:recordId(record), Field, Before, After}];
+      })} : {}),
       Details: clean(details).slice(0, 1000),
       ...(summary ? { Summary: clean(summary).slice(0, 700) } : {})
     }
@@ -2647,7 +2654,10 @@ export async function saveAcademicManagementRecord(env, user = {}, input = {}) {
     writes.push(...await academicCbtRetentionActivationWrites(record, existing,
       state.terms.map(row => ({ ...row, SchoolSection: effectiveAcademicSection(row, scope) })), actorName(user), timestamp));
   }
-  writes.push(auditWrite(user, existing ? 'UPDATE' : 'CREATE', type, record, clean(record.Name || record.StudentRef || record.TeacherUsername)));
+  writes.push(auditWrite(user, existing ? 'UPDATE' : 'CREATE', type, record, clean(record.Name || record.StudentRef || record.TeacherUsername), '', {
+    before:existing, after:record, fields:['Name','Code','ClassId','ArmId','SubjectId','SubjectIds','DepartmentId',
+      'TeacherUsername','FormTeacherUsername','AssistantTeacherUsername','Status','StartDate','EndDate','SortOrder']
+  }));
   if (type === 'studentmembership' && !existing) {
     writes.push(movementWrite(user, academicMovementForState(state, input, scope, null, record)));
   }
@@ -4829,6 +4839,8 @@ export async function saveStudentProfileAcademicPlacement(env, user, before, aft
   profileWrite.updateTime = before.__updateTime;
   const writes = plan.writes.filter(write => write.collectionPath !== before.__scopePath || write.documentId !== before.__id);
   writes.push(profileWrite);
+  const profileAudit = studentProfileAuditWrite(before, {...before,...profileWrite.data}, user);
+  if (profileAudit) writes.push(profileAudit);
   if (!plan.pendingApproval) {
     appendAcademicPlacementGuards(writes, state, scope);
     // The profile can acquire a placement that its retained membership already
@@ -6084,7 +6096,8 @@ export async function saveAcademicStudentAttendance(env, user = {}, input = {}) 
       ...record, ...(existing ? { CorrectedAt: timestamp, CorrectedBy: actorName(user), CorrectionReason: correctionReason } : {})
     }), ...writePrecondition(existing, existing ? input.RevisionTokens?.[attendanceId] || existing.__updateTime : '') });
     writes.push(auditWrite(user, existing ? 'CORRECT' : 'MARK', 'studentAttendance', record,
-      existing ? `${existing.Status} -> ${record.Status}: ${correctionReason}` : record.Status));
+      existing ? `${existing.Status} -> ${record.Status}: ${correctionReason}` : record.Status, '',
+      {before:existing, after:record, fields:['Status','MinutesLate','Note']}));
     if (lower(record.Status) === 'absent') absentRecords.push(record);
     if (existing) corrected += 1; else created += 1;
   }
@@ -6146,7 +6159,9 @@ export async function decideAcademicAttendanceCorrection(env, user = {}, input =
         UpdatedAt: timestamp, UpdatedBy: actorName(user) }), updateTime: existing.__updateTime
     });
   }
-  writes.push(auditWrite(user, decision === 'Approved' ? 'APPROVE_CORRECTION' : 'REJECT_CORRECTION', 'studentAttendance', decided, reason));
+  writes.push(auditWrite(user, decision === 'Approved' ? 'APPROVE_CORRECTION' : 'REJECT_CORRECTION', 'studentAttendance', decided, reason, '',
+    decision === 'Approved' ? {before:existing, after:writes[1].data, fields:['Status','MinutesLate','Note']}
+      : {before:correction, after:decided, fields:['Status']}));
   await commitAcademicBatch(env, writes, 'The attendance correction changed while it was being decided. Reload and try again.');
   let absenceNotifications = 0;
   if (decision === 'Approved' && lower(correction.ProposedStatus) === 'absent') {
@@ -6544,6 +6559,44 @@ function academicScoreCells(componentScores = []) {
   });
 }
 
+// Capture only assessment values. A row save, lock or submit alone does not
+// establish that the actor entered every mark on that pupil's record.
+export function academicMarkChanges(previous, record, oldComponents = [], newComponents = oldComponents) {
+  function values(row, components) {
+    const names = new Map(components.map(c => [c.Id, c.Name || c.Id]));
+    return new Map(academicScoreCells(row?.ComponentScores).map(cell => {
+      const field = [names.get(cell.ComponentId) || cell.ComponentId, cell.PartId].filter(Boolean).join(' / ');
+      const state = cell.State || (cell.RawScore != null && cell.RawScore !== '' ? 'Numeric' : 'Missing');
+      return [field, state === 'Numeric' ? Number(cell.RawScore) : state];
+    }));
+  }
+  const before = values(previous, oldComponents), after = values(record, newComponents);
+  const changes = [];
+  for (const field of new Set([...before.keys(), ...after.keys()])) {
+    const earlier = before.get(field) ?? 'Missing';
+    const current = after.get(field) ?? 'Missing';
+    if (earlier !== current) changes.push({
+      StudentRef: record?.StudentRef || previous.StudentRef,
+      Field: field, Before: earlier, After: current
+    });
+  }
+  return changes;
+}
+
+export function appendMarkHistory(writes, user, action, sheet, pairs, oldComponents = sheet.AssessmentComponents) {
+  const changes = pairs.flatMap(({ previous, record }) => academicMarkChanges(previous, record, oldComponents, sheet.AssessmentComponents));
+  for (let offset = 0; offset < changes.length; offset += 150) {
+    const entry = auditWrite(user, action, 'scoreSheet', sheet, 'Pupil mark changes');
+    entry.restoreJsonTypes = true;
+    Object.assign(entry.data, {
+      ClassId: clean(sheet.ClassId), ArmId: clean(sheet.ArmId), SubjectId: clean(sheet.SubjectId),
+      RecordLabel: [sheet.ClassId, sheet.ArmId, sheet.SubjectId].filter(Boolean).join(' · '),
+      Changes: changes.slice(offset, offset + 150)
+    });
+    writes.push(entry);
+  }
+}
+
 export function academicLockedScoreCellIds(score = {}) {
   if (Array.isArray(score.LockedScoreCellIds)) {
     return [...new Set(score.LockedScoreCellIds.map(clean).filter(Boolean))];
@@ -6719,6 +6772,7 @@ export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
     documentId: SheetId, data: withoutMetadata(sheet), ...writePrecondition(existing, input.SheetRevisionToken)
   });
   writes.push(auditWrite(user, 'SAVE_DRAFT', 'scoreSheet', sheet, `${updatedScores.length} student score${updatedScores.length === 1 ? '' : 's'}`));
+  appendMarkHistory(writes, user, 'ENTER_SCORE_CHANGES', sheet, updatedScores);
   const corrected = updatedScores.filter(item => item.corrections.length);
   // Structured audit chunks retain complete before/after evidence without
   // exceeding Firestore's 500-write transaction limit for a 200-student save.
@@ -7009,7 +7063,7 @@ export async function changeAcademicScoreSheetStatus(env, user = {}, input = {},
   const statusWrites = [
     { collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSheets, documentId: record.SheetId,
       data: withoutMetadata(record), ...writePrecondition(existing, input.RevisionToken || input.SheetRevisionToken) },
-    auditWrite(user, eventName.toUpperCase(), 'scoreSheet', record, reason || `${current} -> ${target}; ${completion?.CompleteCount || 0} complete, ${completion?.PendingStudentRefs.length || 0} pending`)
+    auditWrite(user, eventName.toUpperCase(), 'scoreSheet', record, reason || `${current} -> ${target}; ${completion?.CompleteCount || 0} complete, ${completion?.PendingStudentRefs.length || 0} pending`, '', {before:existing, after:record, fields:['Status']})
   ];
   if (target === 'Submitted') await commitAcademicSubmission(env, context, user, input, 'scorebook', statusWrites);
   else await commitAcademicBatch(env, statusWrites, 'The score sheet changed while its status was being updated. Reload and try again.');
@@ -7217,6 +7271,7 @@ async function reviewedAcademicScoreLayout(env, user, input, restore, commit) {
   writes.push(...academicScoreMembershipGuards(state,records),
     {collectionPath:ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSheets,documentId:sheet.SheetId,data:withoutMetadata(sheet),...writePrecondition(existing,existing.__updateTime)},
     auditWrite(user,action,'scoreSheet',sheet,reason+' | '+copyId+(recoverEarlier?' | recover prior CA2 marks':'')));
+  appendMarkHistory(writes, user, action, sheet, plan.map(({previous}, i) => ({previous, record:records[i]})), current.Components);
   await commitAcademicBatch(env,writes,'The sheet changed while saving. Review it again.',{allowLargeAtomicBatch:true});
   return {ok:true,refreshAcademicManagement:true,message:restore ? 'The reviewed scores and previous layout were restored.' : 'The reviewed layout was applied. The previous scores are available under Recover preserved scores.'};
 }
@@ -7292,6 +7347,7 @@ export async function applyActiveAcademicScoreLayout(env, user = {}, input = {})
     sheet,
     `${previousRevisionId} -> ${activeScheme.RevisionId}; ${migratedScores.length} student score record${migratedScores.length === 1 ? '' : 's'}`
   ));
+  appendMarkHistory(writes, user, 'MIGRATE_SCORE_CHANGES', sheet, migratedScores, context.snapshotScheme.Components);
   await commitAcademicBatch(env, writes, 'The score sheet changed while the active assessment layout was being applied. Reload and try again.');
   return {
     ok: true,
@@ -8417,6 +8473,7 @@ export async function importAcademicScores(env, user = {}, input = {}) {
   writes.push({ collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.scoreImports, documentId: ImportId,
     data: withoutMetadata(importRecord), exists: false });
   writes.push(auditWrite(user, 'IMPORT', 'scoreSheet', sheet, `${valid.length} imported; ${preview.InvalidRows} rejected; ${mode}`));
+  appendMarkHistory(writes, user, 'IMPORT_SCORE_CHANGES', sheet, importedScores);
   await commitAcademicBatch(env, writes, 'The score sheet changed while the spreadsheet was being imported. Preview the file again.');
   return {
     ok: true,
@@ -8469,6 +8526,7 @@ export async function rollbackAcademicScoreImport(env, user = {}, input = {}) {
   writes.push({ collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.scoreImports, documentId: importRecord.ImportId,
     data: withoutMetadata(rolledBack), ...writePrecondition(importRecord, input.RevisionToken) });
   writes.push(auditWrite(user, 'ROLLBACK_IMPORT', 'scoreSheet', sheet, reason));
+  appendMarkHistory(writes, user, 'ROLLBACK_SCORE_CHANGES', sheet, currentScores.map(previous => ({previous, record:previousById.get(previous.ScoreId)?.Data})));
   await commitAcademicBatch(env, writes, 'The score import changed while it was being rolled back. Reload and try again.');
   return {
     ok: true,
@@ -9097,6 +9155,7 @@ async function syncAcademicCbtScoresAttempt(env, user = {}, input = {}) {
   });
   writes.push(auditWrite(user, 'SYNC_CBT_SCORES', 'scoreSyncBatch', syncRecord,
     `${sourceType}; ${updatedScores.length} students; ${syncRecord.AbsentCount} absent; ${rejectedScores.length} rejected`));
+  if (updatedScores.length) appendMarkHistory(writes, user, 'SYNC_SCORE_CHANGES', sheet, updatedScores);
   const message = `${updatedScores.length} approved CBT score${updatedScores.length === 1 ? '' : 's'} synchronized into the Draft scorebook.`
     + (conversion ? ' Grade 9 French CA1 marks converted from /10 to /100 during upload; original marks and answers are preserved.' : '')
     + (rejectedScores.length ? ` ${rejectedScores.length} student result(s) rejected separately; their saved marks and local answers are unchanged.` : '');

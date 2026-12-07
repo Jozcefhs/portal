@@ -24,7 +24,7 @@ import {
   putStoredDocument,
   resolveDocumentStorage
 } from '../lib/document-storage.js';
-import { readParentSession, verifyStoredParentPassword } from '../lib/parent-auth.js';
+import { auditVerifiedParent, readParentSession, verifyStoredParentPassword } from '../lib/parent-auth.js';
 import {
   beginIdempotentRequest,
   completeIdempotentRequest,
@@ -648,6 +648,7 @@ export async function onRequestPost(context) {
         message: 'No student or application matched that email and verification code, parent login code, or password.'
       }, { status: 404 });
     }
+    auditVerifiedParent(context, email, firestoreApp.BranchId);
     const targetCollection = uploadTargetCollection(firestoreApp);
     if (targetCollection === 'applications' && firestoreApp.AdmissionDetailsRemovedAt) {
       throw uploadError('This application is retained as admission history. Contact the school before uploading replacement documents.', 409, 'ADMISSION_HISTORY_READ_ONLY');

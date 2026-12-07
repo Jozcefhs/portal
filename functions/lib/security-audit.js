@@ -10,6 +10,8 @@ const lower = (value) => clean(value).toLowerCase();
 const AUDIT_SOURCES = Object.freeze([
   Object.freeze({ collection: SECURITY_AUDIT_COLLECTION, module: '' }),
   Object.freeze({ collection: 'staffSecurityAudit', module: 'Identity & access' }),
+  Object.freeze({ collection: 'portalCbtAudit', module: 'Online CBT' }),
+  Object.freeze({ collection: 'academicManagementAudit', module: 'Academic management' }),
   Object.freeze({ collection: 'staffRecordsAudit', module: 'Records centre' }),
   Object.freeze({ collection: 'hrAudit', module: 'Human Resources' }),
   Object.freeze({ collection: 'accountingAudit', module: 'Finance & accounting' }),
@@ -473,10 +475,12 @@ export async function persistRequestSecurityAudit({ env, request, prepared, resp
     && ['/api/staff-notifications', '/api/parent-dashboard'].includes(lower(prepared.pathname))
     && ['ARCHIVE NOTIFICATION', 'RESTORE NOTIFICATION'].includes(titleWords(effectivePrepared.action))) return null;
   if (!shouldPersistSecurityAudit(effectivePrepared, null, status) && !['failed','denied'].includes(lower(authoritativeOutcome))) return null;
-  const actor = authoritativeActor || await readStaffSession(env, request).catch(() => null);
+  const parentRoute = ['/api/parent-dashboard', '/api/init-payment', '/api/upload-document'].includes(prepared.pathname);
+  const actor = authoritativeActor || (parentRoute ? null : await readStaffSession(env, request).catch(() => null));
   const outcome = status >= 400 ? securityAuditOutcome(status) : authoritativeOutcome || securityAuditOutcome(status);
   const headerBranch = clean(prepared.requestedBranchId);
-  const branchId = clean(actor?.branchId || (headerBranch && lower(headerBranch) !== 'all' ? headerBranch : '') || prepared.branchId || 'main');
+  const branchId = actor?.role === 'Parent' ? clean(actor.branchId) || 'organisation-wide'
+    : clean(actor?.branchId || (headerBranch && lower(headerBranch) !== 'all' ? headerBranch : '') || prepared.branchId || 'main');
   return writeSecurityAudit(env, {
     timestamp: new Date().toISOString(),
     requestId,
@@ -528,6 +532,7 @@ export function normalizedLegacyAudit(row, source) {
     Timestamp: clean(row.Timestamp || row.CreatedAt || row.UpdatedAt),
     Action: explicitAuditAction(row.Action, row.EntityType || row.RecordType, module, row.Route),
     OriginalAction: clean(row.Action),
+    SchoolSection: clean(row.SchoolSection),
     Module: module,
     Outcome: clean(row.Outcome || (status ? securityAuditOutcome(status) : 'Success')),
     HttpStatus: status,
@@ -538,7 +543,7 @@ export function normalizedLegacyAudit(row, source) {
     ActorUsername: actorUsername,
     ActorRole: clean(row.ActorRole || row.UserRole || row.Role),
     ActivityClass: clean(row.ActivityClass),
-    Subject: clean(row.Subject || row.Username || row.Reference || row.EntityId || row.RecordId),
+    Subject: clean(row.Subject || row.Username || row.Reference || row.RecordLabel || row.EntityId || row.RecordId),
     EntityType: clean(row.EntityType || row.RecordType),
     EntityId: clean(row.EntityId || row.RecordId || row.Reference || row.CorrespondenceId),
     BranchId: clean(row.BranchId || 'main'),
@@ -548,6 +553,7 @@ export function normalizedLegacyAudit(row, source) {
     DurationMs: Math.max(0, Number(row.DurationMs || 0) || 0),
     Details: clean(row.Details || row.Query || row.DeliveryStatus),
     ActionContext: clean(row.ActionContext),
+    ...(Array.isArray(row.Changes) ? { Changes: row.Changes.filter(c => c && typeof c.Field === 'string' && Object.hasOwn(c, 'Before') && Object.hasOwn(c, 'After')) } : {}),
     SourceCollection: source.collection
   };
   normalized.Summary = clean(row.Summary);

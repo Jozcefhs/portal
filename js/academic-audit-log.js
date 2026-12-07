@@ -1,4 +1,11 @@
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+function changeHistoryTable(changes = []) {
+  if (!changes.length) return '';
+  return `<details><summary>View ${changes.length} field change${changes.length === 1 ? '' : 's'}</summary>
+    <table class="admin-table"><thead><tr><th>Pupil or record</th><th>Field</th><th>Earlier saved value</th><th>New saved value</th></tr></thead>
+    <tbody>${changes.map(c => `<tr><td>${escape(c.StudentRef || c.Record)}</td><td>${escape(c.Field)}</td><td>${escape(c.Before ?? 'Missing')}</td><td>${escape(c.After ?? 'Missing')}</td></tr>`).join('')}</tbody></table></details>`;
+}
+
 const snapshots = new Map();
 const time = value => { const date = new Date(value); return Number.isFinite(date.getTime())
   ? `${new Intl.DateTimeFormat('en-GB', {timeZone:'Africa/Lagos',dateStyle:'medium',timeStyle:'medium'}).format(date)} WAT` : String(value || ''); };
@@ -27,7 +34,7 @@ export function mountAcademicAuditLog(root, {scopeKey, request, isCurrent = () =
         ${page.rows.map(row => `<tr data-audit-row><td>${escape(time(row.Timestamp))}</td><td class="security-audit-description"><strong>${escape(String(row.Action || '').replace(/_/g,' '))}</strong></td>
           <td>${escape(row.SubjectDisplay || 'Academic record')}${row.StudentRef ? `<small>${escape(row.StudentRef)}</small>` : ''}</td>
           <td>${escape(row.Actor || 'System')}</td><td class="module-audit-details">${escape(row.SummaryDisplay || row.DetailsDisplay || '')}
-          ${row.SummaryDisplay && row.DetailsDisplay ? `<details><summary>More details</summary><p>${escape(row.DetailsDisplay)}</p></details>` : ''}</td></tr>`).join('') || '<tr><td colspan="5">No matching changes on this page. If available, use Next page to continue within the selected dates.</td></tr>'}
+          ${changeHistoryTable(row.Changes)}${row.SummaryDisplay && row.DetailsDisplay ? `<details><summary>More details</summary><p>${escape(row.DetailsDisplay)}</p></details>` : ''}</td></tr>`).join('') || '<tr><td colspan="5">No matching changes on this page. If available, use Next page to continue within the selected dates.</td></tr>'}
       </tbody></table></div>
       <div class="security-audit-actions security-audit-pagination"><button type="button" class="secondary" data-audit-prev${loading || state.page===0 ? ' disabled' : ''}>Previous page</button>
       <span>Page ${state.page+1}</span><button type="button" class="secondary" data-audit-next${loading || !page.nextCursor ? ' disabled' : ''}>Next page</button></div>` : ''}</section>`;

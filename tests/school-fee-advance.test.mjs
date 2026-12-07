@@ -1,3 +1,4 @@
+import {auditVerifiedParent} from '../functions/lib/parent-auth.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -127,7 +128,7 @@ test('checkout accepts advances above all balances through both payment routes a
     const handler = vm.runInNewContext(`${source.replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/\bexport\s+/g, '')}\n;onRequestPost`, {
       Response, URL, Date, crypto, SCHOOL_FEES_ADVANCE_CODE, SCHOOL_FEES_ADVANCE_TYPE, schoolFeeAdvanceItem,
       SCHOOL_FEES_TOTAL_CODE: 'SCHOOL_FEES_TOTAL', normalizePublicPaymentMethod, withPaystackBranchRouting,
-      readJsonBody: request => request.json(), readParentSession: async () => ({ email: 'parent@example.org' }),
+      readJsonBody: request => request.json(), auditVerifiedParent, readParentSession: async () => ({ email: 'parent@example.org' }),
       verifyTurnstile: async () => {}, requireFirestoreEnv: () => {},
       getPayableFees: async (_env, body) => { calls.lookup.push(body); return { ok: true, account, fees: [], schoolFeeBreakdown: [] }; },
       beginIdempotentRequest: async () => ({ owner: true }), completeIdempotentRequest: async () => {}, failIdempotentRequest: async () => {},

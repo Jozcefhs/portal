@@ -80,7 +80,17 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
   const write = (collectionPath, documentId, data, before) => ({ collectionPath, documentId,
     data: [CBT.tests, CBT.candidates].includes(collectionPath) ? encodeExamRecord(data) : fields(data), ...condition(before) });
   const audit = (action, test, reference = '') => ({ collectionPath: CBT.audit, documentId: crypto.randomUUID(), exists: false,
-    data: { ...test.Scope, TestId: test.TestId, Action: action, Reference: reference, Actor: actorName(user || {}), At: iso(clock()) } });
+    data: { ...test.Scope, TestId: test.TestId, Action: action, Reference: reference, Actor: actorName(user || {}), ActorUsername: user?.username || '', Timestamp: iso(clock()), At: iso(clock()), SourcePlatform: 'Web' } });
+  function candidateAudit(action, test, candidate, changes = []) {
+    const entry = audit(action, test, candidate.Reference);
+    entry.restoreJsonTypes = true;
+    Object.assign(entry.data, {
+      AuditId: entry.documentId, Timestamp: entry.data.At, Actor: candidate.DisplayName || candidate.Reference,
+      ActorUsername: candidate.Reference, ActorRole: test.Audience === 'student' ? 'Student' : 'Candidate',
+      Subject: test.Title, Module: 'Online CBT', Changes: changes, SourcePlatform: 'Web'
+    });
+    return entry;
+  }
   async function retry(task) {
     for (let i = 0; ; i++) {
       try { return await task(); } catch (error) { if (i >= 4 || !conflict(error)) throw error; }
@@ -523,7 +533,7 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
       if (row.Status === 'In progress' && Date.parse(row.LeaseUntil) > clock() && !same) throw fail('This test is open in another browser. Close it and wait one minute before resuming here.', 409);
       const session = same ? oldSession : token();
       const updated = { ...row, ClientId: input.ClientId, SessionHash: await cbtHash(session), SessionExpiresAt: iso(Math.max(Date.parse(test.EndsAt), clock()) + 12 * 3600000), LeaseUntil: iso(clock() + 60000) };
-      await commit(env, [write(CBT.candidates, id, updated, previous)]);
+      await commit(env, [write(CBT.candidates, id, updated, previous), candidateAudit('EXAM SIGN IN', test, updated)]);
       return { ok: true, session, CandidateId: id, attempt: publicAttempt(test, updated, clock()) };
     });
   }
@@ -566,8 +576,26 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
       if (next.Status === 'In progress' && Date.parse(next.LeaseUntil || '') - clock() < 35000) {
         next = { ...next, LeaseUntil: iso(clock() + 60000) };
       }
-      if (next !== row) await commit(env, [write(CBT.candidates, row.CandidateId, next, row),
-        ...(row.Status === 'Ready' && next.Status === 'In progress' ? firstUseWrites(test) : [])]);
+      if (next !== row) {
+        const writes = [write(CBT.candidates, row.CandidateId, next, row)];
+        if (row.Status === 'Ready' && next.Status === 'In progress') writes.push(...firstUseWrites(test));
+        const changes = [];
+        if (next.SaveVersion !== row.SaveVersion) {
+          for (const question of test.Questions) {
+            const field = question.QuestionId, before = row.Answers?.[field] ?? '', after = next.Answers?.[field] ?? '';
+            if (before !== after) changes.push({StudentRef:row.Reference, Field:field, Before:before, After:after});
+          }
+        }
+        if (next.Status !== row.Status) changes.push({StudentRef:row.Reference, Field:'Attempt status', Before:row.Status, After:next.Status});
+        if (changes.length) {
+          const event = candidateAudit('EXAM ' + input.action.toUpperCase(), test, row, changes);
+          if (next.TimedOut && !row.TimedOut) Object.assign(event.data, {
+            Action:'EXAM TIMER SUBMISSION', Actor:'Exam timer', ActorUsername:'system:exam-timer', ActorRole:'System'
+          });
+          writes.push(event);
+        }
+        await commit(env, writes);
+      }
       return { ok: true, attempt: publicAttempt(test, next, clock()) };
     });
   }

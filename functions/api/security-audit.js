@@ -43,6 +43,7 @@ function matchesUser(row, wanted) {
 function filterRows(rows, body) {
   const search = lower(body.search);
   return rows.filter((row) => includesValue(row.Action, body.actionFilter)
+    && (!clean(body.actorAccount) || lower(row.ActorUsername) === lower(body.actorAccount))
     && matchesUser(row, body.user)
     && includesValue(row.Module, body.module)
     && includesValue(row.Outcome, body.outcome)
@@ -52,7 +53,7 @@ function filterRows(rows, body) {
       row.Action, row.Module, row.Actor, row.ActorUsername, row.Subject,
       row.EntityType, row.EntityId, row.BranchId, row.Summary, row.Details, row.Route,
       row.SubjectDisplay, row.EntityDisplay, row.BranchDisplay, row.DetailsDisplay,
-      row.RequestId
+      row.RequestId, ...(row.Changes || []).map(change => change.StudentRef)
     ].some((value) => lower(value).includes(search))));
 }
 
@@ -87,7 +88,9 @@ export async function securityAuditList(env, user, body) {
     const paged = body.paged === true;
     const aggregate = await loadAggregatedSecurityAudit(env, { fromDate, toDate, perSourceLimit: 300,
       paged, batchCursor: body.batchCursor });
-    const visible = await securityAuditDisplayLabels(env, aggregate.rows.filter((row) => branchRecordVisible(row, user)));
+    const visible = await securityAuditDisplayLabels(env, aggregate.rows.filter((row) => branchRecordVisible(row, user)
+      && (!row.SchoolSection && !['academicManagementAudit','portalCbtAudit'].includes(row.SourceCollection) || !user.schoolSectionAccess
+        || lower(user.schoolSectionAccess) === 'all' || lower(user.schoolSectionAccess) === lower(row.SchoolSection))));
     const facets = {
       actions: uniqueOptions(visible, (row) => row.Action),
       users: uniqueOptions(visible.flatMap((row) => [

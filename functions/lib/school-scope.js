@@ -218,7 +218,7 @@ export async function upsertSchoolDocument(env, collection, documentId, data, op
       if (studentStatusChanged(current, copy) || options.applicationStatusUpdate || options.synchronizeStudentStatus) {
         placementGuards = await readStudentPlacementGuards(env, current, copy);
         return saveStudentStatusWithMemberships(env, current, copy, { collectionPath: path, documentId, updateTime: expected,
-          applicationUpdate: options.applicationStatusUpdate, placementGuards,
+          applicationUpdate: options.applicationStatusUpdate, placementGuards, auditWrite:options.auditWrite,
           reconcileMemberships: Boolean(options.synchronizeStudentStatus || options.applicationStatusUpdate) });
       }
       if (!studentProfileHasChanges(current, copy)) return { ...current, __id: documentId, __scopePath: path, __statusUnchanged: true };
@@ -238,6 +238,7 @@ export async function upsertSchoolDocument(env, collection, documentId, data, op
       ? { updateTime: options.updateTime || copy.__updateTime || current.__updateTime }
       : { exists: false }) };
   }
+  if (options.auditWrite) placementGuards.push(options.auditWrite);
   const saved = placementGuards.length
     ? (await batchCommitDocuments(env, [...placementGuards, { collectionPath: path, documentId, literalDocumentId: true,
       data: Object.fromEntries(Object.entries(copy).filter(([key]) => !key.startsWith('__'))),

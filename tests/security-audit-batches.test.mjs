@@ -107,11 +107,11 @@ test('cursor validation rejects cross-project, cross-collection, changed period,
 test('failed sources and stalled cursors never claim completeness', async () => {
   const failed = await auditModule(async () => { throw new Error('offline'); }).loadAggregatedSecurityAudit(env, { ...scope, paged: true });
   assert.equal(failed.done, false);
-  assert.equal(failed.warnings.length, 7);
+  assert.equal(failed.warnings.length, 9);
   const stalled = await auditModule(async () => Array.from({ length: 300 }, () => ({ Timestamp: timestamp })))
     .loadAggregatedSecurityAudit(env, { ...scope, paged: true, perSourceLimit: 300 });
   assert.equal(stalled.done, false);
-  assert.equal(stalled.warnings.length, 7);
+  assert.equal(stalled.warnings.length, 9);
 });
 
 test('paged endpoint retains every batch record past display limits and reapplies branch authorization on continuation', async () => {
@@ -276,4 +276,23 @@ test('table pagination bounds rendering but preserves the full filtered count', 
   assert.equal(rendered[0].AuditId, 250);
   assert.equal(nodes.get('[data-security-audit-count]').textContent, '600 matching actions');
   assert.match(nodes.get('[data-security-audit-page]').textContent, /Page 2 of 3/);
+});
+
+test('exact acting account finds parent actions without including another actor who edited that parent',async()=>{
+  const rows=[
+    {BranchId:'main',ActorUsername:'parent@example.test',Subject:'pupil',AuditId:'parent'},
+    {BranchId:'main',ActorUsername:'admin',Subject:'parent@example.test',AuditId:'admin'},
+    {BranchId:'east',ActorUsername:'parent@example.test',AuditId:'other-branch'},
+    {BranchId:'main',SchoolSection:'secondary',SourceCollection:'academicManagementAudit',ActorUsername:'parent@example.test',AuditId:'other-section'}
+  ];
+  const module=isolated(endpointSource,['onRequestPost'],{
+    requireFirestoreEnv(){}, requireStaffSession:async()=>({role:'Super Admin',branchId:'main',schoolSectionAccess:'Primary'}),
+    branchRecordVisible, readJsonBody:request=>request.json(),
+    securityAuditDisplayLabels:async(_env,list)=>list,
+    loadAggregatedSecurityAudit:async()=>({rows,warnings:[],done:true})
+  });
+  const response=await module.onRequestPost({env,request:new Request('https://school.example/api/security-audit',{
+    method:'POST',body:JSON.stringify({...scope,actorAccount:'Parent@Example.test'})
+  })});
+  assert.equal(response.status,200);assert.deepEqual((await response.json()).rows.map(r=>r.AuditId),['parent']);
 });

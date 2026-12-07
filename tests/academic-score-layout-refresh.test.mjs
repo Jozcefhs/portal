@@ -1,3 +1,4 @@
+import {appendMarkHistory} from '../functions/lib/academic-management.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -164,7 +165,7 @@ function migration({ conflict = false, excessive = false, status = 'Draft' } = {
     academicScoreMembershipGuards: () => [],
     withoutMetadata: row => Object.fromEntries(Object.entries(row).filter(([key]) => !key.startsWith('__'))),
     writePrecondition: (row, revision) => ({ updateTime: revision || row.__updateTime }),
-    auditWrite: (_user, action) => ({ collectionPath: 'audit', documentId: 'event', data: { action } }),
+    appendMarkHistory, auditWrite: (_user, action) => ({ collectionPath: 'audit', documentId: 'event', data: { action } }),
     ACADEMIC_MANAGEMENT_COLLECTIONS: { studentScores: 'scores', scoreSheets: 'sheets' },
     commitAcademicBatch: async (_env, writes) => {
       if (conflict) throw new Error('The score sheet changed; nothing was saved.');

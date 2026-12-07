@@ -1,6 +1,7 @@
 // Cloudflare Pages Function: /api/parent-dashboard
 // Parent-facing dashboard for child activity and wallet restrictions.
 
+import { studentProfileAuditWrite } from '../lib/student-profile-audit.js';
 import { getPayableFees, matchingFullScholarshipFeeItems, calculateDueSchoolFeeCreditAllocations } from './backend.js';
 import { isSchoolFeeAdvance } from '../lib/school-fee-advance.js';
 import { quoteSchoolFeePaymentPlan } from '../lib/school-fee-payment-plans.js';
@@ -26,6 +27,7 @@ import { beginBranchParentOnboarding, requireBranchParentOnboardingClaim } from 
 export { onboardingStatus } from '../lib/parent-onboarding.js';
 import { getWebBranding } from '../lib/web-branding.js';
 import {
+  auditVerifiedParent,
   clearParentSessionCookie,
   createParentSession,
   getParentCredential,
@@ -259,8 +261,12 @@ async function completeParentOnboardingProfile(env, body, request) {
   try {
     // Firestore's version precondition makes simultaneous completions for the
     // same scoped learner record mutually exclusive.
+    const audit = studentProfileAuditWrite(student, updated, {
+      username:'onboarding:' + student.__id, displayName:'Parent onboarding link', role:'Parent onboarding'
+    });
+    if (audit) audit.data.Subject = values.ParentEmail;
     await batchCommitLiteralDocuments(env, [{ collectionPath: student.__scopePath, documentId: student.__id,
-      updateTime: student.__updateTime, updateMask: Object.keys(profilePatch), data: profilePatch }]);
+      updateTime: student.__updateTime, updateMask: Object.keys(profilePatch), data: profilePatch }, ...(audit ? [audit] : [])]);
   } catch (error) {
     if (![409, 412].includes(Number(error?.status))) throw error;
     const conflict = new Error('This student profile was already completed or changed. Contact the school if you still need to update it.');
@@ -2272,7 +2278,7 @@ async function getAcademicResultForPrint(env, body) {
   };
 }
 
-async function updateWalletRestrictions(env, body) {
+async function updateWalletRestrictions(env, body, context) {
   const email = lower(body.email || body.ParentEmail || body.Email);
   requireFirestoreEnv(env);
   const accountRef = clean(body.accountRef || body.AccountRef || body.AdmissionNo);
@@ -2325,12 +2331,24 @@ async function updateWalletRestrictions(env, body) {
     WalletRestrictionUpdatedBy: 'Parent',
     WalletRestrictionUpdatedAt: nowIso()
   };
+  const changes = ['WalletCardStatus', 'WalletTxnLimit', 'WalletDailyLimit', 'WalletPinThreshold']
+    .filter(field => selectedRow[field] !== updates[field])
+    .map(field => ({StudentRef: accountRef, Field: field, Before: selectedRow[field] ?? null, After: updates[field]}));
+  const id = crypto.randomUUID();
+  const auditWrite = {collectionPath: 'platformSecurityAudit', documentId: id, exists: false, restoreJsonTypes: true, data: {
+    AuditId: id, Timestamp: updates.WalletRestrictionUpdatedAt, Actor: email, ActorUsername: email,
+    ActorRole: 'Parent', Module: 'Parent portal', Action: 'Update wallet restrictions', Outcome: 'Success',
+    SourcePlatform: 'Web', BranchId: selectedScope.branchId, SchoolSection: selectedScope.schoolSection,
+    Subject: accountRef, EntityType: 'Student wallet', EntityId: accountRef, Changes: changes,
+    Method: 'POST', Route: '/api/parent-dashboard', HttpStatus: 200
+  }};
   await upsertSchoolDocument(
     env,
     'students',
     safeDocumentId(student.__id || student.AdmissionNo || student.AccountRef),
-    updates
+    updates, {auditWrite, updateTime: selectedRow.__updateTime}
   );
+  (context.data ||= {}).securityAuditHandled = true;
   return { ok: true, message: 'Wallet restrictions saved.' };
 }
 
@@ -2575,6 +2593,7 @@ export async function onRequestPost(context) {
     const body = await readJsonBody(request, { maxBytes: 256 * 1024 });
     const action = clean(body.action || body.Action || 'getDashboard');
     if (lower(action) === 'signout') {
+      auditVerifiedParent(context, (await readParentSession(env, request).catch(() => null))?.email);
       return Response.json({ ok: true, message: 'Signed out.' }, {
         headers: parentResponseHeaders(clearParentSessionCookie())
       });
@@ -2595,6 +2614,7 @@ export async function onRequestPost(context) {
 
     if (action === 'completeParentPasswordSetup') {
       const { credentialEpoch, ...data } = await completeParentPasswordSetup(env, body, request);
+      auditVerifiedParent(context, data.parentEmail);
       const cookie = parentSessionCookie(await createParentSession(env, data.parentEmail, { expectedEpoch: credentialEpoch }));
       return Response.json(data, { headers: parentResponseHeaders(cookie) });
     }
@@ -2605,6 +2625,7 @@ export async function onRequestPost(context) {
     delete body.__parentSessionEmail;
     delete body.__parentAuthenticatedEmail;
     if (session && !suppliedSecret) {
+      auditVerifiedParent(context, session.email);
       body.email = session.email;
       body.__parentSessionEmail = session.email;
     } else if (!suppliedEmail || !suppliedSecret) {
@@ -2615,6 +2636,7 @@ export async function onRequestPost(context) {
     if (!body.__parentSessionEmail && !['getDashboard', 'changeParentPassword'].includes(action)) {
       const sources = await loadParentSources(env, 'identity', body);
       await assertParentAccess(env, sources, suppliedEmail, suppliedSecret, '');
+      auditVerifiedParent(context, suppliedEmail);
       body.__parentAuthenticatedEmail = suppliedEmail;
     }
 
@@ -2622,7 +2644,7 @@ export async function onRequestPost(context) {
     if (action === 'changeParentPassword') {
       data = await changeParentPassword(env, body);
     } else if (action === 'updateWalletRestrictions') {
-      data = await updateWalletRestrictions(env, body);
+      data = await updateWalletRestrictions(env, body, context);
     } else if (action === 'getNotifications') {
       data = await getParentNotifications(env, body);
     } else if (action === 'markAllNotificationsRead') {
@@ -2655,6 +2677,10 @@ export async function onRequestPost(context) {
       data = await getDashboard(env, body);
     }
     const shouldIssueSession = (action === 'getDashboard' || action === 'changeParentPassword') && !data.passwordChangeRequired;
+    if (shouldIssueSession) {
+      auditVerifiedParent(context, data.parentEmail || body.email);
+      if (action === 'getDashboard' && suppliedSecret) context.data.securityAuditAction = 'PARENT SIGN IN';
+    }
     const cookie = shouldIssueSession
       ? parentSessionCookie(await createParentSession(env, data.parentEmail || body.email, action==='getDashboard'?{authenticatedAfter:authenticationStartedAt}:{}))
       : '';

@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { canonicalCatalogueClassName } from '../functions/lib/class-names.js';
 import { withCatalogueClassroom, classReportSeries } from '../functions/lib/branch-class-catalogue.js';
 import { schoolSectionFor } from '../functions/lib/school-scope.js';
+import { studentProfileAuditWrite } from '../functions/lib/student-profile-audit.js';
 
 const source = async file => (await readFile(new URL(`../${file}`, import.meta.url), 'utf8'))
   .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '').replace(/^export /gm, '');
@@ -39,7 +40,7 @@ test('student class edits use the saved pupil branch and section, not the submit
   const existing = { __id: 'pupil', __updateTime: 'v1', AdmissionNo: 'S/001', BranchId: 'garden', SchoolSection: 'primary', ClassName: 'Nursery2', AcademicClassId: 'garden-nursery' };
   const user = { edition: 'school', branchId: 'garden', schoolSectionAccess: 'All', allowedSections: ['students'], username: 'admin' };
   const route = vm.runInNewContext(`${await source('functions/api/staff-students.js')}\nonRequestPost`, {
-    Response, schoolSectionFor, canonicalCatalogueClassName, ...catalogue,
+    Response, schoolSectionFor, canonicalCatalogueClassName, studentProfileAuditWrite, ...catalogue,
     requireFirestoreEnv: () => {}, requireStaffSession: async () => user, readJsonBody: request => request.json(),
     listSchoolCollection: async () => [structuredClone(existing)],
     listCollection: async () => { throw new Error('Unrequested global catalogue'); },

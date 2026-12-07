@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {studentProfileAuditWrite} from '../functions/lib/student-profile-audit.js';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
@@ -209,7 +210,7 @@ test('public onboarding endpoints preserve branch identity through profile save 
     getDocument: f.getDocument, getParentCredential: (_e, email) => f.getDocument(env, 'parentCredentials', email),
     formatPersonName: v => `${v.FirstName} ${v.Surname}`, effectiveBranchProfile: () => ({}),
     batchCommitLiteralDocuments: f.commit,
-    parentSessionCookie: auth.parentSessionCookie,
+    studentProfileAuditWrite, auditVerifiedParent: auth.auditVerifiedParent, parentSessionCookie: auth.parentSessionCookie,
     createParentSession: (e, email, o) => auth.createParentSession(e, email, { ...o, getCredential: () => f.getDocument(e, 'parentCredentials', email) })
   });
   vm.runInContext(source, api);

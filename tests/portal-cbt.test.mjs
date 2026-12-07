@@ -728,3 +728,21 @@ test('uploaded answer register lists only matching authorised remote sittings wi
   f.put('academicCbtTests','uploaded-cbt',{...f.sourceRecord,CloudPaperRemovedAt:'2026-11-03T00:00:00Z'});
   assert.equal((await f.service.uploadedResults(f.input)).tests.length,2);
 });
+
+test('candidate saves retain previous answers and a timed submission is attributed to the timer', async () => {
+  const f=fixture(), scheduled=await f.ready(), login=await f.login(scheduled);
+  await f.action(login,'start');
+  await f.action(login,'save',{SaveVersion:1,Answers:{Q1:'B'}});
+  await f.action(login,'save',{SaveVersion:2,Answers:{Q1:'A'}});
+  const events=()=>f.events.filter(w=>w.collectionPath==='portalCbtAudit').map(w=>w.data);
+  const last=events().at(-1);
+  assert.equal(last.ActorUsername,scheduled.card.Reference);
+  assert.deepEqual(last.Changes,[{StudentRef:scheduled.card.Reference,Field:'Q1',Before:'B',After:'A'}]);
+  const count=events().length;
+  await f.action(login,'save',{SaveVersion:2,Answers:{Q1:'A'}});
+  assert.equal(events().length,count);
+  f.advance(31*60000);
+  await f.action(login,'session');
+  assert.equal(events().at(-1).ActorUsername,'system:exam-timer');
+  assert.equal(events().at(-1).Changes[0].After,'Submitted');
+});

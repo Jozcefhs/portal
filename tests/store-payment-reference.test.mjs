@@ -1,3 +1,4 @@
+import {auditVerifiedParent} from '../functions/lib/parent-auth.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -133,7 +134,7 @@ function checkoutHarness({ paymentMethod = 'paystack', replay = null, documents 
     Response, URL, Date, normalizeClassKey, normalizePublicPaymentMethod, withPaystackBranchRouting,
     SCHOOL_FEES_TOTAL_CODE: 'SCHOOL_FEES_TOTAL', SCHOOL_FEES_ADVANCE_CODE, SCHOOL_FEES_ADVANCE_TYPE, schoolFeeAdvanceItem,
     readJsonBody: request => request.json(),
-    readParentSession: async () => ({ email: 'parent@example.org' }),
+    auditVerifiedParent, readParentSession: async () => ({ email: 'parent@example.org' }),
     verifyTurnstile: async () => {}, requireFirestoreEnv: () => {},
     getPayableFees: async () => ({ ok: true, account, fees: [] }),
     resolveSchoolStoreStock: async () => ({ __id: 'Bookstore-BOOK1', ItemCode: 'BOOK1', ItemName: 'Demo book', StoreType: 'Bookstore', BranchId: branchId, Price: 5500, Quantity: 10, Active: 'YES' }),

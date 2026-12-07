@@ -1,3 +1,4 @@
+import {auditVerifiedParent} from '../functions/lib/parent-auth.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -38,7 +39,7 @@ function checkout({ rule = makeRule(), paymentMethod = 'paystack', amount = 1500
     Response, URL, Date, quoteSchoolFeePaymentPlan, normalizePublicPaymentMethod, withPaystackBranchRouting,
     SCHOOL_FEES_ADVANCE_CODE, SCHOOL_FEES_ADVANCE_TYPE, schoolFeeAdvanceItem,
     SCHOOL_FEES_TOTAL_CODE: 'SCHOOL_FEES_TOTAL', readJsonBody: request => request.json(),
-    readParentSession: async () => ({ email: 'parent@example.org' }), verifyTurnstile: async () => {}, requireFirestoreEnv: () => {},
+    auditVerifiedParent, readParentSession: async () => ({ email: 'parent@example.org' }), verifyTurnstile: async () => {}, requireFirestoreEnv: () => {},
     getPayableFees: async (_env, input) => {
       calls.fees.push(input);
       return { ok: true, account, fees: items, schoolFeeBreakdown: items, ...(suppliedQuote ? { schoolFeePaymentPlan: plan } : {}) };

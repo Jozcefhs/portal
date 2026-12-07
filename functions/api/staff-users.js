@@ -190,19 +190,39 @@ function publicUser(row, edition = 'school', featureFlags = null, profile = {}) 
   };
 }
 
-async function audit(env, actor, action, username, details = '', branchId = '') {
+function staffAuditWrite(actor, action, username, details = '', branchId = '', changes = []) {
   const id = `STAFF-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
-  await upsertDocument(env, 'staffSecurityAudit', id, {
+  return {collectionPath: 'staffSecurityAudit', documentId: id, exists: false, restoreJsonTypes: true, data: {
     AuditId: id,
     Timestamp: nowIso(),
     Action: action,
     Username: username,
     Details: clean(details),
     Actor: actor.displayName || actor.username,
-    ActorUsername: actor.username,
+    ActorUsername: actor.username, ActorRole: actor.role || '', Changes: changes,
     BranchId: clean(branchId || actorBranchScope(actor)) || 'main',
     SourcePlatform: 'Web'
+  }};
+}
+
+async function audit(env, actor, action, username, details = '', branchId = '') {
+  const entry = staffAuditWrite(actor, action, username, details, branchId);
+  await upsertDocument(env, entry.collectionPath, entry.documentId, entry.data);
+}
+
+export function accountValueAudit(actor, before, after, passwordChanged = false) {
+  // Include only reviewable account settings. Authentication material is never copied.
+  const fields = ['DisplayName','FirstName','MiddleName','Surname','RecoveryEmail','Role','Department',
+    'BranchId','BranchIds','SchoolSectionAccess','ApprovalEnabled','ApprovalMaxAmount','ApprovalAccounts',
+    'BiometricLookupEnabled','RequisitionEditEnabled','TabAccess','Active','MustChangePassword'];
+  const record = after || before;
+  const changes = fields.flatMap(Field => {
+    const Before = before?.[Field] ?? null, After = after?.[Field] ?? null;
+    return JSON.stringify(Before) === JSON.stringify(After) ? [] : [{Record: record.Username, Field, Before, After}];
   });
+  const entry = staffAuditWrite(actor, !after ? 'DELETE USER' : before ? 'UPDATE USER' : 'CREATE USER',
+    record.Username, passwordChanged ? 'Password changed' : '', record.BranchId, changes);
+  return entry;
 }
 
 function ensureSuperAdmin(actor) {
@@ -343,9 +363,9 @@ async function saveUser(env, actor, body) {
   const permissionAudit = requisitionEditPermissionAuditWrite(existing || {}, payload, actor);
   await commitStaffAccountChanges(env, state, [
     staffAccountWrite(existing, username, payload),
+    accountValueAudit(actor, existing, payload, Boolean(password)),
     ...(permissionAudit ? [permissionAudit] : [])
   ]);
-  await audit(env, actor, existing ? 'UPDATE USER' : 'CREATE USER', username, `${role}${department ? ` | ${department}` : ''}`, branchId);
   return { ok: true, message: existing ? 'Staff account updated.' : 'Staff account created.', user: publicUser(payload, edition, actor.featureFlags, profile || {}) };
 }
 
@@ -460,7 +480,7 @@ async function importUsers(env, actor, body) {
       const write = staffAccountWrite(existing, username, payload);
       const permissionAudit = requisitionEditPermissionAuditWrite(existing || {}, payload, actor);
       writes.push(write);
-      writeGroups.push([write, ...(permissionAudit ? [permissionAudit] : [])]);
+      writeGroups.push([write, accountValueAudit(actor, existing, payload, Boolean(password)), ...(permissionAudit ? [permissionAudit] : [])]);
       if (!existing) identityRows.push({ ...payload, __id: id });
     } catch (error) {
       failures.push({ row: index + 2, username: clean(users[index]?.Username), message: error.message || String(error) });
@@ -507,8 +527,7 @@ async function deleteUser(env, actor, body) {
     const err = new Error('At least one active Super Admin must remain.'); err.status = 409; throw err;
   }
   await commitStaffAccountChanges(env, state, [{ collectionPath: 'staffUsers',
-    documentId: existing.__id || safeId(username), operation: 'delete', ...staffAccountCondition(existing) }]);
-  await audit(env, actor, 'DELETE USER', username, clean(existing.Role), clean(existing.BranchId || 'main'));
+    documentId: existing.__id || safeId(username), operation: 'delete', ...staffAccountCondition(existing) }, accountValueAudit(actor, existing, null)]);
   return { ok: true, message: 'Staff account deleted.' };
 }
 

@@ -293,6 +293,12 @@ export async function readParentPasswordSetupToken(env, token) {
   return email && admissionNo ? { ...payload, email, admissionNo } : null;
 }
 
+export function auditVerifiedParent(context, email, branchId = '') {
+  if (email) (context.data ||= {}).securityAuditActor = {
+    username: lower(email), displayName: lower(email), role: 'Parent', branchId: clean(branchId)
+  };
+}
+
 export async function readParentSession(env, request, options = {}) {
   const payload = await verifiedSignedPayload(env, cookieValue(request, SESSION_COOKIE));
   if (!payload || payload.purpose !== 'parent-session') return null;

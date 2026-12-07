@@ -1,3 +1,4 @@
+import { studentProfileAuditWrite } from '../lib/student-profile-audit.js';
 import { modulePermissionRole } from '../lib/module-authority.js';
 import { batchCommitDocuments, requireFirestoreEnv } from '../lib/firestore.js';
 import { requireStaffSession } from '../lib/staff-auth.js';
@@ -227,7 +228,7 @@ export async function onRequestPost(context) {
       ? await saveStudentProfileAcademicPlacement(env, academicWebActor(user), existing, updated, body.RevisionToken)
       : null;
     const saved = placement?.student || await upsertSchoolDocument(env, 'students', documentId, updated,
-      existing.__updateTime ? { updateTime: existing.__updateTime } : {});
+      {updateTime:existing.__updateTime, auditWrite:studentProfileAuditWrite(existing, updated, user)});
     let loginStatus = null;
     if (studentPassword) {
       loginStatus = await saveStudentLoginPassword(

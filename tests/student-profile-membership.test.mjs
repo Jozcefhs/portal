@@ -1,3 +1,4 @@
+import {studentProfileAuditWrite} from '../functions/lib/student-profile-audit.js';
 import * as placementGuards from '../functions/lib/academic-placement-guards.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -60,9 +61,9 @@ function harness({ user = actor, assessed = true, members = [member] } = {}) {
   };
   const commits = [], directWrites = [];
   let revision = 1;
-  const keyFor = path => path === profile.__scopePath ? 'profiles' : Object.keys(management.ACADEMIC_MANAGEMENT_COLLECTIONS).find(key => management.ACADEMIC_MANAGEMENT_COLLECTIONS[key] === path);
-  const idOf = row => row.__id || row.RecordId || row.MembershipId || row.ResultId || row.MovementId || row.ScoreId || row.SheetId;
-  const context = vm.createContext({ ...placementGuards, ...management, ...results, ...studentStatus, ...armTransfer, crypto: webcrypto, TextEncoder, TextDecoder,
+  const keyFor = path => path === 'platformSecurityAudit' ? 'userActivity' : path === profile.__scopePath ? 'profiles' : Object.keys(management.ACADEMIC_MANAGEMENT_COLLECTIONS).find(key => management.ACADEMIC_MANAGEMENT_COLLECTIONS[key] === path);
+  const idOf = row => row.__id || row.AuditId || row.RecordId || row.MembershipId || row.ResultId || row.MovementId || row.ScoreId || row.SheetId;
+  const context = vm.createContext({ studentProfileAuditWrite, ...placementGuards, ...management, ...results, ...studentStatus, ...armTransfer, crypto: webcrypto, TextEncoder, TextDecoder,
     getDocuments: async (_env, path, ids) => ids.map(id => clone((state[keyFor(path)] || []).find(row => idOf(row) === id) || null)),
     normalizeClassKey, canonicalConfiguredClass, schoolSectionFor, safeScopeId, enforceActorBranch,
     getSchoolStructure: async () => ({ ActiveBranchId: 'main', Branches: [{ Id: 'main' }, { Id: 'annex' }], Sections: ['secondary', 'primary'] }),
@@ -103,7 +104,7 @@ function harness({ user = actor, assessed = true, members = [member] } = {}) {
   const route = vm.runInNewContext(`${strip(routeSource)}\nonRequestPost`, {
     Response, crypto: webcrypto, Date, TextEncoder, schoolSectionFor, canonicalCatalogueClassName, studentWalletProfile,
     getBranchClassCatalogue: async (_env, scope) => ({ classes: clone(state.classes.filter(row => row.BranchId === scope.branchId && row.SchoolSection === scope.section).map(row => ({ ...row, ClassName: row.Name }))) }),
-    academicWebActor: context.academicWebActor, studentProfilePlacementChanged: context.studentProfilePlacementChanged,
+    studentProfileAuditWrite, academicWebActor: context.academicWebActor, studentProfilePlacementChanged: context.studentProfilePlacementChanged,
     saveStudentProfileAcademicPlacement: (...args) => context.saveStudentProfileAcademicPlacement(...args),
     requireFirestoreEnv: () => {}, requireStaffSession: async () => user, readJsonBody: request => request.json(),
     listSchoolCollection: async () => clone(state.profiles), listCollection: async () => [],

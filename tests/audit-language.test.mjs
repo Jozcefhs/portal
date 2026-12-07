@@ -130,7 +130,7 @@ test('non-financial entity identifiers are captured but sensitive content is not
 
 test('plain-language audit summaries are visible and escaped, not confined to tooltips', () => {
   const source = readFileSync(new URL('../js/admin.js', import.meta.url), 'utf8');
-  const render = source.slice(source.indexOf('function securityAuditRowsHtml('), source.indexOf('function updateSecurityAuditTable('));
+  const render = source.slice(source.indexOf('function changeHistoryTable('), source.indexOf('function updateSecurityAuditTable('));
   const escapeHtml = value => String(value || '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
   const { securityAuditRowsHtml } = vm.runInNewContext(render + ';({securityAuditRowsHtml})', {
     escapeHtml, lower: value => String(value).toLowerCase(), securityAuditDateTime: String, securityAuditDetail: () => ''
