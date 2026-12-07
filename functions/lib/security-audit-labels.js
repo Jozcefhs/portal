@@ -72,7 +72,10 @@ export async function securityAuditDisplayLabels(env, rows, options = {}) {
   let structure = {};
   try { structure = await db.getSchoolStructure(env); } catch {}
   return rows.map(row => {
-    const display = text => clean(text).replace(internal, id => labels.get(`${row.BranchId}|${id}`) || fallback(id));
+    const label = text => clean(text).replace(internal, id => labels.get(`${row.BranchId}|${id}`) || fallback(id));
+    const sheetId = /^score-sheet__/i.test(row.EntityId || '') ? row.EntityId : '';
+    const sheetLabel = row.Subject && row.Subject !== sheetId ? label(row.Subject) : 'Score sheet';
+    const display = text => label(sheetId ? clean(text).split(sheetId).join(sheetLabel) : text);
     const branch = (structure.Branches || []).find(branch => lower(branch.Id) === lower(row.BranchId || 'main'));
     return {...row, SubjectDisplay: display(row.Subject), EntityDisplay: display(row.EntityId),
       DetailsDisplay: display(row.Details), SummaryDisplay: display(row.Summary),

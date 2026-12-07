@@ -57,7 +57,7 @@ export function openSurchargeCheckout({ request, submission }) {
       <p>Deadline: ${escape(new Date(submission.Deadline).toLocaleString())}</p>
       <p>The validated record is reserved. Payment submits that saved version automatically, even if you close this window. Later edits are not included. Payment does not grant academic approval.</p>
       <p style="overflow-wrap:anywhere">Reference: ${escape(submission.Reference)}</p>
-      <p role="status" data-status>${escape(submission.Status)}</p><button data-pay>Pay charges</button> <button data-check>Check payment / submission</button> <button data-close>Close — keep pending</button>`;
+      <p role="status" data-status>${escape(submission.Status)}</p><button data-pay>Pay with Paystack</button> <button data-salary>Deduct from my next salary</button> <button data-check>Check payment / submission</button> <button data-close>Close — keep pending</button>`;
     document.body.append(dialog); dialog.showModal();
     let timer, busy = false, finished = false;
     const status = dialog.querySelector('[data-status]');
@@ -69,7 +69,7 @@ export function openSurchargeCheckout({ request, submission }) {
       try {
         const result = await request('verifyAcademicSubmission', { ...scope(submission), Reference: submission.Reference });
         status.textContent = result.submission.Message || result.message || result.submission.Status;
-        if (result.submission.Status === 'Submitted') { close({ ...result, message: 'Payment verified and record submitted.' }); return; }
+        if (result.submission.Status === 'Submitted') { close({ ...result, message: result.submission.Message || 'Record submitted.' }); return; }
         if (result.submission.PaidAt) dialog.querySelector('[data-pay]').disabled = true;
       } catch (error) { status.textContent = error.message; }
       finally { busy = false; }
@@ -91,6 +91,20 @@ export function openSurchargeCheckout({ request, submission }) {
       } catch (error) { checkout.close(); status.textContent = error.message; }
       finally { busy = false; }
     };
+    const salary = dialog.querySelector('[data-salary]');
+    salary.disabled = submission.Status !== 'Awaiting payment' || !!submission.PaidAt || submission.CanComplete === false;
+    salary.onclick = async () => {
+      if (busy || !window.confirm(`Submit this record and deduct ${money(submission.AmountKobo)} from your next salary?`)) return;
+      busy = true;
+      try {
+        const result = await request('deductAcademicSubmission', {...scope(submission),Reference:submission.Reference,AmountKobo:submission.AmountKobo});
+        if (result.submission.Status === 'Submitted') {
+          const verified = submission.RecordType === 'cbt' ? await request('verifyAcademicSubmission',{...scope(submission),Reference:submission.Reference}) : result;
+          close({...verified,message:result.submission.Message});
+        }
+      } catch (error) { status.textContent = error.message; }
+      finally { busy = false; }
+    };
     dialog.querySelector('[data-check]').onclick = check;
     dialog.querySelector('[data-close]').onclick = () => close();
     dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
@@ -106,7 +120,7 @@ export async function openSubmissionSettings({ request, context, classes = [], s
     .academic-submission-settings input[type=checkbox]{width:18px;height:18px;min-width:18px;flex:none;margin:0}
     .academic-submission-settings .submission-actions{display:flex;flex-wrap:wrap;gap:12px}
     .academic-submission-settings .submission-actions button{margin:0}
-    </style><h2>Submission deadlines &amp; surcharges</h2><p>Settings apply only to the selected branch, school section, session and term. Amounts are per late submission, paid into the school Paystack account. Draft score entry and draft weekly work remain available.</p>
+    </style><h2>Submission deadlines &amp; surcharges</h2><p>Settings apply only to the selected branch, school section, session and term. Amounts are per late submission, settled by Paystack or by a teacher-authorised salary deduction. Draft score entry and draft weekly work remain available.</p>
     <p>Times below are West Africa Time (UTC+01:00). A more specific class/subject/week/test rule overrides the general rule. Avoid equally specific overlapping rules.</p>
     <p role="status" data-status>Loading…</p><section data-active-deadlines></section><section data-settings></section><h3>Pending submissions and payment register</h3><p>Resume your checkout or check a payment without paying again. Paid records needing review are not reported as submitted.</p><section data-register></section><button data-close>Close</button>`;
   document.body.append(dialog); dialog.showModal();
@@ -173,7 +187,7 @@ export async function openSubmissionSettings({ request, context, classes = [], s
   };
   const loadRegister = async (cursor = '') => {
     const result = await request('listAcademicSubmissions', { ...context, Cursor: cursor });
-    register.innerHTML = `<div style="overflow:auto"><table><thead><tr><th>Teacher / record</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead><tbody>${result.submissions.map((item, index) => `<tr><td>${escape(item.Actor)} · ${escape(item.Description)}<br><small>${escape(item.CreatedAt)}</small></td><td>${money(item.AmountKobo)}</td><td>${escape(item.Status)}<br>${escape(item.Message)}</td><td>${['Waived','Deadline extended'].includes(item.Status) ? (item.CanComplete ? `<button data-complete="${index}">Submit without payment</button>` : 'Awaiting teacher submission') : `<button data-payment="${index}">Review / check payment</button>`}${canManage && item.Status==='Awaiting payment' && !item.PaidAt ? ` <button data-pardon="${index}">Pardon</button>` : ''}</td></tr>`).join('')}</tbody></table></div><button data-reload>Refresh register</button>`;
+    register.innerHTML = `<div style="overflow:auto"><table><thead><tr><th>Teacher / record</th><th>Amount</th><th>Status</th><th>Action</th></tr></thead><tbody>${result.submissions.map((item, index) => `<tr><td>${escape(item.Actor)} · ${escape(item.Description)}<br><small>${escape(item.CreatedAt)}</small></td><td>${money(item.AmountKobo)}</td><td>${escape(item.Status)}<br>${escape(item.Message)}</td><td>${['Waived','Deadline extended'].includes(item.Status) ? (item.CanComplete ? `<button data-complete="${index}">Submit without payment</button>` : 'Awaiting teacher submission') : `<button data-payment="${index}">Review / check payment</button>`}${canManage && (item.Status==='Awaiting payment' || (item.PaymentMethod==='Salary deduction' && item.PayrollStatus==='Pending')) && !item.PaidAt ? ` <button data-pardon="${index}">Pardon</button>` : ''}</td></tr>`).join('')}</tbody></table></div><button data-reload>Refresh register</button>`;
     register.querySelectorAll('[data-pardon],[data-complete]').forEach(button=>button.onclick=()=>void run(async()=>{
       const pardon=button.hasAttribute('data-pardon');
       const item=result.submissions[Number(pardon?button.dataset.pardon:button.dataset.complete)];

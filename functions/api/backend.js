@@ -1,3 +1,4 @@
+import {pendingSubmissionDeductions, applySubmissionDeductions, approveSubmissionDeductions} from '../lib/payroll/submission-deductions.js';
 import { DEFAULT_CHART_OF_ACCOUNTS } from '../lib/standard-accounting-chart.js';
 import { accountsOverviewResponse } from '../lib/accounts-overview-response.js';
 import { prepareParentOnboarding, issueStaffParentOnboarding } from '../lib/parent-onboarding.js';
@@ -899,7 +900,7 @@ const VERIFIED_ACTOR_ACTIONS = new Set([
   'terminalPayments',
   'getSecurityAudit',
   'entranceCbt',
-  'getAcademicSubmissionSettings', 'saveAcademicSubmissionSettings', 'listAcademicSubmissions','pardonAcademicSubmission','completeRelievedSubmission', 'payAcademicSubmission', 'verifyAcademicSubmission',
+  'getAcademicSubmissionSettings', 'saveAcademicSubmissionSettings', 'listAcademicSubmissions','pardonAcademicSubmission','deductAcademicSubmission','completeRelievedSubmission', 'payAcademicSubmission', 'verifyAcademicSubmission',
   'requisitionApprovalSettings',
   'manualPaymentCorrection',
   'getFeeCollectionSummary', 'getClubMembers',
@@ -1017,7 +1018,7 @@ const BRANCH_BOUND_DEVICE_ACTIONS = new Set([
   'saveAcademicTimetableSubstitution', 'cancelAcademicTimetableSubstitution',
   'changeAcademicTimetableVersionStatus', 'saveAcademicStudentAttendance', 'decideAcademicAttendanceCorrection',
   'getAcademicScorebookContext', 'getAcademicClassScoreRegister', 'applyActiveAcademicScoreLayout', 'saveAcademicScoreDraft',
-  'getAcademicSubmissionSettings', 'saveAcademicSubmissionSettings', 'listAcademicSubmissions','pardonAcademicSubmission','completeRelievedSubmission', 'payAcademicSubmission', 'verifyAcademicSubmission',
+  'getAcademicSubmissionSettings', 'saveAcademicSubmissionSettings', 'listAcademicSubmissions','pardonAcademicSubmission','deductAcademicSubmission','completeRelievedSubmission', 'payAcademicSubmission', 'verifyAcademicSubmission',
   'getAcademicDiary', 'saveAcademicDiaryScheme', 'saveAcademicDiaryEntry', 'submitAcademicDiaryEntry',
   'returnAcademicDiaryEntry', 'submitAcademicDiary', 'approveAcademicDiary', 'returnAcademicDiary',
   'reactivateAcademicScoreEditing', 'reactivateAcademicClassScoreEditing', 'changeAcademicScoreSheetStatus', 'previewAcademicScoreImport',
@@ -11390,11 +11391,13 @@ async function generatePayrollRun(env, body) {
   const configuration = usesConfigurablePaye ? await getPayrollTaxConfiguration(env, { strictReads: true }) : null;
   const payrollDate = financeDate(clean(body.PayDate) || `${month}-28`, 'Payroll date'); const calculatedItems = []; const errors = [];
   let totalBasic = 0; let totalAllowances = 0; let totalGross = 0; let totalTaxable = 0; let totalPension = 0; let totalNhf = 0; let totalPaye = 0; let totalDeductions = 0; let totalNet = 0;
+  const academicCharges = await pendingSubmissionDeductions(env,branchId,payrollDate);
   for (const profile of profiles) {
     try {
       const configurable = clean(profile.CalculationMode).toUpperCase() === 'CONFIGURABLE_PAYE';
       const approvedOverride = configurable ? (configuration.overrides || []).find((row) => sameText(row.RunId, runId) && sameText(row.EmployeeId, profile.EmployeeId) && lower(row.Status) === 'approved') : null;
-      const calculation = configurable ? calculateConfigurablePayroll({ employee: profile, configuration, payrollDate, approvedOverride }) : calculateLegacyPayroll(profile);
+      const base = configurable ? calculateConfigurablePayroll({ employee: profile, configuration, payrollDate, approvedOverride }) : calculateLegacyPayroll(profile);
+      const calculation = applySubmissionDeductions(base,profile,academicCharges);
       const itemId = `${runId}-${clean(profile.EmployeeId)}`;
       const item = {
         ItemId: itemId, RunId: runId, BranchId: branchId, Month: month, EmployeeId: clean(profile.EmployeeId), Username: clean(profile.Username),
@@ -11459,6 +11462,8 @@ async function savePayrollRunStatus(env, body) {
   if (target === 'submitted') { updated.SubmittedAt = nowIso(); updated.SubmittedBy = clean(body.RecordedBy); }
   if (target === 'approved') {
     const finalizedAt = nowIso(); updated.ApprovedAt = finalizedAt; updated.ApprovedBy = clean(body.RecordedBy); updated.FinalizedAt = finalizedAt; updated.FinalizedBy = clean(body.RecordedBy);
+    const pendingCharges = await pendingSubmissionDeductions(env,branchId,run.PayDate);
+    writes.push(...approveSubmissionDeductions(runItems,pendingCharges,runId,finalizedAt));
     updated.ConfigurationSnapshot = buildFinalizedRunSnapshot(run, runItems, clean(body.RecordedBy), finalizedAt);
     writes.push(...runItems.map(item => financeWrite('payrollItems', safeDocumentId(item.ItemId),
       { ...item, LockedAt: finalizedAt, LockedBy: clean(body.RecordedBy), FinalizedSnapshot: item.ConfigurationSnapshot || null }, item)));
@@ -12155,6 +12160,7 @@ async function routeAction(env, action, body = {}, deploymentIdentity = null, pu
     case 'getAcademicClassScoreRegister':
     case 'getAcademicSubmissionSettings':
     case 'saveAcademicSubmissionSettings':
+    case 'deductAcademicSubmission':
     case 'pardonAcademicSubmission':
     case 'completeRelievedSubmission':
     case 'listAcademicSubmissions':

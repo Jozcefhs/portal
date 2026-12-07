@@ -10768,8 +10768,8 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
     const { createPortalCbtService } = await import('./portal-cbt.js');
     return createPortalCbtService(env, user)[input.Operation]({ ...input, Audience: 'applicant' });
   }
-  if (['getacademicsubmissionsettings', 'saveacademicsubmissionsettings', 'listacademicsubmissions', 'pardonacademicsubmission','completerelievedsubmission','payacademicsubmission', 'verifyacademicsubmission'].includes(action)) {
-    const writing = ['saveacademicsubmissionsettings','pardonacademicsubmission','completerelievedsubmission', 'payacademicsubmission'].includes(action);
+  if (['getacademicsubmissionsettings', 'saveacademicsubmissionsettings', 'listacademicsubmissions', 'deductacademicsubmission','pardonacademicsubmission','completerelievedsubmission','payacademicsubmission', 'verifyacademicsubmission'].includes(action)) {
+    const writing = ['saveacademicsubmissionsettings','deductacademicsubmission','pardonacademicsubmission','completerelievedsubmission', 'payacademicsubmission'].includes(action);
     if (writing) requireWritableSubscription(user);
     const permissions = requireCapability(user, 'canEnterScores');
     const scope = await academicScope(env, user, input, { requireSection: true });

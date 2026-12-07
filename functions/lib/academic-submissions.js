@@ -11,7 +11,7 @@ export const SUBMISSION_TYPES = Object.freeze({ cbt: 'CBT test upload', scheme: 
 export const SUBMISSION_COLLECTIONS = Object.freeze({ settings: 'academicSubmissionSettings', pending: 'academicPendingSubmissions', receipts: 'academicSubmissionReceipts', history: 'academicSubmissionSettingsHistory' });
 const fields = ['BranchId', 'SchoolSection', 'SessionId', 'TermId'];
 const selectorFields = ['ClassId', 'SubjectId', 'Week', 'AssessmentComponentId'];
-const summaryFields = ['Reference', ...fields, 'Context', 'RecordType', 'Description', 'Actor', 'AmountKobo', 'Currency', 'Deadline', 'Status', 'CreatedAt', 'PaidAt', 'SubmittedAt', 'Message'];
+const summaryFields = ['Reference', ...fields, 'Context', 'RecordType', 'Description', 'Actor', 'AmountKobo', 'Currency', 'Deadline', 'Status', 'CreatedAt', 'PaidAt', 'SubmittedAt', 'PaymentMethod', 'WaivedAt', 'Message'];
 const scopeOf = context => ({ BranchId: context.scope.branchId, SchoolSection: context.scope.section,
   SessionId: context.session.SessionId, TermId: context.term.TermId });
 const canonical = value => Array.isArray(value) ? value.map(canonical)
@@ -318,15 +318,72 @@ export async function submissionPaymentAction(env, context, user, input, action,
       select: [...summaryFields,'Rule'], orderBy: [{ field: '__name__' }], limit: 100,
       ...(cursor ? { startAfterName: `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${SUBMISSION_COLLECTIONS.pending}/${cursor}` } : {}) });
     const settings = await io.getDocument(env,SUBMISSION_COLLECTIONS.settings,key);
-    return { ok: true, submissions: rows.filter(row => fields.every(key => row[key] === scope[key])
-      && (context.permissions.canReviewScores || row.Actor === actor(user))).map(row=>({...submissionSummary(relieved(row,settings)),CanComplete:row.Actor===actor(user)})), nextCursor: rows.length === 100 ? rows.at(-1).Reference : '' };
+    const visible = rows.filter(row => fields.every(key => row[key] === scope[key])
+      && (context.permissions.canReviewScores || row.Actor === actor(user)));
+    const submissions = await Promise.all(visible.map(async row => {
+      const summary = {...submissionSummary(relieved(row,settings)),CanComplete:row.Actor===actor(user)};
+      if (row.PaymentMethod === 'Salary deduction') {
+        const deduction = await io.getDocument(env,'academicSalaryDeductions',row.Reference);
+        summary.PayrollStatus = deduction?.Status || '';
+        if (summary.PayrollStatus === 'Processed') summary.Message = 'Salary deduction processed in payroll ' + deduction.RunId;
+      }
+      return summary;
+    }));
+    return {ok:true,submissions,nextCursor: rows.length === 100 ? rows.at(-1).Reference : '' };
   }
   const pending = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, clean(input.Reference));
   if (!pending || !fields.every(key => pending[key] === scope[key]) || (pending.Actor !== actor(user) && !context.permissions.canReviewScores)) throw fail('This submission is not available to your account in this school scope.', 403);
+  if (action === 'deductacademicsubmission') {
+    if (pending.Actor !== actor(user)) throw fail('Only the submitting teacher can authorise a salary deduction.',403);
+    if (input.AmountKobo !== pending.AmountKobo || !Number.isSafeInteger(input.AmountKobo) || input.AmountKobo <= 0)
+      throw fail('Review and confirm the current surcharge amount.',409);
+    if (pending.Status === 'Submitted' && pending.PaymentMethod === 'Salary deduction')
+      return {ok:true,submission:submissionSummary(pending)};
+    const settings = await io.getDocument(env,SUBMISSION_COLLECTIONS.settings,pending.ScopeKey);
+    const currentRule = applicableSubmissionRule(settings,pending.RecordType,pending.Context || {});
+    if (!currentRule || relieved(pending,settings).Status !== 'Awaiting payment' || pending.PaidAt || pending.CheckoutUrl)
+      throw fail('Refresh the register. Salary deduction requires an outstanding charge with no Paystack checkout already open.',409);
+    if (currentRule.AmountKobo !== input.AmountKobo) throw fail('The surcharge rule has changed. Ask a reviewer to check the reservation.',409);
+    await activeAccount(env,pending,io);
+    const profiles = await io.queryCollection(env,'payrollProfiles',{filters:[{field:'Username',op:'==',value:pending.Actor}],
+      select:['EmployeeId','Username','BranchId','Active']});
+    const matches = profiles.filter(p => (p.BranchId || 'main') === pending.BranchId && p.EmployeeId &&
+      !['no','false','0'].includes(clean(p.Active).toLowerCase()));
+    if (matches.length !== 1) throw fail('Accounts must link one active payroll profile to your staff username in this branch.',409);
+    const writes = await submissionWritesForPayment(env,pending,io);
+    const at = new Date().toISOString();
+    const submitted = {...plain(pending),Status:'Submitted',PaymentMethod:'Salary deduction',SubmittedAt:at,
+      Message:'Record submitted. The confirmed surcharge is pending payroll deduction.'};
+    const deduction = {Reference:pending.Reference,BranchId:pending.BranchId,EmployeeId:matches[0].EmployeeId,
+      Username:pending.Actor,AmountKobo:input.AmountKobo,ConfirmedAt:at,Status:'Pending'};
+    try {
+      await io.batchCommitDocuments(env,[...writes,
+        {collectionPath:'academicSalaryDeductions',documentId:pending.Reference,exists:false,data:deduction},
+        {collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:pending.Reference,updateTime:pending.__updateTime,data:submitted}],
+        {allowLargeAtomicBatch:pending.RecordType==='attendance'});
+    } catch (error) {
+      const current = await io.getDocument(env,SUBMISSION_COLLECTIONS.pending,pending.Reference);
+      if(current?.PaymentMethod==='Salary deduction' && current.Status==='Submitted') return {ok:true,submission:submissionSummary(current)};
+      throw error;
+    }
+    return {ok:true,submission:submissionSummary(submitted)};
+  }
   if (action === 'pardonacademicsubmission') {
     if (!context.permissions.canReviewScores) throw fail('Reviewer access required.',403);
     if (pending.Status === 'Waived') return {ok:true,submission:submissionSummary(pending)};
     const reason = clean(input.Reason).slice(0,500);
+    if (pending.PaymentMethod === 'Salary deduction') {
+      if (pending.WaivedAt) return {ok:true,submission:submissionSummary(pending)};
+      if (!reason) throw fail('Enter a reason for the pardon.');
+      const deduction = await io.getDocument(env,'academicSalaryDeductions',pending.Reference);
+      if (deduction?.Status !== 'Pending') throw fail('Payroll has already processed this deduction. Contact Accounts for an adjustment.',409);
+      const waiver = {WaivedBy:actor(user),WaivedAt:new Date().toISOString(),WaiverReason:reason};
+      const updated = {...plain(pending),...waiver,Message:'Submitted. Pending salary deduction cancelled.'};
+      await io.batchCommitDocuments(env,[
+        {collectionPath:'academicSalaryDeductions',documentId:pending.Reference,updateTime:deduction.__updateTime,data:{...plain(deduction),...waiver,Status:'Cancelled'}},
+        {collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:pending.Reference,updateTime:pending.__updateTime,data:updated}]);
+      return {ok:true,submission:submissionSummary(updated)};
+    }
     if (!reason || pending.PaidAt || pending.Status !== 'Awaiting payment') throw fail('Choose an unpaid submission and enter a reason.',409);
     if (pending.CheckoutUrl) {
       const verified = await verifySubmissionPayment(env,pending.Reference,io);

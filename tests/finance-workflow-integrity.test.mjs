@@ -1,3 +1,4 @@
+import {applySubmissionDeductions,approveSubmissionDeductions} from '../functions/lib/payroll/submission-deductions.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from './helpers/module-policy-vm.mjs';
@@ -62,6 +63,7 @@ function fixture(edition = 'school', overrides = {}, realApproval = false) {
   const context = {
     withStaffEmployment: async (_env, rows) => rows, employmentPayrollProfile: row => row,
     ...guards, ...imprest, ...branches, ...runGuards, clean, lower,
+    applySubmissionDeductions, approveSubmissionDeductions, pendingSubmissionDeductions: async () => [],
     calculateLegacyPayroll, buildPayrollJournalLines, PAYROLL_GENERATION_PROFILE_LIMIT: 250,
     PAYROLL_TAX_COLLECTIONS: { mappings: 'payrollLedgerMappings', overrides: 'payrollTaxOverrides' },
     yesNo: value => ['yes', 'true', '1'].includes(lower(value)) ? 'YES' : 'NO',

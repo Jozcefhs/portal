@@ -15,6 +15,7 @@ async function request(action,input){window.calls.push({action,input});
  if(action==='getAcademicSubmissionSettings')return {ok:true,settings:saved,canManage:true,classes:[{ClassId:'g7',Name:'Grade 7'}],subjects:[{SubjectId:'math',Name:'Mathematics'}],recordTypes:{cbt:'CBT test upload','diary-entry':'Weekly subject work'}};
  if(action==='saveAcademicSubmissionSettings'){saved={...input,RevisionToken:'saved'};window.saved=saved;return {ok:true,settings:saved};}
  if(action==='listAcademicSubmissions')return {ok:true,submissions:[submission]};
+ if(action==='deductAcademicSubmission')return {ok:true,submission:{...submission,Status:'Submitted',Message:'Salary deduction pending.'}};
  if(action==='payAcademicSubmission')return {ok:true,submission,checkoutUrl:'https://checkout.paystack.com/test'};
  if(action==='verifyAcademicSubmission')return {ok:true,submission:{...submission,Status:'Submitted',Message:'Verified and submitted.'}};
  throw new Error(action);
@@ -116,7 +117,15 @@ try {
     await page.screenshot({ path: `tmp/submission-settings-${viewport.width}.png`, fullPage: true });
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await page.locator('#payment').click();
-    await page.getByRole('button', { name: 'Pay charges', exact: true }).click();
+    page.once('dialog', async dialog => { assert.match(dialog.message(),/3,500.00/); await dialog.dismiss(); });
+    await page.getByRole('button',{name:'Deduct from my next salary'}).click();
+    assert.equal(await page.evaluate(()=>window.calls.filter(c=>c.action==='deductAcademicSubmission').length),0);
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button',{name:'Deduct from my next salary'}).click();
+    await page.waitForFunction(()=>window.complete);
+    assert.equal(await page.evaluate(()=>window.calls.find(c=>c.action==='deductAcademicSubmission').input.AmountKobo),350000);
+    await page.evaluate(()=>window.complete=false); await page.locator('#payment').click();
+    await page.getByRole('button', { name: 'Pay with Paystack', exact: true }).click();
     await page.getByRole('button', { name: 'Check payment / submission', exact: true }).click();
     await page.waitForFunction(() => window.complete);
     assert.deepEqual(errors, []);

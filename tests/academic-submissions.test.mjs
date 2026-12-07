@@ -294,3 +294,34 @@ test('individual pardon and rule extension complete unpaid reservations without 
     assert.equal(f.calls.length,0);
   }
 });
+
+test('teacher consent submits exactly once, validates amount and payroll identity, and pardon cancels only a pending deduction', async () => {
+  const f=fixture(); await f.enable(); const pending=await f.reserve();
+  const input={Reference:pending.Reference,AmountKobo:pending.AmountKobo};
+  const submit=(values=input,who=user)=>submissionPaymentAction(f.env,context,who,values,'deductacademicsubmission',f.io);
+  await assert.rejects(submit({...input,AmountKobo:1}),/amount/);
+  await assert.rejects(submit(input,{username:'reviewer'}),/teacher/);
+  await assert.rejects(submit(),/payroll profile/);
+  f.docs.set('payrollProfiles/emp',{EmployeeId:'emp',Username:user.username,BranchId:'main',Active:'YES'});
+  const result=await Promise.all([submit(),submit()]);
+  assert.ok(result.every(r=>r.submission.Status==='Submitted'));
+  assert.equal((await submit()).submission.Status,'Submitted');
+  const deductions=f.commits.flat().filter(w=>w.collectionPath==='academicSalaryDeductions');
+  assert.equal(deductions.length,1); assert.equal(deductions[0].data.AmountKobo,250000);
+  assert.equal(f.docs.get('academicScoreSheets/sheet').Status,'Submitted');
+  const pardon=()=>submissionPaymentAction(f.env,context,{username:'reviewer'},{...input,Reason:'Excused'},'pardonacademicsubmission',f.io);
+  const key='academicSalaryDeductions/'+pending.Reference;
+  const saved=f.docs.get(key);f.docs.set(key,{...saved,Status:'Processed'});
+  await assert.rejects(pardon(),/processed/);f.docs.set(key,saved);
+  await pardon();await pardon();assert.equal(f.docs.get(key).Status,'Cancelled');
+  assert.equal(f.docs.get('academicScoreSheets/sheet').Status,'Submitted');assert.equal(f.calls.length,0);
+});
+
+test('open Paystack checkout and changed reserved records prevent salary deduction',async()=>{
+  const f=fixture();await f.enable();const p=await f.reserve();
+  f.docs.set('payrollProfiles/e',{EmployeeId:'e',Username:'teacher',BranchId:'main'});
+  const submit=()=>submissionPaymentAction(f.env,context,user,{Reference:p.Reference,AmountKobo:p.AmountKobo},'deductacademicsubmission',f.io);
+  f.docs.set('academicScoreSheets/sheet',{Status:'Changed',__updateTime:'v2'});await assert.rejects(submit(),/conflict/);
+  f.docs.delete('academicScoreSheets/sheet');await initializeSubmissionPayment(f.env,p,f.io);await assert.rejects(submit(),/Paystack/);
+  assert.equal(f.docs.has('academicSalaryDeductions/'+p.Reference),false);
+});
