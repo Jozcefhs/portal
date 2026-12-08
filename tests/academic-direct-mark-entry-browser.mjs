@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {fixture, source, extractFunction, renderWorkspace} from './helpers/academic-register-fixture.mjs';
 import {normalizeAcademicComponentScores} from '../functions/lib/academic-scorebook.js';
@@ -147,6 +148,30 @@ try {
   await page.setContent('<main id="panel">'+renderWorkspace('scorebook',model)+'</main>');
   await bindScorebook();
   assert.ok(await recorded.getByRole('button',{name:'Correct recorded CBT mark'}).isVisible());
+  await page.evaluate(() => document.body.classList.add('staff-page'));
+  for (const name of ['style.css','academic-class-score-register.css']) {
+    await page.addStyleTag({path:fileURLToPath(new URL('../css/' + name, import.meta.url))});
+  }
+  for (const width of [1366,768,390]) {
+    await page.setViewportSize({width,height:768});
+    const layout = await recorded.evaluate(component => {
+      const button = component.querySelector('[data-correct-recorded-cbt]');
+      const row = component.closest('tr');
+      const mark = component.querySelector('input').getBoundingClientRect();
+      const status = component.querySelector('select').getBoundingClientRect();
+      const action = button.getBoundingClientRect();
+      const height = row.getBoundingClientRect().height;
+      const labelFits = button.scrollWidth <= button.clientWidth && action.right <= component.closest('td').getBoundingClientRect().right;
+      button.style.display = 'none';
+      const previousHeight = row.getBoundingClientRect().height;
+      button.style.removeProperty('display');
+      return {height,previousHeight,labelFits,sameLine:action.left >= status.right && action.top < mark.bottom && action.bottom > mark.top};
+    });
+    assert.equal(layout.sameLine,true,'Correction button follows the status on the same line');
+    assert.equal(layout.height,layout.previousHeight,'Correction button preserves the original row height');
+    assert.equal(layout.labelFits,true,'Full correction label fits inside its column');
+    console.log(`Correction row at ${width}px: ${layout.height}px with and without the action`);
+  }
   assert.ok(await recorded.locator('input').isDisabled());
   assert.match(await cell('TEST/2','old-ca3').first().innerText(),/Paper entry/);
   await page.evaluate(() => {
