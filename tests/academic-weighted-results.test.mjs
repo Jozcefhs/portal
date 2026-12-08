@@ -71,10 +71,11 @@ test('only server-authorised recorded CBT corrections bypass source-mode restric
   assert.throws(() => academicManualScoreCorrection(scheme, previous, next), { code: 'ACADEMIC_SCORE_SOURCE_FORBIDDEN' });
   assert.throws(() => academicManualScoreCorrection(scheme, previous, next, { ScoreEditingReactivated: true }), { code: 'ACADEMIC_SCORE_SOURCE_FORBIDDEN' });
   const unlock = { ScoreEditingReactivated: true, ScoreEditingReactivationReason: 'Verified marking correction', ScoreEditingReactivatedByUsername: 'principal' };
-  const changes = academicManualScoreCorrection(scheme, previous, next, unlock);
+  assert.throws(() => academicManualScoreCorrection(scheme, previous, next, unlock), { code: 'ACADEMIC_SCORE_SOURCE_FORBIDDEN' });
+  const changes = academicManualScoreCorrection(scheme, previous, next, unlock, {CellId:'ca1', Reason:'Rechecked paper'});
   assert.equal(changes[0].Before.RawScore, 85); assert.equal(changes[0].After.RawScore, 90);
   assert.equal(changes[0].AuthorisedBy, 'principal');
-  assert.throws(() => academicManualScoreCorrection(scheme, null, next, unlock), { code: 'ACADEMIC_SCORE_SOURCE_FORBIDDEN' });
+  assert.ok(academicManualScoreCorrection(scheme, null, next, unlock).every(c => c.Kind === 'PaperEntry'));
   assert.deepEqual(academicManualScoreCorrection(scheme, previous, previous.ComponentScores), []);
   assert.throws(() => normalizeAcademicComponentScores([{ ComponentId: 'ca1', RawScore: 101 }], scheme), /maximum|between|exceed/i);
 });
@@ -83,8 +84,12 @@ test('split objective CBT corrections retain theory marks and external CBT corre
   const previous = subject(), unlock = { ScoreEditingReactivated: true, ScoreEditingReactivationReason: 'Approved correction' };
   const next = normalizeAcademicComponentScores([{ ComponentId: 'ca2', Parts: [{ PartId: 'objective', RawScore: 45 }] },
     { ComponentId: 'exam', RawScore: 82 }], scheme, { existing: previous.ComponentScores, partial: true });
-  const changes = academicManualScoreCorrection(scheme, previous, next, unlock);
-  assert.deepEqual(changes.map(row => row.CellId), ['ca2:objective', 'exam']);
+  for (const cell of ['ca2:objective', 'exam']) {
+    const index = cell === 'exam' ? 3 : 1;
+    const one = structuredClone(previous.ComponentScores);
+    one[index] = next[index];
+    assert.equal(academicManualScoreCorrection(scheme, previous, one, unlock, {CellId:cell,Reason:'Rechecked paper'})[0].CellId,cell);
+  }
   assert.equal(next[1].Parts[1].RawScore, 30);
 });
 

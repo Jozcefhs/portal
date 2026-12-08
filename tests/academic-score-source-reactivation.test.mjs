@@ -78,7 +78,7 @@ test('Any does not unlock saved CBT scores or bypass correction authorisation', 
   assert.throws(() => academicManualScoreCorrection(scheme, previous, edited, {}), { code: 'ACADEMIC_SCORE_SOURCE_FORBIDDEN' });
   const corrections = academicManualScoreCorrection(scheme, previous, edited, {
     ScoreEditingReactivated: true, ScoreEditingReactivationReason: 'Verified script correction'
-  });
+  }, {CellId:'ca1', Reason:'Rechecked script'});
   assert.equal(corrections[0].Before.RawScore, 85);
   assert.equal(corrections[0].After.RawScore, 90);
   assert.equal(previous.ComponentScores[0].RawScore, 85);
@@ -101,8 +101,7 @@ test('legacy recorded CBT provenance remains audited after Any, while empty spli
   const edited = structuredClone(marks); edited[0].RawScore = 90; edited[1].Parts[0].RawScore = 35;
   const sheet = { AssessmentComponents: snapshot.Components, ScoreEditingReactivated: true,
     ScoreEditingReactivationReason: 'Reviewed original script' };
-  const corrections = academicManualScoreCorrection(effective, previous, edited, sheet);
-  assert.deepEqual(corrections.map(row => row.CellId), ['ca1', 'exam:objective']);
+  assert.throws(() => academicManualScoreCorrection(effective, previous, edited, sheet), {code:'ACADEMIC_SCORE_SOURCE_FORBIDDEN'});
   assert.deepEqual(academicManualScoreCorrection(effective, null, marks, sheet), []);
   const originallyManual = { ...sheet, AssessmentComponents: active.Components };
   assert.deepEqual(academicManualScoreCorrection(effective, previous, edited, originallyManual), []);

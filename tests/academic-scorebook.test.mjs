@@ -215,7 +215,7 @@ test('AM-009 saved score cells lock recorded values and require managed reactiva
 });
 
 test('AM-009 blank score-entry cells omit untouched blanks and allow direct mark entry from Missing', () => {
-  assert.match(adminSource, /function academicScoreStateOptions\(selected = 'Numeric'\)/);
+  assert.match(adminSource, /function academicScoreStateOptions\(selected = 'Numeric', paperEntry = false\)/);
   assert.match(adminSource, /cellEditable && \(state === 'Numeric' \|\| state === 'Missing'\)/);
   assert.match(adminSource, /score\.State !== 'Missing' \|\| score\.StateExplicit === true/);
   assert.match(adminSource, /\.filter\(\(score\) => score\.State !== 'Numeric' \|\| clean\(score\.RawScore\)\)/);

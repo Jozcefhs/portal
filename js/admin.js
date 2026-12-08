@@ -16198,8 +16198,8 @@ function academicAttendanceWorkspace(data, rows, presenceOnly = false) {
   return `${markForm}${history}${reportForm}${corrections}`;
 }
 
-function academicScoreStateOptions(selected = 'Numeric') {
-  return ['Numeric', 'Absent', 'Exempt', 'Missing', 'Incomplete']
+function academicScoreStateOptions(selected = 'Numeric', paperEntry = false) {
+  return (paperEntry ? ['Numeric', 'Missing'] : ['Numeric', 'Absent', 'Exempt', 'Missing', 'Incomplete'])
     .map((state) => `<option value="${state}"${state === selected ? ' selected' : ''}>${state === 'Numeric' ? 'Score' : state}</option>`).join('');
 }
 
@@ -16418,16 +16418,27 @@ function academicScorebookWorkspace(data, rows) {
         ? (savedComponent?.Parts || []).find((part) => clean(part.PartId) === field.part.Id)
         : savedComponent;
       const sourceMode = clean(field.sourceMode || 'any').toLowerCase();
-      const manualAllowed = ['any', 'manual'].includes(sourceMode)
-        || (correctionActive && (['Numeric', 'Absent', 'Exempt'].includes(clean(savedEntry?.State))
-          || (score.ManualScoreCorrections || []).some(row => row.CellId === field.cellId)));
+      const history = (score.ManualScoreCorrections || []).find(row => row.CellId === field.cellId);
+      const historical = (sheet?.AssessmentComponents || []).find(row => row.Id === component.Id);
+      const historicalMode = field.part ? historical?.ScoreParts?.find(p => p.Id === field.part.Id)?.SourceMode
+        || (historical && (historical.SourceMode === 'any' ? 'any' : field.part.Id === 'objective' ? 'built-in-cbt' : 'manual')) : historical?.SourceMode;
+      const raw = savedEntry?.RawScore ?? savedEntry?.Score ?? savedEntry?.Value;
+      const hasMark = clean(raw) !== '' && Number.isFinite(Number(raw));
+      const state = savedEntry?.State || savedEntry?.Status || (hasMark ? 'Numeric' : 'Missing');
+      const recorded = ['Numeric', 'Absent', 'Exempt'].includes(state);
+      const cbtMode = mode => ['built-in-cbt','external-cbt'].includes(clean(mode).toLowerCase());
+      const cbt = cbtMode(sourceMode) || Boolean(history) || (score.CbtScoreSources || []).some(row => row.CellId === field.cellId)
+        || (recorded && (cbtMode(historicalMode) || cbtMode(savedEntry?.SourceMode) || /^(Built-in|External) CBT batch /i.test(savedEntry.Note || '')));
+      const paper = history?.Kind === 'PaperEntry';
+      const protectedMark = cbt && recorded && !paper;
+      const manualAllowed = cbt ? correctionActive && !protectedMark : ['any', 'manual'].includes(sourceMode);
+      const correctionButton = protectedMark && correctionActive && canEdit && data.permissions?.canManageScoreCorrections
+        ? '<button type="button" class="secondary" data-correct-recorded-cbt>Correct recorded CBT mark</button>' : '';
       const cellLocked = lockedScoreCellIds.has(field.cellId) && !correctionActive;
       const cellEditable = canEdit && manualAllowed && !cellLocked;
-      const emptyNumeric = savedEntry?.State === 'Numeric' && clean(savedEntry.RawScore) === '';
-      const state = emptyNumeric ? 'Missing' : (savedEntry?.State || 'Missing');
       const canTypeMark = cellEditable && (state === 'Numeric' || state === 'Missing');
       if (cellEditable) editableCellCount += 1;
-      return `<td><div class="academic-score-component${manualAllowed ? '' : ' is-source-locked'}${cellLocked ? ' is-saved-locked' : ''}" data-academic-score-component="${escapeHtml(component.Id)}" data-academic-score-part="${escapeHtml(field.part?.Id || '')}" data-maximum="${field.maximum}" data-weight="${field.weight}" data-required="${component.Required === false ? 'false' : 'true'}" data-manual-allowed="${manualAllowed ? 'true' : 'false'}" data-cell-locked="${cellLocked ? 'true' : 'false'}" data-state-explicit="${savedEntry?.StateExplicit === true ? 'true' : 'false'}"${cellLocked ? ' title="Saved score locked. Admin or Management must reactivate this subject and arm before correction."' : ''}><input type="number" min="0" max="${field.maximum}" step="0.01" value="${state === 'Numeric' ? escapeHtml(savedEntry.RawScore) : ''}" data-academic-score-value ${canTypeMark ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} score for ${escapeHtml(academicLabel(data.students, membership.StudentRef, membership.StudentRef))}"><select data-academic-score-state ${cellEditable ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} status">${academicScoreStateOptions(state)}</select>${cellLocked ? '<small class="academic-score-cell-lock">&#128274; Locked</small>' : (!manualAllowed ? '<small class="academic-score-cell-lock">CBT only</small>' : '')}</div></td>`;
+      return `<td><div class="academic-score-component${manualAllowed ? '' : ' is-source-locked'}${cellLocked ? ' is-saved-locked' : ''}" data-academic-score-component="${escapeHtml(component.Id)}" data-academic-score-part="${escapeHtml(field.part?.Id || '')}" data-maximum="${field.maximum}" data-weight="${field.weight}" data-required="${component.Required === false ? 'false' : 'true'}" data-manual-allowed="${manualAllowed ? 'true' : 'false'}" data-cell-locked="${cellLocked ? 'true' : 'false'}" data-state-explicit="${savedEntry?.StateExplicit === true ? 'true' : 'false'}"${cellLocked ? ' title="Saved score locked. Admin or Management must reactivate this subject and arm before correction."' : ''}><input type="number" min="0" max="${field.maximum}" step="0.01" value="${state === 'Numeric' ? escapeHtml(raw ?? '') : ''}" data-academic-score-value ${canTypeMark ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} score for ${escapeHtml(academicLabel(data.students, membership.StudentRef, membership.StudentRef))}"><select data-academic-score-state ${cellEditable ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} status">${academicScoreStateOptions(state, cbt && manualAllowed)}</select>${paper ? '<small>Paper entry</small>' : ''}${protectedMark ? '<small class="academic-score-cell-lock">Recorded CBT mark</small>' : cellLocked ? '<small class="academic-score-cell-lock">&#128274; Locked</small>' : (!manualAllowed && cbt ? '<small class="academic-score-cell-lock">CBT only</small>' : '')}${correctionButton}</div></td>`;
     }).join('');
     return `<tr data-academic-score-student="${escapeHtml(membership.StudentRef)}" data-score-id="${escapeHtml(score.ScoreId || '')}" data-revision-token="${escapeHtml(score.RevisionToken || '')}"><td class="academic-serial">${index + 1}</td><td class="academic-student-cell"><strong>${escapeHtml(academicLabel(data.students, membership.StudentRef, membership.StudentRef))}</strong><small>${escapeHtml(membership.StudentRef)}</small></td>${componentCells}<td data-academic-score-total>${score.Percentage === null || score.Percentage === undefined ? '—' : `${score.Percentage}%`}</td><td data-academic-score-grade>${escapeHtml(score.Grade || '—')}</td><td data-academic-score-completion>${escapeHtml(score.CompletionStatus || 'Incomplete')}</td></tr>`;
   }).join('');
@@ -16441,7 +16452,7 @@ function academicScorebookWorkspace(data, rows) {
     : '';
   const lockingNotice = sheet
     ? correctionActive
-      ? `<div class="academic-score-lock-banner is-reactivated"><strong>Correction access active</strong><span>Recorded marks, including CBT marks, may be corrected. Enter raw marks, not weighted marks. Corrections are audited. Save changes, then use Lock recorded scores before submitting. Published results still require withdrawal and reapproval.</span></div>`
+      ? `<div class="academic-score-lock-banner is-reactivated"><strong>Correction access active</strong><span>Enter raw paper marks in blank CBT fields. Recorded CBT marks require an individual correction by an authorised reviewer. Corrections are audited. Save changes, then use Lock recorded scores before submitting. Published results still require withdrawal and reapproval.</span></div>`
       : `<div class="academic-score-lock-banner"><strong>Save, lock, then submit</strong><span>Save keeps new marks editable. Lock recorded scores protects them before submission. Blank and incomplete cells remain available for entry.</span></div>`
     : '';
   const reactivateButton = sheet && data.permissions?.canManageScoreCorrections && !correctionActive
@@ -20579,6 +20590,40 @@ function bindAcademicManagement() {
     }
     updateAcademicScorebookRow(input.closest('[data-academic-score-student]'));
   });
+  scorebookForm?.querySelectorAll('[data-correct-recorded-cbt]').forEach(button => button.addEventListener('click', async () => {
+    const status = document.getElementById('academicManagementStatus');
+    if (scorebookForm.dataset.scoreDirty === 'true') return setStatus(status, 'Save your other score edits before correcting a recorded CBT mark.', 'bad');
+    const cell = button.closest('[data-academic-score-component]');
+    const row = button.closest('[data-academic-score-student]');
+    const { academicScoreComponent: componentId, academicScorePart: partId, maximum } = cell.dataset;
+    const current = cell.querySelector('[data-academic-score-value]').value || cell.querySelector('[data-academic-score-state]').value;
+    const label = cell.querySelector('[data-academic-score-value]').getAttribute('aria-label');
+    await runButtonAction(button, 'Correcting…', async () => {
+      const value = await window.DynamaxDialogs.prompt({ title: 'Correct recorded CBT mark', message: label + ' · Current mark: ' + current,
+        label: 'New raw mark (0 to ' + maximum + ')' });
+      if (value == null) return;
+      if (!clean(value) || !Number.isFinite(Number(value)) || Number(value) < 0 || Number(value) > Number(maximum))
+        return setStatus(status, 'Enter a valid raw mark between 0 and ' + maximum + '.', 'bad');
+      const reason = await window.DynamaxDialogs.prompt({ title: 'Confirm CBT correction', message: label + ' · ' + current + ' → ' + value, label: 'Correction reason' });
+      if (reason == null) return;
+      if (clean(reason).length < 5) return setStatus(status, 'Enter a correction reason of at least five characters.', 'bad');
+      if (!button.isConnected || scorebookForm.dataset.scoreDirty === 'true') return;
+      const classroom = academicFind(academicManagementData?.arms || [], scorebookForm.elements.ArmId.value);
+      const [subjectId, teacherUsername] = clean(scorebookForm.elements.AllocationId.value).split('::', 2);
+      const mark = { State: 'Numeric', RawScore: Number(value) };
+      try {
+        const data = await academicManagementRequest('saveAcademicScoreDraft', {
+          SchoolSection: academicManagementFilters.section, SessionId: academicManagementFilters.sessionId, TermId: academicManagementFilters.termId,
+          ClassId: classroom?.ClassId, ArmId: classroom?.ArmId, SubjectId: subjectId, TeacherUsername: teacherUsername,
+          SheetId: scorebookForm.elements.SheetId.value, SheetRevisionToken: scorebookForm.elements.SheetRevisionToken.value,
+          RecordedCbtCorrection: { CellId: partId ? componentId + ':' + partId : componentId, Reason: clean(reason) },
+          Rows: [{ StudentRef: row.dataset.academicScoreStudent, RevisionToken: row.dataset.revisionToken,
+            ComponentScores: [partId ? { ComponentId: componentId, Parts: [{ PartId: partId, ...mark }] } : { ComponentId: componentId, ...mark }] }]
+        });
+        renderAcademicManagement(data, data.message);
+      } catch (error) { setStatus(status, error.message || String(error), 'bad'); }
+    });
+  }));
   scorebookForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const button = scorebookForm.querySelector('button[type="submit"]');

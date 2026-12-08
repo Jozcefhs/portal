@@ -34,15 +34,17 @@ try {
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.setContent('<main id="panel">'+renderWorkspace('scorebook',model)+'</main>');
-  await page.addScriptTag({content:[
+  const bindScorebook = () => page.addScriptTag({content:[
+    '(() => {',
     'const clean=v=>String(v??"").trim();const panelEl=document.querySelector("#panel"), scorebookForm=panelEl.querySelector("form[data-academic-scorebook]");',
     'const academicManagementData='+JSON.stringify({...model.data,...model.rows})+';',
     "const academicManagementFilters={section:'secondary'};",
     'const runButtonAction=async(_b,_label,act)=>act();const setStatus=(_el,message)=>{throw new Error(message);};',
     'const academicManagementRequest=async(_action,payload)=>{window.sent=payload;return {ok:true};};const renderAcademicManagement=()=>{};',
     ...['academicRecordId','academicFind','academicScorebookRowPayload','updateAcademicScorebookRow'].map(extractFunction),
-    source.slice(start,end)
+    source.slice(start,end), '})();'
   ].join('\n')});
+  await bindScorebook();
   const cell = (ref,id='old-ca3')=>page.locator('[data-academic-score-student="'+ref+'"] [data-academic-score-component="'+id+'"]');
   const input=cell('TEST/1').locator('input'),state=cell('TEST/1').locator('select');
   const save=page.getByRole('button',{name:'Save scores',exact:true});
@@ -128,6 +130,37 @@ try {
   assert.ok(await parts.locator('[data-academic-score-value]').first().isDisabled());
   assert.ok(await parts.locator('[data-academic-score-value]').last().isEnabled());
   assert.equal(await parts.locator('[data-academic-score-state]').last().inputValue(),'Missing');
+  model.rows.scoreSheets[0].ScoreEditingReactivated = true;
+  model.data.permissions.canManageScoreCorrections = false;
+  const savedObjective = {PartId:'objective',State:'Numeric',RawScore:0};
+  model.rows.studentScores[0].ComponentScores[0] = {ComponentId:'old-ca3',Parts:[savedObjective]};
+  await page.setContent(renderWorkspace('scorebook',model));
+  const recorded = cell('TEST/1','old-ca3').first();
+  assert.ok(await recorded.locator('input').isDisabled());
+  assert.ok(await recorded.locator('select').isDisabled());
+  assert.equal(await recorded.locator('input').inputValue(),'0');
+  assert.ok(await parts.locator('input').first().isEnabled());
+  assert.equal(await page.locator('[data-correct-recorded-cbt]').count(),0);
+  model.data.permissions.canManageScoreCorrections = true;
+  model.rows.studentScores[1].ManualScoreCorrections = [{CellId:'old-ca3:objective', Kind:'PaperEntry'}];
+  model.rows.studentScores[1].ComponentScores[0] = {ComponentId:'old-ca3',Parts:[{...savedObjective,RawScore:4}]};
+  await page.setContent('<main id="panel">'+renderWorkspace('scorebook',model)+'</main>');
+  await bindScorebook();
+  assert.ok(await recorded.getByRole('button',{name:'Correct recorded CBT mark'}).isVisible());
+  assert.ok(await recorded.locator('input').isDisabled());
+  assert.match(await cell('TEST/2','old-ca3').first().innerText(),/Paper entry/);
+  await page.evaluate(() => {
+    const replies = ['3','Reviewed original script'];
+    window.DynamaxDialogs = {prompt: async () => replies.shift()};
+  });
+  await recorded.getByRole('button',{name:'Correct recorded CBT mark'}).click();
+  assert.deepEqual(await page.evaluate(()=>window.sent.RecordedCbtCorrection),{CellId:'old-ca3:objective',Reason:'Reviewed original script'});
+  assert.equal(await page.evaluate(()=>window.sent.Rows.length),1);
+  assert.equal(await page.evaluate(()=>window.sent.Rows[0].StudentRef),'TEST/1');
+  await parts.locator('input').first().fill('0');
+  assert.equal(await parts.locator('select').first().inputValue(),'Numeric');
+  await parts.locator('input').first().fill('');
+  assert.equal(await parts.locator('select').first().inputValue(),'Missing');
   assert.deepEqual(errors,[]);
   console.log('Direct CA, practical test and split exam entry passed, including save, clearing, zero, untouched blanks, source restrictions and locks.');
 } finally {await browser.close();}

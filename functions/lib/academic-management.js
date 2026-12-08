@@ -6642,11 +6642,22 @@ function academicChangedComponentScores(previousScores = [], nextScores = []) {
   });
 }
 
-// Only a recorded CBT cell may use the server-authorised correction override.
-// Blank cells follow their effective source rule (including an active Any rule).
-export function academicManualScoreCorrection(scheme, previous, nextScores, sheet = {}) {
-  const before = new Map(academicScoreCells(previous?.ComponentScores).map(cell => [cell.CellId, cell]));
+function academicCbtEntryKind(score, cellId, saved, source, historical) {
+  const correction = (score?.ManualScoreCorrections || []).find(row => row.CellId === cellId);
+  if (correction?.Kind === 'PaperEntry') return 'paper';
+  const recorded = ACADEMIC_RECORDED_SCORE_STATES.has(clean(saved?.State));
+  const cbtSource = mode => ['built-in-cbt', 'external-cbt'].includes(lower(mode));
+  if (cbtSource(source) || correction || (score?.CbtScoreSources || []).some(row => row.CellId === cellId)
+      || (recorded && (cbtSource(historical) || cbtSource(saved.SourceMode) || /^(Built-in|External) CBT batch /i.test(saved.Note || '')))) {
+    return recorded ? 'recorded' : 'blank';
+  }
+  return '';
+}
+
+export function academicManualScoreCorrection(scheme, previous, nextScores, sheet = {}, correctionRequest = null, channel = 'manual') {
   const previousScores = normalizeAcademicComponentScores(previous?.ComponentScores || [], scheme);
+  const original = new Map(academicScoreCells(previous?.ComponentScores).map(cell => [cell.CellId, cell]));
+  const before = new Map(academicScoreCells(previousScores).map(cell => [cell.CellId, { ...cell, SourceMode: original.get(cell.CellId)?.SourceMode }]));
   const changes = academicChangedComponentScores(previousScores, nextScores);
   const corrections = [];
   const requiresSourceValidation = changes.flatMap(componentScore => {
@@ -6660,23 +6671,22 @@ export function academicManualScoreCorrection(scheme, previous, nextScores, shee
         ? historical?.ScoreParts?.find(row => row.Id === cell.PartId)?.SourceMode
           || (historical?.SourceMode === 'any' ? 'any' : cell.PartId === 'objective' ? 'built-in-cbt' : 'manual')
         : historical.SourceMode) : '';
-      const hasCbtSource = (previous?.CbtScoreSources || []).some(row => row.CellId === cellId)
-        || (previous?.ManualScoreCorrections || []).some(row => row.CellId === cellId);
-      // Live Any permission must not erase legacy CBT provenance when the
-      // older score predates per-cell CbtScoreSources. Blank cells remain open.
-      const recordedCbt = ACADEMIC_RECORDED_SCORE_STATES.has(clean(old?.State))
-        && [historicalSource, lower(old?.SourceMode)].some(mode => ['built-in-cbt', 'external-cbt'].includes(mode));
-      const cbt = ['built-in-cbt', 'external-cbt'].includes(source) || hasCbtSource || recordedCbt;
-      if (!cbt) return true;
-      if (sheet.ScoreEditingReactivated !== true || clean(sheet.ScoreEditingReactivationReason).length < 5
-          || (!ACADEMIC_RECORDED_SCORE_STATES.has(clean(old?.State))
-            && !(previous?.ManualScoreCorrections || []).some(row => row.CellId === cellId))) {
-        throw failure('Reactivate score editing with a reason before correcting a recorded CBT score. Empty CBT fields must be uploaded.', 409, 'ACADEMIC_SCORE_SOURCE_FORBIDDEN');
+      const kind = academicCbtEntryKind(previous, cellId, old, source, historicalSource);
+      const targeted = correctionRequest?.CellId === cellId && kind === 'recorded';
+      if (correctionRequest && !targeted) throw failure('Select one recorded CBT mark for correction.');
+      if (!kind) return true;
+      if (channel !== 'manual' || sheet.ScoreEditingReactivated !== true || clean(sheet.ScoreEditingReactivationReason).length < 5
+          || (kind === 'recorded' && !targeted)) {
+        throw failure(kind === 'recorded' ? 'Use Correct recorded CBT mark for this pupil.'
+          : 'Reactivate the subject to enter a paper mark.', 409, 'ACADEMIC_SCORE_SOURCE_FORBIDDEN');
       }
-      corrections.push({ CellId: cellId,
-        Before: { State: old.State, RawScore: old.RawScore ?? null },
+      if (!['Numeric', 'Missing'].includes(cell.State) || (targeted && cell.State !== 'Numeric')) {
+        throw failure('Enter the raw paper mark or leave the paper entry Missing.', 409, 'ACADEMIC_SCORE_SOURCE_FORBIDDEN');
+      }
+      corrections.push({ CellId: cellId, Kind: targeted ? 'CbtCorrection' : 'PaperEntry',
+        Before: { State: old?.State || 'Missing', RawScore: old?.RawScore ?? null },
         After: { State: cell.State, RawScore: cell.RawScore ?? null },
-        Reason: clean(sheet.ScoreEditingReactivationReason),
+        Reason: targeted ? clean(correctionRequest.Reason) : clean(sheet.ScoreEditingReactivationReason),
         AuthorisedBy: clean(sheet.ScoreEditingReactivatedByUsername || sheet.ScoreEditingReactivatedBy),
         AuthorisedAt: clean(sheet.ScoreEditingReactivatedAt) });
       return false;
@@ -6685,17 +6695,23 @@ export function academicManualScoreCorrection(scheme, previous, nextScores, shee
     const Parts = componentScore.Parts.filter(cell => check(cell, true));
     return Parts.length ? [{ ...componentScore, Parts }] : [];
   });
-  const issues = academicScoreSourceIssues(scheme, requiresSourceValidation, 'manual');
+  const issues = academicScoreSourceIssues(scheme, requiresSourceValidation, channel);
   if (issues.length) throw failure(issues[0], 409, 'ACADEMIC_SCORE_SOURCE_FORBIDDEN');
   return corrections;
 }
 
 export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
-  const context = await academicScoreSheetContext(env, user, input, 'canEnterScores',
+  const correctionRequest = input.RecordedCbtCorrection;
+  const capability = correctionRequest ? 'canManageScoreCorrections' : 'canEnterScores';
+  const context = await academicScoreSheetContext(env, user, input, capability,
     ACADEMIC_SCOREBOOK_STATE_KEYS.filter(key => !['scoreImports', 'scoreSyncBatches'].includes(key)));
   const { scope, state, SheetId, existing, roster, scheme } = context;
   if (existing && lower(existing.Status) !== 'draft') throw failure('Only a Draft score sheet can be edited.', 409, 'ACADEMIC_SCORE_SHEET_LOCKED');
   const suppliedRows = academicScoreRowsInput(input.Rows);
+  if (correctionRequest && (clean(correctionRequest.Reason).length < 5 || !clean(correctionRequest.CellId)
+      || suppliedRows.length !== 1 || !clean(suppliedRows[0].RevisionToken))) {
+    throw failure('Select one recorded CBT mark and provide a correction reason.');
+  }
   if (!suppliedRows.length) throw failure('Enter at least one student score before saving.');
   if (suppliedRows.length > 200) throw failure('Save at most 200 student scores at a time.');
   const rosterRefs = new Set(roster.map((row) => lower(row.StudentRef)));
@@ -6718,8 +6734,12 @@ export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
     if (lockedChanges.length) {
       throw failure('One or more saved score cells are locked. Ask an Admin or Management user to reactivate this subject and arm before editing them.', 409, 'ACADEMIC_SCORE_CELL_LOCKED');
     }
-    const corrections = academicManualScoreCorrection(scheme, previous, normalizedScores, existing || {})
-      .map(correction => ({ ...correction, CorrectedAt: timestamp, CorrectedBy: actorName(user), CorrectedByUsername: actorUsername(user) }));
+    const corrections = academicManualScoreCorrection(scheme, previous, normalizedScores, existing || {}, correctionRequest)
+      .map(correction => ({ ...correction, CorrectedAt: timestamp, CorrectedBy: actorName(user), CorrectedByUsername: actorUsername(user),
+        ...(correctionRequest ? { AuthorisedAt: timestamp, AuthorisedBy: actorUsername(user) } : {}) }));
+    if (correctionRequest && corrections.length !== 1) {
+      throw failure('A correction must change exactly the selected recorded CBT mark.');
+    }
     const calculated = calculateAcademicStudentScore(scheme, normalizedScores);
     return {
       previous,
@@ -6736,7 +6756,7 @@ export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
           : existing?.ScoreEditingReactivated ? [] : academicLockedScoreCellIds(previous || {}),
         ...(lockOnSave ? { ScoreCellsLockedAt: timestamp, ScoreCellsLockedBy: actorName(user),
           ScoreCellsLockedByUsername: actorUsername(user) } : {}),
-        SourceType: corrections.length ? 'ManualCorrection' : 'Manual', SourceId: '',
+        SourceType: corrections.length ? (corrections.every(c => c.Kind === 'PaperEntry') ? 'PaperEntry' : 'ManualCorrection') : 'Manual', SourceId: '',
         ...(corrections.length ? { ManualScoreCorrections: [
           ...(previous?.ManualScoreCorrections || []).filter(old => !corrections.some(row => row.CellId === old.CellId)),
           ...corrections
@@ -6777,7 +6797,8 @@ export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
   // Structured audit chunks retain complete before/after evidence without
   // exceeding Firestore's 500-write transaction limit for a 200-student save.
   for (let index = 0; index < corrected.length; index += 25) {
-    const audit = auditWrite(user, 'CORRECT_CBT_SCORE', 'scoreSheet', sheet, 'Authorised CBT score corrections');
+    const audit = correctionRequest ? auditWrite(user, 'CORRECT_CBT_SCORE', 'scoreSheet', sheet, 'Authorised CBT score correction')
+      : auditWrite(user, 'ENTER_PAPER_MARK', 'scoreSheet', sheet, 'Paper marks entered after subject reactivation');
     audit.data.ScoreCorrections = corrected.slice(index, index + 25).map(item => ({
       ScoreId: item.record.ScoreId, StudentRef: item.record.StudentRef, Cells: item.corrections
     }));
@@ -8418,6 +8439,7 @@ export async function importAcademicScores(env, user = {}, input = {}) {
     if (lockedChanges.length) {
       throw failure('The spreadsheet would replace saved score cells. Ask an Admin or Management user to reactivate this subject and arm before importing corrections.', 409, 'ACADEMIC_SCORE_CELL_LOCKED');
     }
+    academicManualScoreCorrection(scheme, previous, row.Calculated.ComponentScores, existing || {}, null, 'spreadsheet');
     PreviousScores.push({ ScoreId, Existed: Boolean(previous), Data: previous ? withoutMetadata(previous) : null });
     return {
       previous,
@@ -8983,9 +9005,9 @@ async function syncAcademicCbtScoresAttempt(env, user = {}, input = {}) {
     }
     let ScoreId, previous;
     let cbtSources = null;
+    const correctedCellId = `${component.Id}${component.ScoreEntryMode === 'objective-theory' ? `:${clean(input.AssessmentPartId) || 'objective'}` : ''}`;
     try {
       ({ ScoreId, previous } = academicExistingStudentScore(state.studentScores, SheetId, row.StudentRef));
-      const correctedCellId = `${component.Id}${component.ScoreEntryMode === 'objective-theory' ? `:${clean(input.AssessmentPartId) || 'objective'}` : ''}`;
       const others = state.studentScores.filter(score => score.SheetId !== SheetId
         && lower(score.StudentRef) === lower(row.StudentRef) && score.ClassId === input.ClassId
         && score.SessionId === input.SessionId && score.TermId === input.TermId && score.SubjectId === input.SubjectId);
@@ -9032,7 +9054,9 @@ async function syncAcademicCbtScoresAttempt(env, user = {}, input = {}) {
       if (!['ACADEMIC_CBT_SYNC_ATTEMPT_CONFLICT', 'ACADEMIC_CBT_SYNC_ATTEMPT_REQUIRED',
         'ACADEMIC_SCORE_IDENTITY_AMBIGUOUS', 'ACADEMIC_SCORE_IDENTITY_CONFLICT'].includes(error?.code)) throw error;
       rejectedScores.push({ StudentRef: row.StudentRef, Code: error.code,
-        Reason: error.code === 'ACADEMIC_CBT_SYNC_ATTEMPT_REQUIRED' ? error.message : (previous?.ManualScoreCorrections || []).length
+        Reason: (previous?.ManualScoreCorrections || []).some(c => c.CellId === correctedCellId && c.Kind === 'PaperEntry')
+          ? 'A paper entry is preserved. Review this CBT attempt before changing the mark.'
+          : error.code === 'ACADEMIC_CBT_SYNC_ATTEMPT_REQUIRED' ? error.message : (previous?.ManualScoreCorrections || []).length
           ? 'An authorised score correction is preserved. This attempt was not posted.'
           : 'An earlier accepted result is preserved. This attempt was not posted.' });
       return [];

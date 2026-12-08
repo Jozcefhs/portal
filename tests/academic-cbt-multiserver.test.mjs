@@ -308,7 +308,7 @@ test('French conversion preserves the first centre result and authorised manual 
   assert.equal(JSON.stringify(f.rows(collections.studentScores).find(row=>row.StudentRef==='DCA/001')),saved);
   const request={...frenchScope,SheetId:'sheet',Reason:'Authorised correction',RevisionToken:f.rows(collections.scoreSheets)[0].__updateTime};
   await f.ctx.reactivateAcademicScoreEditing(frenchEnv,actor,request);
-  await f.ctx.saveAcademicScoreDraft(frenchEnv,actor,{...frenchScope,SheetId:'sheet',SheetRevisionToken:f.rows(collections.scoreSheets)[0].__updateTime,
+  await f.ctx.saveAcademicScoreDraft(frenchEnv,actor,{...frenchScope,RecordedCbtCorrection:{CellId:'ca1',Reason:'Correct French result'},SheetId:'sheet',SheetRevisionToken:f.rows(collections.scoreSheets)[0].__updateTime,
     Rows:[{StudentRef:'DCA/001',RevisionToken:f.rows(collections.studentScores)[0].__updateTime,ComponentScores:[{ComponentId:'ca1',RawScore:85}]}]});
   const before=JSON.stringify([...f.db]); await f.post(p);
   assert.equal(JSON.stringify([...f.db]),before);
@@ -446,7 +446,7 @@ test('an existing receipt alone never proves missing, wrong-subject or changed m
 test('authorised CBT correction is atomic, audited, relocked and protected against later uploads', async () => {
   const f=fixture(), first=await a.batch([['DCA/001',81,'a1']]); await f.post(first);
   const original=f.rows(collections.studentScores)[0];
-  const save=()=>f.ctx.saveAcademicScoreDraft(env,actor,{...scope,SheetId:'sheet',
+  const save=(correction={},user=actor)=>f.ctx.saveAcademicScoreDraft(env,user,{...scope,...correction,SheetId:'sheet',
     SheetRevisionToken:f.rows(collections.scoreSheets)[0].__updateTime,
     Rows:[{StudentRef:'DCA/001',RevisionToken:f.rows(collections.studentScores)[0].__updateTime,
       ComponentScores:[{ComponentId:'exam',RawScore:90}]}]});
@@ -454,7 +454,10 @@ test('authorised CBT correction is atomic, audited, relocked and protected again
   const request={...scope,SheetId:'sheet',Reason:'Answer key reviewed by the principal',RevisionToken:f.rows(collections.scoreSheets)[0].__updateTime};
   await assert.rejects(f.ctx.reactivateAcademicScoreEditing(env,{...actor,role:'Teacher'},request),error=>error.status===403);
   await f.ctx.reactivateAcademicScoreEditing(env,actor,request);
-  await save();
+  const specific={RecordedCbtCorrection:{CellId:'exam',Reason:'Verified the marking key'}};
+  await assert.rejects(save(),{code:'ACADEMIC_SCORE_SOURCE_FORBIDDEN'});
+  await assert.rejects(save(specific,{...actor,role:'Teacher'}),error=>error.status===403);
+  await save(specific);
   const corrected=f.rows(collections.studentScores)[0];
   assert.equal(corrected.ComponentScores[0].RawScore,90);
   assert.deepEqual(corrected.CbtScoreSources,original.CbtScoreSources);
@@ -477,23 +480,39 @@ test('a stale correction request cannot change either score or audit history', a
   const f=fixture(); await f.post(await a.batch([['DCA/001',81,'a1']]));
   await f.ctx.reactivateAcademicScoreEditing(env,actor,{...scope,SheetId:'sheet',Reason:'Review marking',RevisionToken:f.rows(collections.scoreSheets)[0].__updateTime});
   const before=structuredClone([...f.db]);
-  await assert.rejects(f.ctx.saveAcademicScoreDraft(env,actor,{...scope,SheetId:'sheet',SheetRevisionToken:'stale',
+  await assert.rejects(f.ctx.saveAcademicScoreDraft(env,actor,{...scope,SheetId:'sheet',SheetRevisionToken:'stale',RecordedCbtCorrection:{CellId:'exam',Reason:'Rechecked script'},
     Rows:[{StudentRef:'DCA/001',RevisionToken:f.rows(collections.studentScores)[0].__updateTime,ComponentScores:[{ComponentId:'exam',RawScore:90}]}]}),error=>error.status===409);
   assert.deepEqual([...f.db],before);
 });
 
-test('200 corrected students retain complete audit evidence in one bounded atomic commit', async () => {
+test('one unlock permits a paper score without overwriting the recorded zero or accepting a later upload',async()=>{
   const f=fixture();
-  const refs=Array.from({length:200},(_,index)=>`DCA/${String(index+1).padStart(3,'0')}`);
-  for(const ref of refs) f.put(collections.studentMemberships,ref.replace('/','-'),{...scope,RecordId:ref.replace('/','-'),StudentRef:ref,Status:'Active'});
-  await f.post(await a.batch(refs.map((ref,index)=>[ref,81,`attempt-${index}`])));
-  await f.ctx.reactivateAcademicScoreEditing(env,actor,{...scope,SheetId:'sheet',Reason:'Verified marking correction for batch',RevisionToken:f.rows(collections.scoreSheets)[0].__updateTime});
-  const Rows=f.rows(collections.studentScores).map(score=>({StudentRef:score.StudentRef,RevisionToken:score.__updateTime,ComponentScores:[{ComponentId:'exam',RawScore:90}]}));
-  await f.ctx.saveAcademicScoreDraft(env,actor,{...scope,SheetId:'sheet',SheetRevisionToken:f.rows(collections.scoreSheets)[0].__updateTime,Rows});
-  assert.ok(f.commits.at(-1).length<=500);
-  const audited=f.rows(collections.audit).filter(row=>row.Action==='CORRECT_CBT_SCORE').flatMap(row=>row.ScoreCorrections);
-  assert.equal(audited.length,200);
-  assert.ok(audited.every(row=>row.Cells[0].Before.RawScore===81 && row.Cells[0].After.RawScore===90));
+  await f.post(await a.batch([['DCA/001',0,'attempt-zero']]));
+  const sheet=()=>f.rows(collections.scoreSheets)[0];
+  const scores=()=>f.rows(collections.studentScores);
+  const zero=scores()[0];
+  await f.ctx.reactivateAcademicScoreEditing(env,{...actor,role:'ICT'},{...scope,SheetId:'sheet',
+    Reason:'Paper sitting after device failure',RevisionToken:sheet().__updateTime});
+  const teacher={...actor,role:'Teacher',username:'teacher'};
+  const save=Rows=>f.ctx.saveAcademicScoreDraft(env,teacher,{...scope,SheetId:'sheet',SheetRevisionToken:sheet().__updateTime,Rows});
+  const paper={StudentRef:'DCA/002',ComponentScores:[{ComponentId:'exam',RawScore:63}]};
+  await assert.rejects(save([paper,{StudentRef:zero.StudentRef,RevisionToken:zero.__updateTime,
+    ComponentScores:[{ComponentId:'exam',State:'Missing'}]}]),{code:'ACADEMIC_SCORE_SOURCE_FORBIDDEN'});
+  assert.equal(scores().length,1);
+  await save([paper]);
+  assert.deepEqual(scores().find(s=>s.StudentRef===zero.StudentRef),zero);
+  const saved=scores().find(s=>s.StudentRef===paper.StudentRef);
+  const entry=saved.ManualScoreCorrections[0];
+  assert.equal(entry.Kind,'PaperEntry');
+  assert.equal(entry.Before.State,'Missing');assert.equal(entry.After.RawScore,63);
+  assert.equal(entry.CorrectedByUsername,'teacher');
+  assert.equal(entry.Reason,'Paper sitting after device failure');
+  assert.ok(f.rows(collections.audit).some(row=>row.Action==='ENTER_PAPER_MARK'));
+  for (const mark of [63,55]) {
+    const uploaded=await f.post(await b.batch([['DCA/002',mark,'late-'+mark]]));
+    assert.equal(uploaded.scoreSyncReceipt.RejectedCount,1);
+    assert.equal(scores().find(s=>s.StudentRef===paper.StudentRef).ComponentScores[0].RawScore,63);
+  }
 });
 
 test('ICT can prepare and commit its own signed upload without a separate reviewer',async()=>{
