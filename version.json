@@ -1,8 +1,8 @@
 {
-  "version": "3.1.89",
+  "version": "3.1.90",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.89.exe",
-  "sha256": "1b43ce3252df88aa5d637edcd86e5b6c5421402ca4c95c4d9b3cc05aabcf22da",
-  "notes": "The local CBT server covers disconnected exam papers, preserves saved answers and tracks interruptions. Reconnect to exam Wi-Fi remains available throughout the paper. Includes Student CBT 0.4.0."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.90.exe",
+  "sha256": "d15a70711f9bc215767be4e89ca7468ee0900a77ef9b7f1dd0de0b6e2c5ae050",
+  "notes": "Objective and theory papers show Wi-Fi recovery during an interruption. On Windows the recovery button opens Wi-Fi settings. Includes the signed Student CBT 0.4.0 app."
 }
