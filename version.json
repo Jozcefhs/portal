@@ -1,8 +1,8 @@
 {
-  "version": "3.1.90",
+  "version": "3.1.91",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.90.exe",
-  "sha256": "d15a70711f9bc215767be4e89ca7468ee0900a77ef9b7f1dd0de0b6e2c5ae050",
-  "notes": "Objective and theory papers show Wi-Fi recovery during an interruption. On Windows the recovery button opens Wi-Fi settings. Includes the signed Student CBT 0.4.0 app."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.91.exe",
+  "sha256": "2944f4cffd85288c99dd06d23651000b9ae77caa52b3b00a268178e96aed2b85",
+  "notes": "Objective and theory papers show Wi-Fi recovery during interruptions. Windows opens Wi-Fi settings. Tablet browsers leave fullscreen to reach network controls and return to the same attempt. Includes signed Student CBT 0.4.0."
 }
