@@ -1,8 +1,8 @@
 {
-  "version": "3.1.88",
+  "version": "3.1.89",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.88.exe",
-  "sha256": "9039bb8ae72d7a2acd34ccaf1fdfa8d1422f1e38ccd1684f1f43351c8ce126c2",
-  "notes": "Student home checks the local CBT server connection. The countdown stays visible while scrolling during an exam. Includes Student CBT 0.4.0."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.89.exe",
+  "sha256": "1b43ce3252df88aa5d637edcd86e5b6c5421402ca4c95c4d9b3cc05aabcf22da",
+  "notes": "The local CBT server covers disconnected exam papers, preserves saved answers and tracks interruptions. Reconnect to exam Wi-Fi remains available throughout the paper. Includes Student CBT 0.4.0."
 }
