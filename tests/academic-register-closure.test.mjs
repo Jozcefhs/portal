@@ -76,3 +76,29 @@ test('partial days are flagged, changes invalidate confirmation, and only manage
   await f.call({...input,PreviewToken:next.token},true);
   assert.equal(calendar.registerLastDay(f.term,'b'),'');
 });
+
+test('read-only classroom comparison reports the current daily register beside every saved end-of-term percentage',async()=>{
+  const f=fixture();
+  Object.assign(f.term,{StartDate:'2020-09-21',EndDate:'2020-12-11',AttendanceRegisterClosure:{LastDay:'2020-12-04'}});
+  const roster=Array.from({length:30},(_,index)=>({...f.records.studentMemberships[0],StudentRef:'P'+index}));
+  f.records.studentMemberships=roster;
+  const schedule=calendar.classroomAttendanceDays(f.term,{Exceptions:[{Date:'2020-12-03',Status:'Closed'}]},roster,[],'2020-12-11','a');
+  const dates=schedule.days.filter(day=>day.date!=='2020-10-22');
+  f.records.studentAttendance=dates.flatMap(({date})=>roster.map(member=>({...member,AttendanceDate:date,Mode:'Daily',Status:'Present'})));
+  f.records.termResults=roster.map(member=>({...member,Status:'Approved',ResultType:'End of Term',Attendance:{AttendancePercentage:59.3}}));
+  assert.equal(f.records.studentAttendance.length,1590);
+  const saved=structuredClone(f.records.termResults);
+  const {summary,changed}=await f.call({Operation:'review',AllClassrooms:false,ArmIds:['a']});
+  assert.equal(changed,false);
+  assert.deepEqual(Array.from(summary[0].missing),['2020-10-22']);
+  assert.equal(summary[0].comparisons.length,30);
+  for (const row of summary[0].comparisons) {
+    assert.equal(row.before,59.3);
+    assert.equal(row.status,'Approved');
+    assert.equal(row.expected,54);
+    assert.equal(row.attended,53);
+    assert.equal(row.after,98.1);
+  }
+  assert.deepEqual(f.records.termResults,saved);
+  assert.equal(f.writes.length,0);
+});

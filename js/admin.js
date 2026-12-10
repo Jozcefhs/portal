@@ -17084,7 +17084,8 @@ function academicTermResultsWorkspace(data, rows) {
   </form>` : `<div class="academic-view-only-note"><strong>Term results are controlled by academic reviewers.</strong><span>Teachers may add draft remarks only for classrooms where they are the Form Teacher or Assistant.</span></div>`;
   const summary = `<div class="academic-result-summary-grid"><div><small>${learner.Plural}</small><strong>${selectedResults.length}</strong></div><div><small>Draft</small><strong>${statusCounts['Calculated Draft'] || 0}</strong></div><div><small>Approved</small><strong>${statusCounts.Approved || 0}</strong></div><div><small>Published / locked</small><strong>${(statusCounts.Published || 0) + (statusCounts.Locked || 0)}</strong></div></div>`;
   const batchToolbar = `<div class="academic-management-editor academic-management-editor-wide" data-academic-result-batch-toolbar>${data.manageResultCommentDefaults && !subjectRequest ? '<button type="button" class="secondary" data-result-comment-defaults>Default result comments</button>' : ''}<div class="academic-batch-controls"><label>Classroom<select data-academic-result-batch-classroom>${academicSelectOptions(classrooms,selectedArm?.ArmId,classroomLabel,'Choose classroom')}</select></label><label>Report type<select data-academic-result-workflow-type><option value="">All report types</option><option>Mid-Term</option><option>End of Term</option></select></label></div>
-      <div data-academic-result-workflow-filter></div><p class="muted">Submitted / reviewed means ready for approval. Published includes locked results. Missing assessments remain pending without holding back complete results.</p>${!subjectRequest && (data.permissions?.canReviewResults || data.permissions?.canPublishResults) ? `<button type="button" data-academic-result-batch${selectedArm?'':' disabled'}>Batch result actions</button>` : ''}</div>`;
+      <div data-academic-result-workflow-filter></div><p class="muted">Submitted / reviewed means ready for approval. Published includes locked results. Missing assessments remain pending without holding back complete results.</p>${!subjectRequest && (data.permissions?.canReviewResults || data.permissions?.canPublishResults) ? `<button type="button" data-academic-result-batch${selectedArm?'':' disabled'}>Batch result actions</button>` : ''}
+      ${!subjectRequest && selectedArm && data.permissions?.canManageTimetables && endTermResults.length ? '<button type="button" class="secondary" data-result-attendance-compare>Compare register attendance</button>' : ''}</div>`;
   const register = table('Term Result Workflow', selectedResults, [
     { label: learner.Singular, render: (row) => `<strong class="academic-result-student-name">${escapeHtml(academicLabel(data.students, row.StudentRef, row.StudentRef))}</strong><small>${escapeHtml(row.StudentRef)}</small>` },
     { label: 'Report', render: (row) => `<strong>${escapeHtml(row.ResultType || 'End of Term')}</strong><small>${escapeHtml((row.IncludedAssessmentComponentIds || []).join(', '))}</small>` },
@@ -20544,7 +20545,7 @@ function bindAcademicManagement() {
         panelEl.querySelector('[data-academic-attendance-register] [name=AttendanceDate]')?.focus();
       }
     };
-    const loadCalendar = () => import('./academic-attendance-days.js?v=attendance-register-closure');
+    const loadCalendar = () => import('./academic-attendance-days.js?v=20261210-register-comparison');
     const menu = attendanceForm.closest('[data-academic-task-workspace="presence"]')?.querySelector('.academic-task-menu');
     if (menu) loadCalendar().then(({ bindAttendanceSidebar }) => {
       if (isCurrent()) bindAttendanceSidebar(menu, options, academicManagementData, JSON.stringify(scope), () => showAcademicManagementTask('presence','mark'));
@@ -21073,7 +21074,7 @@ function bindAcademicManagement() {
     const scope = staffWorkspaceReadScope();
     const isCurrent = () => scope === staffWorkspaceReadScope() && activeSection === 'academics' && academicManagementView === 'results';
     const selection = academicManagementData?.workspaceRecordSelection;
-    const { openDefaultResultComments } = await import('./academic-default-comments.js?v=2');
+    const { openDefaultResultComments } = await import('./academic-default-comments.js?v=3');
     if (!isCurrent()) return;
     await openDefaultResultComments({ branchId, branchName, isCurrent, request: academicManagementRequest, refresh: () => loadAcademicManagement({
       records: Boolean(selection), classId: selection?.ClassId, armId: selection?.ArmId
@@ -21147,7 +21148,7 @@ function bindAcademicManagement() {
   panelEl.querySelector('[data-academic-result-batch-classroom]')?.addEventListener('change',event=>{
     academicResultDraft.armId=clean(event.target.value);renderAcademicManagement(academicManagementData);
   });
-  panelEl.querySelector('[data-academic-result-batch]')?.addEventListener('click',async event=>{
+  panelEl.querySelectorAll('[data-academic-result-batch], [data-result-attendance-compare]').forEach(button=>button.addEventListener('click',async event=>{
     const branch=selectedBranchId,username=currentUser?.username,arm=academicFind(academicManagementData?.arms||[],academicResultDraft.armId);
     if(!arm)return;
     const scope={SchoolSection:academicManagementFilters.section,SessionId:academicManagementFilters.sessionId,TermId:academicManagementFilters.termId,ClassId:arm.ClassId,ArmId:arm.ArmId};
@@ -21156,7 +21157,15 @@ function bindAcademicManagement() {
       &&scope.TermId===academicManagementFilters.termId&&scope.ArmId===academicResultDraft.armId;
     await runButtonAction(event.currentTarget,'Opening…',async()=>{
       try{
-        const {openAcademicResultBatch}=await import('./academic-result-batch.js?v=20261126-batch-withdrawal');if(!isCurrent())return;
+        if(button.hasAttribute('data-result-attendance-compare')){
+          const [{openResultAttendanceComparison}, response]=await Promise.all([
+            import('./academic-attendance-days.js?v=20261210-register-comparison'),
+            academicManagementRequest('previewAttendanceRegisterClosure',{...scope,Operation:'review',AllClassrooms:false,ArmIds:[arm.ArmId]})
+          ]);
+          if(isCurrent())openResultAttendanceComparison(response.summary);
+          return;
+        }
+        const {openAcademicResultBatch}=await import('./academic-result-batch.js?v=20261210-batch-reopen');if(!isCurrent())return;
         const rows=academicCurrentRows(academicManagementData),inRoom=row=>row.ClassId===scope.ClassId&&row.ArmId===scope.ArmId;
         openAcademicResultBatch({reportType:panelEl.querySelector('[data-academic-result-workflow-type]')?.value,results:rows.termResults.filter(inRoom),memberships:rows.studentMemberships.filter(row=>inRoom(row)&&academicIsActive(row)),scope,
           title:[academicLabel(rows.classes,arm.ClassId),arm.Name,academicLabel(academicManagementData.sessions,scope.SessionId),academicLabel(academicManagementData.terms,scope.TermId)].join(' · '),
@@ -21164,7 +21173,7 @@ function bindAcademicManagement() {
           request:academicManagementRequest,isCurrent,onSaved:data=>{if(isCurrent())renderAcademicManagement(data,data.message);}});
       }catch(error){setStatus(document.getElementById('academicManagementStatus'),error.message,'bad');}
     });
-  });
+  }));
   bindAcademicResultRecalculation(panelEl);
   panelEl.querySelectorAll('[data-academic-result-status]').forEach((button) => button.addEventListener('click', async () => {
     const result = academicFind(academicManagementData?.termResults || [], button.dataset.academicResultId);

@@ -1,4 +1,5 @@
 import { normalizeAcademicPolicy } from './academic-policy.js';
+import { renderScoreRangeComment, scoreRangeForAverage } from '../../js/academic-comment-ranges.js';
 import { academicAssessmentScheme, calculateAcademicStudentScore } from './academic-scorebook.js';
 import { dailyAttendanceBasis } from './academic-school-calendar.js';
 import { academicSubjectName } from './academic-result-subject-labels.js';
@@ -159,6 +160,8 @@ export function editedResultCommentOrigins(before, after) {
 export function applyResultCommentDefaults(row, previous, templates = {}, refresh = false) {
   const context = commentContext(row);
   const standard = academicAutomaticResultComments(context, row.PolicySnapshot);
+  const range = templates?.UseScoreRanges === true ? scoreRangeForAverage(templates.ScoreRanges, row.OverallAverage) : null;
+  const averageChanged = range && previous && Number(previous.OverallAverage) !== Number(row.OverallAverage);
   const prior = previous ? recordedAutomaticComments(previous) : {};
   const output = { AutomaticComments: {} };
   for (const field of remarkFields) {
@@ -169,9 +172,9 @@ export function applyResultCommentDefaults(row, previous, templates = {}, refres
       continue;
     }
     const template = clean(templates?.[field]) || '{standardComment}';
-    const text = template.replace(/\{(standardComment|average)\}/g,
-      (_, key) => key === 'average' ? String(row.OverallAverage ?? '') : standard[field]);
-    output[field] = previous && !refresh && existing !== undefined ? existing : text;
+    const text = range ? renderScoreRangeComment(range[field], row.OverallAverage)
+      : template.replace(/\{(standardComment|average)\}/g, (_, key) => key === 'average' ? String(row.OverallAverage ?? '') : standard[field]);
+    output[field] = previous && !refresh && !averageChanged && existing !== undefined ? existing : text;
     output.AutomaticComments[field] = output[field];
   }
   return output;

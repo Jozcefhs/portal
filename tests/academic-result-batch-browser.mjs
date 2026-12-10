@@ -68,7 +68,7 @@ try{
   await page.evaluate(()=>{scopeCurrent=true;openBatch({...settings,permissions:{canReviewResults:true},
     results:[{ResultId:'ready',StudentRef:'TEST/1',ResultType:'Mid-Term',Status:'Calculated Draft',RevisionToken:'v1'}],
     request:async()=>({batchResults:[]})});});
-  dialog=page.getByRole('dialog');assert.equal(await dialog.locator('[data-action] option').count(),2);
+  dialog=page.getByRole('dialog');assert.equal(await dialog.locator('[data-action] option').count(),3);
   await dialog.getByRole('button',{name:'Select eligible visible students'}).click();await dialog.locator('[data-apply]').click();
   assert.match(await dialog.locator('[data-status]').textContent(),/did not confirm every selected student/);
   assert.equal(await dialog.locator('[data-result]:checked').count(),1);assert.equal(await page.evaluate(()=>saved.length),2);
@@ -103,6 +103,44 @@ try{
   assert.deepEqual(withdrawal.payload.ResultIds,['one','two']);
   assert.deepEqual(withdrawal.payload.RevisionTokens,{one:'v1',two:'v2'});
   assert.equal(withdrawal.payload.Reason,'Correction approved');assert.equal(withdrawal.payload.ImpactAcknowledged,true);
+
+  await page.evaluate(()=>{
+    requests.length=0;
+    openBatch({...settings, results:[
+      {ResultId:'one',StudentRef:'P1',Status:'Approved',RevisionToken:'v1'},
+      {ResultId:'two',StudentRef:'P2',Status:'Published',RevisionToken:'v2'}],
+      request:async(action,payload)=>{
+        requests.push({action,payload});
+        return {resultWorkflowOutcomes:payload.ResultIds.map(ResultId=>({ResultId,Outcome:'Updated'}))};
+      }});
+  });
+  dialog=page.getByRole('dialog',{name:'Batch result actions'});
+  await dialog.getByLabel('Action',{exact:true}).selectOption('Calculated Draft');
+  await dialog.getByRole('button',{name:'Select eligible visible students'}).click();
+  assert.equal(await dialog.locator('[data-result="two"]').isDisabled(),true);
+  await dialog.locator('[data-apply]').click();
+  const reopen=page.getByRole('dialog',{name:'Reopen 1 result?'});
+  await reopen.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.equal(await page.evaluate(()=>requests.length),0);
+  await dialog.locator('[data-apply]').click();
+  await reopen.getByLabel('Correction reason').fill('Marking has finished');
+  await reopen.getByRole('button',{name:'Reopen selected results'}).click();
+  await dialog.waitFor({state:'detached'});
+  const reopened=await page.evaluate(()=>requests[0]);
+  assert.equal(reopened.action,'changeAcademicTermResultStatus');
+  assert.deepEqual(reopened.payload.ResultIds,['one']);
+  assert.equal(reopened.payload.Status,'Calculated Draft');
+  assert.equal(reopened.payload.Reason,'Marking has finished');
+  await page.evaluate(async source=>{
+    const module=await import(URL.createObjectURL(new Blob([source],{type:'text/javascript'})));
+    module.openResultAttendanceComparison([{classroom:'Grade 4 / Distinction',lastDay:'2026-12-04',missing:['2026-10-22'],
+      comparisons:[{reference:'TEST/1',student:'Pupil One',type:'End of Term',status:'Approved',before:59.3,after:98.1,attended:53,expected:54},
+      {reference:'TEST/2',student:'Midterm pupil',type:'Mid-Term',before:80,after:100,attended:54,expected:54}]}]);
+  },await read('js/academic-attendance-days.js'));
+  const comparison=page.getByRole('dialog',{name:'Compare register attendance'});
+  assert.match(await comparison.innerText(),/2026-10-22/);
+  assert.deepEqual(await comparison.locator('tbody td').allTextContents(),['Pupil One · TEST/1','End of Term','Approved','59.3%','98.1%','53 / 54']);
+  await comparison.getByRole('button',{name:'Close'}).click();
 
   const adminSource=await read('js/admin.js');
   const subjectFunctions=adminSource.slice(adminSource.indexOf('function academicSubjectChangeRequests('),adminSource.indexOf('function academicArmSubjectRegister('))

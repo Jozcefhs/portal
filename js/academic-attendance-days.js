@@ -105,6 +105,43 @@ export function bindAttendanceSidebar(menu, options, workspace, scope, showRegis
   details.open = window.matchMedia('(min-width: 701px)').matches;
 }
 
+function renderAttendanceComparison(report, rooms, current = false) {
+  report.replaceChildren();
+  for (const room of rooms) {
+    const section = document.createElement('details'), title = document.createElement('summary');
+    title.textContent = room.classroom + ' · ' + (room.lastDay ? 'Last day '+room.lastDay : 'Open') + ' · '+room.missing.length+' days need marking';
+    section.append(title); section.open = rooms.length === 1;
+    if (room.missing.length) {
+      const missing=document.createElement('p'); missing.textContent='Needs marking: '+room.missing.join(', ');section.append(missing);
+    }
+    const table = document.createElement('table');
+    const header = table.createTHead().insertRow();
+    for(const name of ['Pupil','Report','Status','Saved attendance',current?'Current register':'Revised attendance','Days attended / expected']){
+      const th=document.createElement('th'); th.textContent=name; header.append(th);
+    }
+    const body=table.createTBody();
+    for(const row of room.comparisons) {
+      const tr=body.insertRow();
+      for(const value of [row.student===row.reference ? row.reference : row.student+' · '+row.reference,row.type||'—',row.status||'No result',row.before==null?'—':row.before+'%',row.after+'%',row.attended+' / '+row.expected]) tr.insertCell().textContent=value;
+    }
+    section.append(table);report.append(section);
+  }
+}
+
+export function openResultAttendanceComparison(rooms) {
+  const dialog=document.createElement('dialog');
+  dialog.className='academic-test-review-dialog academic-batch-review-dialog';
+  dialog.setAttribute('aria-label','Compare register attendance');
+  dialog.innerHTML='<header><h2>Compare register attendance</h2><button type="button">Close</button></header><p>Saved attendance is the figure captured on each end-of-term result. The current register counts daily marks through the last attendance day or today.</p><div class="attendance-register-controls"><div data-report></div></div><p>To update approved results, choose <strong>Batch result actions → Reopen for correction</strong>, then recalculate the end-of-term drafts and review them again.</p>';
+  renderAttendanceComparison(dialog.querySelector('[data-report]'), rooms.map(room => ({
+    ...room, comparisons:room.comparisons.filter(row => row.type === 'End of Term')
+  })), true);
+  dialog.querySelector('button').onclick=()=>dialog.close();
+  dialog.onclose=()=>dialog.remove();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function registerControls(parent, options, data, refresh) {
   if (!data.canManageClosure || !options.closureRequest) return;
   const details = document.createElement('details');
@@ -143,26 +180,7 @@ function registerControls(parent, options, data, refresh) {
       if (!options.isCurrent() || !details.isConnected) return;
       if (save) {options.saved(result.closure); await refresh();return;}
       token = result.token;
-      report.replaceChildren();
-      for (const room of result.summary) {
-        const section = document.createElement('details'), title = document.createElement('summary');
-        title.textContent = room.classroom + ' · ' + (room.lastDay ? 'Last day '+room.lastDay : 'Open') + ' · '+room.missing.length+' days need marking';
-        section.append(title); section.open = result.summary.length === 1;
-        if (room.missing.length) {
-          const missing=document.createElement('p'); missing.textContent='Needs marking: '+room.missing.join(', ');section.append(missing);
-        }
-        const table = document.createElement('table');
-        const header = table.createTHead().insertRow();
-        for(const name of ['Pupil','Report','Status','Saved attendance','Revised attendance','Days attended / expected']){
-          const th=document.createElement('th'); th.textContent=name; header.append(th);
-        }
-        const body=table.createTBody();
-        for(const row of room.comparisons) {
-          const tr=body.insertRow();
-          for(const value of [row.student===row.reference ? row.reference : row.student+' · '+row.reference,row.type||'—',row.status||'No result',row.before==null?'—':row.before+'%',row.after+'%',row.attended+' / '+row.expected]) tr.insertCell().textContent=value;
-        }
-        section.append(table);report.append(section);
-      }
+      renderAttendanceComparison(report,result.summary,action.value==='review');
       msg.textContent = 'Saved results keep their current attendance until recalculated. Reopen reviewed or approved results first. Published results require withdrawal and reapproval.';
       const saveButton=el('save'); saveButton.hidden = !result.changed; saveButton.textContent = action.value==='close'?'Confirm register closure':'Confirm reopening';
     } catch (error) {token='';el('save').hidden=true;msg.textContent=error.message || 'Could not complete the register action.';}

@@ -8,6 +8,7 @@ import * as branchAccess from '../functions/lib/staff-branch-access.js';
 import { safeScopeId } from '../functions/lib/school-scope.js';
 import * as management from '../functions/lib/academic-management.js';
 import { academicAutomaticResultComments, applyResultCommentDefaults, editedResultCommentOrigins } from '../functions/lib/academic-term-results.js';
+import { suggestedScoreRanges, validatedScoreRanges, scoreRangeForAverage, renderScoreRangeComment } from '../js/academic-comment-ranges.js';
 
 const source = await readFile(new URL('../functions/lib/academic-management.js', import.meta.url), 'utf8');
 const admin = { username: 'principal', role: 'Super Admin', edition: 'school', allowedSections: ['academics'], branchAccess: 'all', schoolSectionAccess: 'All' };
@@ -24,7 +25,7 @@ function fixture(rows = {}, injectRow = null) {
   const settings = new Map([[legacyId, {...template, TeacherRemark:'Legacy school wording', Version:'old', __updateTime:'v1'}]]);
   let revision = 0;
   const writes = [], reads = [];
-  const context = vm.createContext({ ...management, ...branchAccess, applyResultCommentDefaults, enforceActorBranch, safeScopeId,
+  const context = vm.createContext({ ...management, ...branchAccess, applyResultCommentDefaults, suggestedScoreRanges, validatedScoreRanges, enforceActorBranch, safeScopeId,
     TextEncoder, TextDecoder, crypto: webcrypto,
     getSchoolStructure: async () => ({ ActiveBranchId:'main', Branches:[{Id:'main',Name:'Main Branch'},{Id:'garden',Name:'Garden'}] }),
     getDocument: async (_env, collection, id) => {
@@ -174,4 +175,78 @@ test('cumulative legacy wording is recognised using annual totals, and subsequen
   assert.equal(next.TeacherRemark,'Another default');
   assert.equal(next.PrincipalRemark,'');
   assert.deepEqual(Object.keys(next.AutomaticComments), ['TeacherRemark']);
+});
+
+test('branch ranges cover fractional boundaries and the preview matches newly generated comments', () => {
+  const ranges = validatedScoreRanges([
+    {MinimumPercentage:0, TeacherRemark:'Building confidence at {average}%.', PrincipalRemark:'Further practice.'},
+    {MinimumPercentage:70.25, TeacherRemark:'Good progress at {average}%.', PrincipalRemark:'Strong work.'}
+  ]);
+  const defaults = {...template, UseScoreRanges:true, ScoreRanges:ranges};
+  for (const average of [0, 70.24, 70.25, 70.26, 100]) {
+    const range = scoreRangeForAverage([...ranges].reverse(), average);
+    assert.equal(range.MinimumPercentage, average >= 70.25 ? 70.25 : 0);
+    const row = {...original, OverallAverage:average};
+    const actual = applyResultCommentDefaults(row, undefined, defaults);
+    assert.equal(actual.TeacherRemark, renderScoreRangeComment(range.TeacherRemark, average));
+    assert.equal(actual.PrincipalRemark, range.PrincipalRemark);
+    assert.equal(applyResultCommentDefaults(row, undefined, {...defaults, UseScoreRanges:false}).TeacherRemark, template.TeacherRemark);
+  }
+  for (const average of ['', undefined, null, NaN, -1, 101]) assert.equal(scoreRangeForAverage(ranges,average),null);
+  const earlier = {...original, OverallAverage:70.24};
+  Object.assign(earlier, applyResultCommentDefaults(earlier, undefined, defaults));
+  earlier.PrincipalRemark = 'Personalised.';
+  const recalculated = applyResultCommentDefaults({...earlier,OverallAverage:70.25}, earlier, defaults);
+  assert.equal(recalculated.TeacherRemark,'Good progress at 70.25%.');
+  assert.equal(recalculated.PrincipalRemark,'Personalised.');
+});
+
+test('range settings reject invalid coverage and wording without changing saved settings', async () => {
+  const f = fixture(), ranges = suggestedScoreRanges();
+  const save = (overrides) => f.request('saveResultCommentDefaults', {BranchId:'garden', ...template, UseScoreRanges:true, ScoreRanges:ranges, ...overrides});
+  for (const ScoreRanges of [[], {}, ranges.slice(0,-1), [...ranges,ranges[0]],
+    ...[-1,100.01,9.999,'',null,Infinity].map(MinimumPercentage => [{...ranges[0],MinimumPercentage},ranges.at(-1)]),
+    [{...ranges.at(-1),TeacherRemark:''}], [{...ranges.at(-1),PrincipalRemark:'{standardComment}'}],
+    [{...ranges.at(-1),TeacherRemark:'a'.repeat(1001)}]]) {
+    await assert.rejects(save({ScoreRanges}), {status:400});
+  }
+  await assert.rejects(save({UseScoreRanges:'true'}), {status:400});
+  assert.equal(f.writes.length,0);
+});
+
+test('saved Garden ranges apply to eligible drafts only, preserving other branches and each personalised role', async () => {
+  const draft = (branch,i,Status='Calculated Draft') => ({...structuredClone(original),BranchId:branch,Status,ResultId:branch+i,__id:branch+i,__updateTime:'v1'});
+  const rows=[draft('garden',0),draft('garden',1),draft('garden',2,'Approved'),draft('garden',3,'Published'),draft('main',0)];
+  rows[0].PrincipalRemark='My own comment.';
+  rows[1].TeacherRemark='';
+  const previous=structuredClone(rows);
+  const f=fixture({academicResults:rows});
+  const get=branch=>f.request('getResultCommentDefaults',{BranchId:branch});
+  const initial=await get('garden');
+  assert.equal(initial.useScoreRanges,false);
+  assert.deepEqual(initial.scoreRanges,suggestedScoreRanges());
+  assert.equal(f.writes.length,0);
+  const ranges=suggestedScoreRanges();
+  ranges[0].TeacherRemark='Great work at {average}%.';
+  ranges[0].PrincipalRemark='Strong performance.';
+  const set=(options)=>f.request('saveResultCommentDefaults',{BranchId:'garden',...template,...options});
+  const saved=await set({UseScoreRanges:true,ScoreRanges:ranges});
+  assert.deepEqual(rows,previous);
+  assert.equal((await get('main')).useScoreRanges,false);
+  const oldClient=await set({Version:saved.version, TeacherRemark:'Edited legacy wording.'});
+  assert.equal(oldClient.useScoreRanges,true);
+  assert.deepEqual(oldClient.scoreRanges,ranges);
+  const input={BranchId:'garden',Kind:'term',Version:oldClient.version};
+  const applied=await f.request('applyResultCommentDefaults',input);
+  assert.equal(applied.checked,2);
+  assert.equal(applied.updated,2);
+  assert.equal(rows[0].TeacherRemark,'Great work at 76%.');
+  assert.equal(rows[0].PrincipalRemark,previous[0].PrincipalRemark);
+  assert.equal(rows[1].TeacherRemark,'');
+  assert.equal(rows[1].PrincipalRemark,'Strong performance.');
+  assert.deepEqual(rows.slice(2),previous.slice(2));
+  assert.equal((await f.request('applyResultCommentDefaults',input)).updated,0);
+  const disabled=await set({Version:oldClient.version,UseScoreRanges:false});
+  assert.equal(disabled.useScoreRanges,false);
+  assert.deepEqual((await get('garden')).scoreRanges,ranges);
 });

@@ -5,7 +5,7 @@ export function openAcademicResultBatch({results,memberships,label,title,request
   const workflow=window.DynamaxAcademicWorkflow;
   const dialog=document.createElement('dialog');dialog.className='academic-test-review-dialog academic-batch-review-dialog';
   dialog.setAttribute('aria-label','Batch result actions');
-  const actions=[...(permissions.canReviewResults?[['Reviewed','Review drafts'],['Approved','Approve reviewed results']]:[]),
+  const actions=[...(permissions.canReviewResults?[['Reviewed','Review drafts'],['Approved','Approve reviewed results'],['Calculated Draft','Reopen for correction']]:[]),
     ...(permissions.canPublishResults?[['Published','Publish approved results']]:[]),
     ...(permissions.canReviewResults&&permissions.canPublishResults?[['ReviewApprovePublish','Review, approve and publish ready results']]:[]),
     ...(permissions.canPublishResults?[['Withdrawn','Withdraw published results']]:[])];
@@ -25,6 +25,7 @@ export function openAcademicResultBatch({results,memberships,label,title,request
   let visibleRows=[];
   const eligible=row=>{
     if(action.value==='Withdrawn')return ['Published','Locked'].includes(row.Status);
+    if(action.value==='Calculated Draft')return ['Reviewed','Approved','Withdrawn'].includes(row.Status);
     if(row.CalculationPending||row.SubjectChangeRecalculationRequired)return false;
     const index=stages.indexOf(row.Status);
     return action.value==='ReviewApprovePublish'?index>=0&&index<3:index===stages.indexOf(action.value)-1;
@@ -39,7 +40,7 @@ export function openAcademicResultBatch({results,memberships,label,title,request
       <td><input type="checkbox" data-result="${esc(row.ResultId)}" aria-label="Select ${esc(label(row))}"${selected.has(row.ResultId)?' checked':''}${busy||!eligible(row)?' disabled':''}></td>
       <td>${esc(label(row))}<small>${esc(row.StudentRef)}</small></td><td>${workflow.badge(workflow.resultStatus(row),row.CalculationPending?'Pending assessments':row.SubjectChangeRecalculationRequired?'Recalculation required':row.Status)}</td>
       <td>${esc(outcomes.get(row.ResultId)||'')}</td></tr>`).join('')||'<tr><td colspan="4">No calculated results match this selection.</td></tr>'}</tbody></table>`;
-    const verb={Reviewed:'Review',Approved:'Approve',Published:'Publish',ReviewApprovePublish:'Review, approve and publish',Withdrawn:'Preview withdrawal for'}[action.value]||'Process';
+    const verb={Reviewed:'Review',Approved:'Approve',Published:'Publish',ReviewApprovePublish:'Review, approve and publish',Withdrawn:'Preview withdrawal for','Calculated Draft':'Reopen'}[action.value]||'Process';
     apply.textContent=`${verb} selected (${selected.size})`;apply.disabled=busy||!selected.size;
     dialog.querySelectorAll('[data-type],[data-action],[data-search],[data-close],[data-select],[data-clear],[data-workflow-status],[data-workflow-stage]').forEach(el=>el.disabled=busy);
   }
@@ -59,24 +60,29 @@ export function openAcademicResultBatch({results,memberships,label,title,request
     const chosen=visibleRows.filter(row=>selected.has(row.ResultId)&&eligible(row));
     busy=true;outcomes.clear();render();const counts={Updated:0,Pending:0,'Already complete':0,Other:0};let warnings=0;
     try{
-      if(action.value==='Withdrawn'){
-        if(chosen.length>200)throw new Error('Select up to 200 results for one withdrawal.');
+      if(action.value==='Withdrawn'||action.value==='Calculated Draft'){
+        const withdrawing=action.value==='Withdrawn';
+        if(chosen.length>200)throw new Error('Select up to 200 results at a time.');
         const ResultIds=chosen.map(row=>row.ResultId);
         const payload={...scope,ResultType:type.value,ResultIds};
-        const preview=await request('previewAcademicTermResultWithdrawal',payload);
-        if(!isCurrent())throw new Error('The workspace changed. Reopen the result list.');
-        const previewIds=new Set(preview.resultWithdrawalPreview?.ResultIds || []);
-        if(previewIds.size!==chosen.length || ResultIds.some(id=>!previewIds.has(id)))throw new Error('The preview could not confirm the selected results. Refresh the result list.');
-        const reason=await window.DynamaxDialogs.prompt({title:`Withdraw ${chosen.length} published result${chosen.length===1?'':'s'}?`,
-          message:preview.message+' These results must pass review and approval again before republication.',
+        let message='These results will return to Calculated Draft. Recalculate the drafts to include current attendance, then review and approve them again.';
+        if(withdrawing){
+          const preview=await request('previewAcademicTermResultWithdrawal',payload);
+          if(!isCurrent())throw new Error('The workspace changed. Reopen the result list.');
+          const previewIds=new Set(preview.resultWithdrawalPreview?.ResultIds || []);
+          if(previewIds.size!==chosen.length || ResultIds.some(id=>!previewIds.has(id)))throw new Error('The preview could not confirm the selected results. Refresh the result list.');
+          message=preview.message+' These results must pass review and approval again before republication.';
+        }
+        const reason=await window.DynamaxDialogs.prompt({title:`${withdrawing?'Withdraw':'Reopen'} ${chosen.length} ${withdrawing?'published ':''}result${chosen.length===1?'':'s'}?`,
+          message,
           items:chosen.map(row=>`${label(row)} · ${row.StudentRef} · ${type.value}`),detailsLabel:'Selected results',
-          label:'Withdrawal reason',required:true,maxLength:500,tone:'danger',confirmText:'Withdraw selected results'});
+          label:withdrawing?'Withdrawal reason':'Correction reason',required:true,maxLength:500,tone:'danger',confirmText:withdrawing?'Withdraw selected results':'Reopen selected results'});
         if(!reason?.trim())return;
         if(!isCurrent())throw new Error('The workspace changed. Reopen the result list.');
-        const response=await request('changeAcademicTermResultStatus',{...payload,Status:'Withdrawn',Reason:reason.trim(),ImpactAcknowledged:true,
+        const response=await request('changeAcademicTermResultStatus',{...payload,Status:action.value,Reason:reason.trim(),...(withdrawing?{ImpactAcknowledged:true}:{}),
           RevisionTokens:Object.fromEntries(chosen.map(row=>[row.ResultId,row.RevisionToken]))});
         const updated=new Set((response.resultWorkflowOutcomes || []).filter(row=>row.Outcome==='Updated').map(row=>row.ResultId));
-        if(updated.size!==chosen.length || ResultIds.some(id=>!updated.has(id)))throw new Error('The server could not confirm every withdrawal. Refresh the result list.');
+        if(updated.size!==chosen.length || ResultIds.some(id=>!updated.has(id)))throw new Error('The server could not confirm every selected result. Refresh the result list.');
         if(isCurrent())onSaved(response);
         dialog.close();
         return;
@@ -97,7 +103,7 @@ export function openAcademicResultBatch({results,memberships,label,title,request
         warnings+=response.notificationWarnings||0;if(isCurrent())onSaved(response);render();
       }
       message.textContent=`${counts.Updated} advanced; ${counts.Pending} pending; ${counts['Already complete']} already complete; ${counts.Other} need attention.${warnings?` ${warnings} parent notifications need checking; saved publication statuses are shown above.`:''}`;
-    }catch(error){if(action.value==='Withdrawn'){message.textContent=error.message||'Withdrawal could not be confirmed. Refresh the result list.';return;}message.textContent=`${counts.Updated} confirmed. ${error.message||'The batch could not be confirmed.'} Unconfirmed selections are retained; retrying does not repeat completed stages.`;}
+    }catch(error){if(action.value==='Withdrawn'||action.value==='Calculated Draft'){message.textContent=error.message||'Refresh the result list to check the selected students.';return;}message.textContent=`${counts.Updated} confirmed. ${error.message||'The batch could not be confirmed.'} Unconfirmed selections are retained; retrying does not repeat completed stages.`;}
     finally{busy=false;render();}
   };
   document.body.appendChild(dialog);dialog.showModal();render();return dialog;

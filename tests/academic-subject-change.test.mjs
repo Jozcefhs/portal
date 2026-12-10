@@ -921,6 +921,30 @@ test('batch withdrawal previews only selected published reports and preserves th
   const count=h.writes.length; await assert.rejects(withdraw()); assert.equal(h.writes.length,count);
 });
 
+test('reopening selected results for recalculation checks role, revisions, classroom and report type, retaining snapshots', async () => {
+  const h = vicePrincipalResultHarness('Approved');
+  h.state.termResults.push({...clone(h.result()),ResultId:'reviewed',RecordId:'reviewed',StudentRef:'S2',Status:'Reviewed',__updateTime:'v2'},
+    {...clone(h.result()),ResultId:'published',RecordId:'published',StudentRef:'S3',Status:'Published',__updateTime:'v3'});
+  const original=clone(h.state.termResults);
+  const request={...scope,...period,Status:'Calculated Draft',ResultType:'End of Term',Reason:'Register marking completed',
+    ResultIds:['result','reviewed'],RevisionTokens:{result:'result-rev',reviewed:'v2'}};
+  const call=(changes={},user=vicePrincipal)=>h.context.changeAcademicTermResultStatus({},user,{...request,...changes});
+  await assert.rejects(call({},teacher));
+  for(const input of [{ArmId:'other'},{BranchId:'other'},{ResultType:'Mid-Term'},{TermId:'other'},{Reason:''},
+    {RevisionTokens:{result:'result-rev',reviewed:'old'}},{ResultIds:['result','published']}]) await assert.rejects(call(input));
+  assert.equal(h.writes.length,0);
+  const response=await call();
+  assert.equal(response.resultWorkflowOutcomes.length,2);
+  for(let index=0;index<2;index++){
+    const row=h.state.termResults[index];
+    assert.equal(row.Status,'Calculated Draft');
+    assert.equal(row.ReopenedReason,request.Reason);
+    assert.deepEqual(row.Subjects,original[index].Subjects);
+    assert.equal(row.PrincipalRemark,original[index].PrincipalRemark);
+  }
+  assert.deepEqual(h.state.termResults[2],original[2]);
+});
+
 test('Vice Principal Academics has approval and controlled-correction rights without ICT self-approval authority', () => {
   for (const user of [vicePrincipal, management.academicWebActor(vicePrincipal)]) {
     const permissions = management.academicManagementCapabilities(user);

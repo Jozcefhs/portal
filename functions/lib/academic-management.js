@@ -1,4 +1,5 @@
 import { loadResultLetterhead } from './academic-result-letterhead.js';
+import { suggestedScoreRanges, validatedScoreRanges } from '../../js/academic-comment-ranges.js';
 import { hasFullModuleAccess, modulePermissionRole } from './module-authority.js';
 import { academicTradeRequired, academicCurriculumSettingId } from './academic-curriculum-settings.js';
 import { selectAssignedStaffBranch, staffAccountVisibleInBranch } from './staff-branch-access.js';
@@ -7855,8 +7856,8 @@ function academicTermResultIds(value) {
   return uniqueIds(Array.isArray(ids) ? ids : []);
 }
 
-async function academicWithdrawalContext(env, user, input) {
-  const context = await academicOperationalContext(env, user, input, 'canPublishResults', {
+async function academicSelectedResultContext(env, user, input, capability) {
+  const context = await academicOperationalContext(env, user, input, capability, {
     stateKeys: ['sessions', 'terms'], view: 'results'
   });
   const ids = academicTermResultIds(input.ResultIds || [input.ResultId]);
@@ -7873,7 +7874,7 @@ async function academicWithdrawalContext(env, user, input) {
 }
 
 export async function previewAcademicTermResultWithdrawal(env, user = {}, input = {}) {
-  const context = await academicWithdrawalContext(env, user, input);
+  const context = await academicSelectedResultContext(env, user, input, 'canPublishResults');
   const results = context.state.termResults;
   const eligible = results.filter((row) => ['published', 'locked'].includes(lower(row.Status)));
   if (eligible.length !== results.length) throw failure('Only Published or Locked results can be withdrawn.', 409);
@@ -7990,7 +7991,10 @@ export async function changeAcademicTermResultStatus(env, user = {}, input = {})
   const target = ACADEMIC_TERM_RESULT_STATUSES.find((value) => lower(value) === lower(input.Status || input.TargetStatus));
   if (!target) throw failure('Choose a valid term-result status.');
   const capability = ['Published', 'Locked', 'Withdrawn'].includes(target) ? 'canPublishResults' : 'canReviewResults';
-  const context = target === 'Withdrawn' ? await academicWithdrawalContext(env, user, input)
+  const batchReopen = target === 'Calculated Draft' && Array.isArray(input.ResultIds);
+  if (batchReopen && (['SessionId','TermId','ClassId','ArmId'].some(field => !clean(input[field]))
+    || !['Mid-Term','End of Term'].includes(input.ResultType))) throw failure('Choose one classroom, term and report type to reopen.');
+  const context = target === 'Withdrawn' || batchReopen ? await academicSelectedResultContext(env, user, input, capability)
     : await academicOperationalContext(env, user, input, capability);
   const { scope, state } = context;
   const ids = academicTermResultIds(input.ResultIds || [input.ResultId]);
@@ -8096,7 +8100,9 @@ async function manageResultCommentDefaults(env, user, input, action) {
   const version = clean(current?.Version);
   const fields = ['TeacherRemark', 'PrincipalRemark'];
   const templates = Object.fromEntries(fields.map(field => [field, clean(current?.[field])]));
-  if (action === 'getresultcommentdefaults') return { ok: true, ...branchInfo, templates, version };
+  const useScoreRanges = current?.UseScoreRanges === true;
+  const scoreRanges = current?.ScoreRanges || suggestedScoreRanges();
+  if (action === 'getresultcommentdefaults') return { ok: true, ...branchInfo, templates, version, useScoreRanges, scoreRanges };
   requireWritableSubscription(user);
   if (clean(input.Version) !== version) throw failure('Default comments changed. Reopen the settings to use the latest wording.', 409);
   const settingsWrite = { collectionPath: 'settings', documentId: key, ...writePrecondition(current, current?.__updateTime) };
@@ -8110,13 +8116,23 @@ async function manageResultCommentDefaults(env, user, input, action) {
       }
       next[field] = value;
     }
+    if (input.UseScoreRanges !== undefined && typeof input.UseScoreRanges !== 'boolean') {
+      throw failure('Choose whether to use score-range comments.');
+    }
+    const nextMode = input.UseScoreRanges ?? useScoreRanges;
+    let nextRanges = scoreRanges;
+    if (input.ScoreRanges !== undefined) {
+      try { nextRanges = validatedScoreRanges(input.ScoreRanges); }
+      catch (error) { throw failure(error.message); }
+    }
+    const nextSettings = { ...next, UseScoreRanges: nextMode, ScoreRanges: nextRanges };
     const Version = globalThis.crypto.randomUUID();
     await commitAcademicBatch(env, [
-      { ...settingsWrite, restoreJsonTypes: true, data: { ...next, BranchId: scope.branchId, Version, UpdatedBy: actorName(user), UpdatedAt: nowIso() } },
+      { ...settingsWrite, restoreJsonTypes: true, data: { ...nextSettings, BranchId: scope.branchId, Version, UpdatedBy: actorName(user), UpdatedAt: nowIso() } },
       auditWrite(user, 'SAVE DEFAULT RESULT COMMENTS', 'resultCommentSettings', { RecordId: key, BranchId: scope.branchId }, 'Updated branch default wording.', '',
-        { fields, before: templates, after: next })
+        { fields: [...fields, 'UseScoreRanges', 'ScoreRanges'], before: { ...templates, UseScoreRanges: useScoreRanges, ScoreRanges: scoreRanges }, after: nextSettings })
     ], 'Default comments changed. Reopen the settings before saving.');
-    return { ok: true, ...branchInfo, version: Version, templates: next };
+    return { ok: true, ...branchInfo, version: Version, templates: next, useScoreRanges: nextMode, scoreRanges: nextRanges };
   }
   if (!version) throw failure('Save the default wording before applying it.');
   const cumulative = input.Kind === 'cumulative';
@@ -8134,7 +8150,7 @@ async function manageResultCommentDefaults(env, user, input, action) {
     if (row.BranchId !== scope.branchId || row.Status !== 'Calculated Draft') {
       throw failure('The draft batch could not be verified for this branch. Reload and try again.', 409);
     }
-    const next = applyResultCommentDefaults(row, row, templates, true);
+    const next = applyResultCommentDefaults(row, row, current, true);
     if (fields.every(field => next[field] === row[field])) continue;
     const data = { ...next, UpdatedAt: nowIso(), UpdatedBy: actorName(user) };
     writes.push({ collectionPath: collection, documentId: row.__id, literalDocumentId: true, restoreJsonTypes: true,
