@@ -64,3 +64,17 @@ test('changed setup aborts without writes; repeating a fully applied setup adds 
   const done=harness({already:true});const result=await done.run([]);
   assert.equal(result.membershipsUpdated,0);assert.equal(done.commits.length,0);assert.ok(done.calls.at(-1).url.endsWith(':rollback'));
 });
+test('removing two saved subjects preserves another arm offering, other classes, scores and retries',()=>{
+  const removed=['quantitative','verbal'].map(SubjectId=>({...offering,SubjectId}));
+  const pupil={...membership,SubjectIds:['art','quantitative','verbal'],CoreSubjectIds:['quantitative','verbal'],Mark:95};
+  const other={...pupil,ClassId:'another-class'};
+  const armOffering={...removed[1],ArmId:membership.ArmId};
+  const updates=compulsoryMembershipUpdates([pupil,other],[],[schoolClass],removed,[armOffering]);
+  assert.equal(updates.length,1);
+  assert.deepEqual(updates[0].data.SubjectIds,['art','verbal']);
+  assert.deepEqual(updates[0].data.CoreSubjectIds,['verbal']);
+  assert.equal(updates[0].data.Mark,undefined);
+  const [both]=compulsoryMembershipUpdates([pupil],[],[schoolClass],removed);
+  assert.deepEqual(both.removed,['quantitative','verbal']);
+  assert.deepEqual(compulsoryMembershipUpdates([{...pupil,...both.data}],[],[schoolClass],removed),[]);
+});

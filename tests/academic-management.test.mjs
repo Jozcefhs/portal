@@ -389,8 +389,10 @@ test('selecting a class checks its saved subjects for the period without copying
   assert.deepEqual(checked(form, 'SubjectIds'), ['math', 'english', 'science']);
   change('SubjectIds', 'science', false);
   assert.deepEqual(checked(form, 'SubjectIds'), ['math', 'english']);
+  assert.deepEqual(form._academicOfferingRemovals.map(row=>[row.ClassId,row.SubjectId]), [['grade-8','science']]);
   form.elements.TermId.value = 'term-2';
   form.onChange({ target: { name: 'TermId' } });
+  assert.deepEqual(form._academicOfferingRemovals, []);
   assert.deepEqual(checked(form, 'SubjectIds'), ['english']);
 });
 

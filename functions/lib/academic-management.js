@@ -3334,8 +3334,9 @@ export async function bulkApplyAcademicSubjects(env, user = {}, input = {}) {
   const classIds = uniqueIds(input.ClassIds || input.ClassId);
   const subjectIds = uniqueIds(input.SubjectIds || input.SubjectId);
   if (!clean(input.SessionId) || !clean(input.TermId)) throw failure('Choose the academic session and term.');
-  if (!classIds.length || !subjectIds.length) throw failure('Choose at least one class and one reusable subject.');
-  if (classIds.length * subjectIds.length > 200) throw failure('Apply at most 200 class-subject combinations in one batch.');
+  const removals = Array.isArray(input.RemoveOfferings) ? input.RemoveOfferings : [];
+  if (!classIds.length || (!subjectIds.length && !removals.length)) throw failure('Choose a class and a subject assignment to change.');
+  if (classIds.length * subjectIds.length + removals.length > 200) throw failure('Apply at most 200 class-subject combinations in one batch.');
   const state = await loadScopedAcademicState(env, scope, ACADEMIC_OFFERING_STATE_KEYS);
   const projected = { ...state, offerings: [...state.offerings] };
   const classes = classIds.map((id) => assertReference(findById(state.classes, id), 'One selected class is not active.'));
@@ -3351,6 +3352,19 @@ export async function bulkApplyAcademicSubjects(env, user = {}, input = {}) {
   }
   const writes = [];
   const createdRecords = [];
+  const removed = [];
+  for (const request of removals) {
+    const row = findById(state.offerings, request.OfferingId);
+    if (!row || !statusActive(row) || row.ArmId || !classIds.includes(row.ClassId)
+      || row.SessionId !== input.SessionId || row.TermId !== input.TermId || subjectIds.includes(row.SubjectId)
+      || !request.RevisionToken || request.RevisionToken !== row.__updateTime || removed.includes(row)) {
+      throw failure('The subject assignment changed. Reload the class and review the subjects again.', 409);
+    }
+    removed.push(row);
+    writes.push({ collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.offerings, documentId: row.OfferingId,
+      data: { Status: 'Inactive', UpdatedAt: nowIso(), UpdatedBy: actorName(user) },
+      updateMask: ['Status', 'UpdatedAt', 'UpdatedBy'], updateTime: row.__updateTime });
+  }
   let skipped = 0;
   for (const schoolClass of classes) {
     for (const subject of subjects) {
@@ -3363,7 +3377,7 @@ export async function bulkApplyAcademicSubjects(env, user = {}, input = {}) {
       }, scope);
       validateAcademicRecord(projected, 'offering', record, {});
       const existing = findById(projected.offerings, record.OfferingId);
-      if (existing) {
+      if (existing && existing.Status !== 'Inactive') {
         if (sameSetupRecord(existing, record, ['SessionId', 'TermId', 'ClassId', 'ArmId', 'SubjectId'])
           && academicOfferingSubjectRole(existing, record.SchoolStage) === record.SubjectRole) {
           skipped += 1;
@@ -3371,19 +3385,20 @@ export async function bulkApplyAcademicSubjects(env, user = {}, input = {}) {
         }
         throw failure(`${schoolClass.Name} / ${subject.Name} already exists with different offering settings. Edit that offering instead.`, 409, 'ACADEMIC_BULK_SUBJECT_OFFERING_CONFLICT');
       }
-      stampAcademicRecord(record, user);
+      stampAcademicRecord(record, user, existing);
       projected.offerings.push(record);
       createdRecords.push(record);
-      writes.push({ collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.offerings, documentId: record.OfferingId, data: withoutMetadata(record), exists: false });
+      writes.push({ collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.offerings, documentId: record.OfferingId, data: withoutMetadata(record),
+        ...(existing ? { updateTime: existing.__updateTime } : { exists: false }) });
     }
   }
-  if (createdRecords.length) writes.push(auditWrite(user, 'BULK APPLY', 'offering', {
+  if (createdRecords.length || removed.length) writes.push(auditWrite(user, 'BULK APPLY', 'offering', {
     BranchId: scope.branchId, SchoolSection: scope.section,
     SessionId: clean(input.SessionId), TermId: clean(input.TermId), OfferingId: `bulk-${Date.now()}`
-  }, `${createdRecords.length} class-subject offering(s) created; ${skipped} already matched.`));
+  }, `${createdRecords.length} class-subject offering(s) added; ${skipped} kept. Removed: ${removed.map(row => row.OfferingId).join(', ') || 'none'}.`));
   const linked = await commitAcademicOfferingSetup(env,writes,projected.offerings.filter(row =>
     row.SessionId === input.SessionId && row.TermId === input.TermId && classIds.includes(row.ClassId)
-    && subjectIds.includes(row.SubjectId) && !row.ArmId),state,user);
+    && subjectIds.includes(row.SubjectId) && !row.ArmId && statusActive(row)),state,user,{},removed);
   const response = await bootstrapAcademicManagement(env, user, {
     ...input, BranchId: scope.branchId, SchoolSection: scope.section, View: 'offerings'
   });
@@ -3391,6 +3406,8 @@ export async function bulkApplyAcademicSubjects(env, user = {}, input = {}) {
     ? `${createdRecords.length} class-subject offering${createdRecords.length === 1 ? '' : 's'} created online${skipped ? `; ${skipped} already matched and were skipped` : ''}.`
     : 'Every selected class already has the selected reusable subjects.';
   response.bulkResult = { Requested: classIds.length * subjectIds.length, Created: createdRecords.length, Skipped: skipped, MembershipsUpdated: linked.membershipsUpdated || 0 };
+  response.bulkResult.Removed = removed.length;
+  if (removed.length) response.message = `${removed.length} class-subject assignment(s) removed; ${createdRecords.length} added. Saved marks were preserved.`;
   if (linked.membershipsUpdated) response.message += ` Compulsory subject lists updated for ${linked.membershipsUpdated} existing pupils; scores were preserved.`;
   return response;
 }

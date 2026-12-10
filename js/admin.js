@@ -13733,6 +13733,10 @@ function bindAcademicClassSubjectSelection(form, offerings = []) {
     const mixed = new Set([...allSaved].filter((subjectId) => !common.includes(subjectId)));
     const checked = [...new Set([...common, ...manual])].filter((subjectId) => !excluded.has(subjectId));
     const savedCheckedCount = common.filter((subjectId) => !excluded.has(subjectId)).length;
+    form._academicOfferingRemovals = offerings.filter(row => academicIsActive(row) && !row.ArmId &&
+      row.SessionId === sessionId && row.TermId === termId && selectedClasses.includes(row.ClassId) && excluded.has(row.SubjectId));
+    const field = form.querySelector('[data-academic-checkbox-name="SubjectIds"]');
+    if (field) field.dataset.academicCheckboxRequired = form._academicOfferingRemovals.length ? 'false' : 'true';
     setAcademicCheckedValues(form, 'SubjectIds', checked);
     form.querySelectorAll('input[name="SubjectIds"]').forEach((input) => {
       input.indeterminate = !input.checked && !excluded.has(input.value) && mixed.has(input.value);
@@ -13743,6 +13747,7 @@ function bindAcademicClassSubjectSelection(form, offerings = []) {
       : selectedClasses.length === 1
         ? `${savedCheckedCount} saved subject${savedCheckedCount === 1 ? '' : 's'} checked for this class.`
         : `${savedCheckedCount} subject${savedCheckedCount === 1 ? '' : 's'} shared by all selected classes checked. ${mixed.size} saved in only some classes and not auto-checked.`;
+    if (summary && form._academicOfferingRemovals.length) summary.textContent += ` Saving will remove ${form._academicOfferingRemovals.length} subject assignment(s).`;
   };
   form.addEventListener('change', (event) => {
     const input = event.target;
@@ -13755,6 +13760,7 @@ function bindAcademicClassSubjectSelection(form, offerings = []) {
         excluded.add(input.value);
       }
     }
+    if (['ClassIds', 'SessionId', 'TermId'].includes(input?.name)) excluded.clear();
     if (['ClassIds', 'SubjectIds', 'SessionId', 'TermId'].includes(input?.name)) sync();
   });
   sync();
@@ -15072,10 +15078,10 @@ function academicOfferingsWorkspace(data, rows) {
       ${academicCheckboxField({
         name: 'SubjectIds', label: secondary ? 'Applicable Junior Secondary subjects' : 'Applicable Primary subjects', required: true, idPrefix: 'compulsory-curriculum-subjects',
         options: subjects.map((row) => ({ value: row.SubjectId, label: `${row.Code} - ${row.Name}` })),
-        help: `Choose every subject taken by students in the selected ${secondary ? 'JSS' : 'Primary'} classes. Saved subjects for the selected period are checked automatically. Unchecking one does not remove its existing assignment; use the Offering register for removal.`
+        help: 'Uncheck a saved subject and save to remove its class-wide assignment for the selected term. A dash means only some selected classes offer the subject.'
       })}
       <p class="muted" data-academic-curriculum-summary aria-live="polite">Select a class to see its saved subjects.</p>
-      <button type="submit">Apply subjects to selected ${secondary ? 'JSS' : 'Primary'} classes</button>
+      <button type="submit">Save subjects for selected ${secondary ? 'JSS' : 'Primary'} classes</button>
     </form>` : '';
   const form = canManage && !secondary ? `<form class="academic-management-editor academic-management-editor-wide" data-academic-form="offering">
     ${academicRecordFields()}<div class="academic-management-editor-heading"><div><small>Curriculum delivery</small><h3>Offer a subject</h3></div><button type="button" class="academic-form-reset" data-academic-reset="offering">Clear</button></div>
@@ -18817,6 +18823,9 @@ function academicWorkflowPayload(form) {
   }
   if (form.dataset.academicWorkflow === 'bulkApplyAcademicArmTemplates') {
     payload.RemoveClassrooms = (form._academicClassroomRemovals || []).map(row => ({ ArmId: row.ArmId, RevisionToken: row.RevisionToken }));
+  }
+  if (form.dataset.academicWorkflow === 'bulkApplyAcademicSubjects') {
+    payload.RemoveOfferings = (form._academicOfferingRemovals || []).map(row => ({ OfferingId: row.OfferingId, RevisionToken: row.RevisionToken }));
   }
   return payload;
 }
