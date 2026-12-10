@@ -1,8 +1,8 @@
 {
-  "version": "3.1.91",
+  "version": "3.1.92",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.91.exe",
-  "sha256": "2944f4cffd85288c99dd06d23651000b9ae77caa52b3b00a268178e96aed2b85",
-  "notes": "Objective and theory papers show Wi-Fi recovery during interruptions. Windows opens Wi-Fi settings. Tablet browsers leave fullscreen to reach network controls and return to the same attempt. Includes signed Student CBT 0.4.0."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.92.exe",
+  "sha256": "24cb570ec4ca0b535cb7b9e75b914f4c73c3500b9991e7abfcdf9f7229cd7011",
+  "notes": "Student CBT Home displays the pupil name. Includes examination search on the school portal, branch finance settings and the signed Student CBT 0.4.0 Android app."
 }
