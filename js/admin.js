@@ -21165,7 +21165,7 @@ function bindAcademicManagement() {
           if(isCurrent())openResultAttendanceComparison(response.summary);
           return;
         }
-        const {openAcademicResultBatch}=await import('./academic-result-batch.js?v=20261210-batch-reopen');if(!isCurrent())return;
+        const {openAcademicResultBatch}=await import('./academic-result-batch.js?v=20261210-batch-reopen-delta');if(!isCurrent())return;
         const rows=academicCurrentRows(academicManagementData),inRoom=row=>row.ClassId===scope.ClassId&&row.ArmId===scope.ArmId;
         openAcademicResultBatch({reportType:panelEl.querySelector('[data-academic-result-workflow-type]')?.value,results:rows.termResults.filter(inRoom),memberships:rows.studentMemberships.filter(row=>inRoom(row)&&academicIsActive(row)),scope,
           title:[academicLabel(rows.classes,arm.ClassId),arm.Name,academicLabel(academicManagementData.sessions,scope.SessionId),academicLabel(academicManagementData.terms,scope.TermId)].join(' · '),

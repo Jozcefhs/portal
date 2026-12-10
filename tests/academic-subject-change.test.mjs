@@ -926,7 +926,7 @@ test('reopening selected results for recalculation checks role, revisions, class
   h.state.termResults.push({...clone(h.result()),ResultId:'reviewed',RecordId:'reviewed',StudentRef:'S2',Status:'Reviewed',__updateTime:'v2'},
     {...clone(h.result()),ResultId:'published',RecordId:'published',StudentRef:'S3',Status:'Published',__updateTime:'v3'});
   const original=clone(h.state.termResults);
-  const request={...scope,...period,Status:'Calculated Draft',ResultType:'End of Term',Reason:'Register marking completed',
+  const request={...scope,...period,Status:'Calculated Draft',ResultResponseMode:'delta',ResultType:'End of Term',Reason:'Register marking completed',
     ResultIds:['result','reviewed'],RevisionTokens:{result:'result-rev',reviewed:'v2'}};
   const call=(changes={},user=vicePrincipal)=>h.context.changeAcademicTermResultStatus({},user,{...request,...changes});
   await assert.rejects(call({},teacher));
@@ -935,6 +935,9 @@ test('reopening selected results for recalculation checks role, revisions, class
   assert.equal(h.writes.length,0);
   const response=await call();
   assert.equal(response.resultWorkflowOutcomes.length,2);
+  assert.equal(response.partialAcademicManagement,true);
+  assert.equal(response.resultCalculationUpdate.results.length,2);
+  assert.equal(response.resultCalculationUpdate.events.length,2);
   for(let index=0;index<2;index++){
     const row=h.state.termResults[index];
     assert.equal(row.Status,'Calculated Draft');

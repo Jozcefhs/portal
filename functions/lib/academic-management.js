@@ -7991,7 +7991,7 @@ export async function changeAcademicTermResultStatus(env, user = {}, input = {})
   const target = ACADEMIC_TERM_RESULT_STATUSES.find((value) => lower(value) === lower(input.Status || input.TargetStatus));
   if (!target) throw failure('Choose a valid term-result status.');
   const capability = ['Published', 'Locked', 'Withdrawn'].includes(target) ? 'canPublishResults' : 'canReviewResults';
-  const batchReopen = target === 'Calculated Draft' && Array.isArray(input.ResultIds);
+  const batchReopen = target === 'Calculated Draft' && input.ResultResponseMode === 'delta' && Array.isArray(input.ResultIds);
   if (batchReopen && (['SessionId','TermId','ClassId','ArmId'].some(field => !clean(input[field]))
     || !['Mid-Term','End of Term'].includes(input.ResultType))) throw failure('Choose one classroom, term and report type to reopen.');
   const context = target === 'Withdrawn' || batchReopen ? await academicSelectedResultContext(env, user, input, capability)
@@ -8069,7 +8069,18 @@ export async function changeAcademicTermResultStatus(env, user = {}, input = {})
     SessionId: results[0].SessionId, TermId: results[0].TermId,
     BranchId: scope.branchId, SchoolSection: scope.section
   }, `${results.length} result(s): ${reason || `${results[0].Status} -> ${target}`}`));
-  await commitAcademicBatch(env, writes, 'One or more selected term results changed while their status was being updated. Reload and try again.');
+  const committed = await commitAcademicBatch(env, writes, 'One or more selected term results changed while their status was being updated. Reload and try again.');
+  if (batchReopen) {
+    const changedResults = [], events = [];
+    writes.forEach((write,index) => {
+      const row=publicRecord({...write.data,__updateTime:committed?.writeResults?.[index]?.updateTime});
+      if (write.collectionPath===ACADEMIC_MANAGEMENT_COLLECTIONS.termResults) changedResults.push(row);
+      if (write.collectionPath===ACADEMIC_MANAGEMENT_COLLECTIONS.resultEvents) events.push(row);
+    });
+    return {ok:true,partialAcademicManagement:true,resultCalculationUpdate:{results:changedResults,events},
+      resultWorkflowOutcomes:changedResults.map(row=>({ResultId:row.ResultId,StudentRef:row.StudentRef,Outcome:'Updated',message:target})),
+      message:`${changedResults.length} results reopened. Recalculate the drafts before reviewing them again.`};
+  }
   const batchWithdrawal = target === 'Withdrawn' && results.length > 1;
   const recipients = batchWithdrawal ? await academicResultBatchRecipients(env, scope, results).catch(() => []) : null;
   const notices = await notifyAcademicResultLifecycle(env, user, scope, results.map((existing) => ({

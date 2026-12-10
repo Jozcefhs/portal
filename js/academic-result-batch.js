@@ -79,7 +79,7 @@ export function openAcademicResultBatch({results,memberships,label,title,request
           label:withdrawing?'Withdrawal reason':'Correction reason',required:true,maxLength:500,tone:'danger',confirmText:withdrawing?'Withdraw selected results':'Reopen selected results'});
         if(!reason?.trim())return;
         if(!isCurrent())throw new Error('The workspace changed. Reopen the result list.');
-        const response=await request('changeAcademicTermResultStatus',{...payload,Status:action.value,Reason:reason.trim(),...(withdrawing?{ImpactAcknowledged:true}:{}),
+        const response=await request('changeAcademicTermResultStatus',{...payload,Status:action.value,Reason:reason.trim(),...(withdrawing?{ImpactAcknowledged:true}:{ResultResponseMode:'delta'}),
           RevisionTokens:Object.fromEntries(chosen.map(row=>[row.ResultId,row.RevisionToken]))});
         const updated=new Set((response.resultWorkflowOutcomes || []).filter(row=>row.Outcome==='Updated').map(row=>row.ResultId));
         if(updated.size!==chosen.length || ResultIds.some(id=>!updated.has(id)))throw new Error('The server could not confirm every selected result. Refresh the result list.');
