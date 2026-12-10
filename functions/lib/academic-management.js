@@ -1,7 +1,7 @@
 import { loadResultLetterhead } from './academic-result-letterhead.js';
 import { hasFullModuleAccess, modulePermissionRole } from './module-authority.js';
 import { academicTradeRequired, academicCurriculumSettingId } from './academic-curriculum-settings.js';
-import { staffAccountVisibleInBranch } from './staff-branch-access.js';
+import { selectAssignedStaffBranch, staffAccountVisibleInBranch } from './staff-branch-access.js';
 import { batchCommitDocuments, getDocument, getDocuments, listCollection, queryCollection, queryCollectionPages } from './firestore.js';
 import { commitAcademicCbtRoster } from './academic-cbt-roster-commit.js';
 import { academicCbtRetentionActivationWrites, assertAcademicTermRetentionEdit } from './academic-cbt-paper-retention.js';
@@ -2589,7 +2589,7 @@ export async function bootstrapAcademicManagement(env, user = {}, input = {}, sc
     message: focusedView === 'cbt'
       ? 'Online CBT schedule and class-wide rosters loaded.'
       : `${focusedView.charAt(0).toUpperCase()}${focusedView.slice(1)} academic workspace loaded.`,
-    ...(focusedView === 'results' ? { manageResultCommentDefaults: schoolResultCommentAdmin(user, permissions) } : {}),
+    ...(focusedView === 'results' ? { manageResultCommentDefaults: branchResultCommentAdmin(user, permissions) } : {}),
     permissions,
     summary,
     scope: { BranchId: scope.branchId, SchoolSection: scope.section || 'all' },
@@ -7735,7 +7735,7 @@ async function calculateAcademicResultsForType(env, user = {}, input = {}, resul
     references.set(lower(membership.StudentRef), clean(findById(existingResults, id)?.ResultReference) || await academicResultReference(id));
   }));
   const calculation = (midTerm ? calculateAcademicMidTermResultDrafts : calculateAcademicTermResultDrafts)({
-    CommentDefaults: await getDocument(env, 'settings', 'academicResultCommentDefaults'),
+    CommentDefaults: await getDocument(env, 'settings', `academicResultCommentDefaults-${scope.branchId}`),
     SessionId: session.SessionId, AcademicSession: session.Name,
     TermId: term.TermId, Term: term.Name,
     ClassId: schoolClass.ClassId, ClassName: schoolClass.Name,
@@ -8078,20 +8078,25 @@ export async function changeAcademicTermResultStatus(env, user = {}, input = {})
   return {...response,resultWorkflowOutcomes:[...outcomes,...results.map(result=>({ResultId:result.ResultId,StudentRef:result.StudentRef,Outcome:'Updated',message:target}))]};
 }
 
-function schoolResultCommentAdmin(user, permissions) {
-  return permissions.canPublishResults && lower(user.branchAccess || user.BranchAccess) === 'all'
-    && lower(user.schoolSectionAccess || user.SchoolSectionAccess || 'all') === 'all';
+function branchResultCommentAdmin(user, permissions) {
+  return permissions.canPublishResults && lower(user.schoolSectionAccess || user.SchoolSectionAccess || 'all') === 'all';
 }
 
 async function manageResultCommentDefaults(env, user, input, action) {
   const permissions = requireCapability(user, 'canPublishResults');
-  if (!schoolResultCommentAdmin(user, permissions)) throw failure('School-wide result publication access is required.', 403);
-  const key = 'academicResultCommentDefaults';
+  if (!branchResultCommentAdmin(user, permissions)) throw failure('Result publication access to all sections in this branch is required.', 403);
+  const requested = clean(input.BranchId || input.branchId);
+  if (!requested || lower(requested) === 'all') throw failure('Select one branch for default result comments.', 400, 'ACADEMIC_BRANCH_REQUIRED');
+  selectAssignedStaffBranch(user, requested);
+  const scope = await academicScope(env, user, input);
+  const branch = scope.structure.Branches.find(row => lower(row.Id || row.id) === scope.branchId);
+  const branchInfo = { BranchId: scope.branchId, BranchName: clean(branch?.Name || branch?.name) || scope.branchId };
+  const key = `academicResultCommentDefaults-${scope.branchId}`;
   const current = await getDocument(env, 'settings', key);
   const version = clean(current?.Version);
   const fields = ['TeacherRemark', 'PrincipalRemark'];
   const templates = Object.fromEntries(fields.map(field => [field, clean(current?.[field])]));
-  if (action === 'getresultcommentdefaults') return { ok: true, templates, version };
+  if (action === 'getresultcommentdefaults') return { ok: true, ...branchInfo, templates, version };
   requireWritableSubscription(user);
   if (clean(input.Version) !== version) throw failure('Default comments changed. Reopen the settings to use the latest wording.', 409);
   const settingsWrite = { collectionPath: 'settings', documentId: key, ...writePrecondition(current, current?.__updateTime) };
@@ -8107,18 +8112,18 @@ async function manageResultCommentDefaults(env, user, input, action) {
     }
     const Version = globalThis.crypto.randomUUID();
     await commitAcademicBatch(env, [
-      { ...settingsWrite, restoreJsonTypes: true, data: { ...next, Version, UpdatedBy: actorName(user), UpdatedAt: nowIso() } },
-      auditWrite(user, 'SAVE DEFAULT RESULT COMMENTS', 'resultCommentSettings', { RecordId: key }, 'Updated school-wide wording.', '',
+      { ...settingsWrite, restoreJsonTypes: true, data: { ...next, BranchId: scope.branchId, Version, UpdatedBy: actorName(user), UpdatedAt: nowIso() } },
+      auditWrite(user, 'SAVE DEFAULT RESULT COMMENTS', 'resultCommentSettings', { RecordId: key, BranchId: scope.branchId }, 'Updated branch default wording.', '',
         { fields, before: templates, after: next })
     ], 'Default comments changed. Reopen the settings before saving.');
-    return { ok: true, version: Version, templates: next };
+    return { ok: true, ...branchInfo, version: Version, templates: next };
   }
   if (!version) throw failure('Save the default wording before applying it.');
   const cumulative = input.Kind === 'cumulative';
   if (!cumulative && input.Kind !== 'term') throw failure('Choose a result type.');
   const collection = ACADEMIC_MANAGEMENT_COLLECTIONS[cumulative ? 'cumulativeResults' : 'termResults'];
   const rows = await queryCollection(env, collection, {
-    filters: [{ field: 'Status', op: '==', value: 'Calculated Draft' }],
+    filters: [{ field: 'BranchId', op: '==', value: scope.branchId }, { field: 'Status', op: '==', value: 'Calculated Draft' }],
     select: ['RecordId','ResultId','CumulativeResultId','StudentRef','SessionId','TermId','FinalTermId','BranchId','SchoolSection',
       'Status','Subjects','SchoolStage','OverallAverage','PolicySnapshot','AutomaticComments', ...fields],
     orderBy: [{ field: '__name__' }], limit: 25, startAfterName: clean(input.Cursor)
@@ -8126,6 +8131,9 @@ async function manageResultCommentDefaults(env, user, input, action) {
   const writes = [];
   let updated = 0;
   for (const row of rows) {
+    if (row.BranchId !== scope.branchId || row.Status !== 'Calculated Draft') {
+      throw failure('The draft batch could not be verified for this branch. Reload and try again.', 409);
+    }
     const next = applyResultCommentDefaults(row, row, templates, true);
     if (fields.every(field => next[field] === row[field])) continue;
     const data = { ...next, UpdatedAt: nowIso(), UpdatedBy: actorName(user) };
@@ -8140,7 +8148,7 @@ async function manageResultCommentDefaults(env, user, input, action) {
     writes.push({ ...settingsWrite, data: { Version: version }, updateMask: ['Version'] });
     await commitAcademicBatch(env, writes, 'A draft or its defaults changed. Apply again to continue safely.');
   }
-  return { ok: true, updated, checked: rows.length, nextCursor: rows.length === 25 ? rows.at(-1).__name : '' };
+  return { ok: true, ...branchInfo, updated, checked: rows.length, nextCursor: rows.length === 25 ? rows.at(-1).__name : '' };
 }
 
 export async function saveAcademicTermResultRemarks(env, user = {}, input = {}) {
@@ -8245,7 +8253,7 @@ export async function calculateAcademicCumulativeResults(env, user = {}, input =
       || await academicOutcomeReference(id, 'CR'));
   }
   const calculation = calculateAcademicCumulativeDrafts({
-    CommentDefaults: await getDocument(env, 'settings', 'academicResultCommentDefaults'),
+    CommentDefaults: await getDocument(env, 'settings', `academicResultCommentDefaults-${scope.branchId}`),
     SessionId: session.SessionId,
     AcademicSession: session.Name,
     FinalTermId: term.TermId,

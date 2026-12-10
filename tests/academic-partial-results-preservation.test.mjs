@@ -28,8 +28,8 @@ function fixture(){
     activeAcademicStudentRoster, studentReference:row=>row.AdmissionNo,
     getDocument: async (_env, collection, id) => {
       assert.equal(collection, 'settings');
-      assert.equal(id, 'academicResultCommentDefaults');
-      return { TeacherRemark: 'School mid-term comment.' };
+      assert.equal(id, 'academicResultCommentDefaults-' + context.scope.branchId);
+      return { TeacherRemark: context.scope.branchId + ' mid-term comment.' };
     },
     academicResultBatchRecipients:async()=>[],
     failure:(message,status=409,code,extra={})=>Object.assign(new Error(message),{status,code,...extra}),statusActive:r=>r.Status==='Active',
@@ -56,7 +56,7 @@ test('partial calculation preserves published snapshots, pending draft marks and
   assert.equal(response.resultCalculationPreserved,1);assert.equal(response.resultCalculationPending[0].StudentRef,'pending');
   const results=f.writes.filter(row=>row.collectionPath==='academicResults');assert.equal(results.length,2);
   const calculated=results.find(row=>row.documentId==='result-good');assert.equal(calculated.data.OverallAverage,75);assert.equal(calculated.data.CalculationPending,false);
-  assert.equal(calculated.data.TeacherRemark, 'School mid-term comment.');
+  assert.equal(calculated.data.TeacherRemark, 'main mid-term comment.');
   const pending=results.find(row=>row.documentId==='result-pending');assert.equal(pending.data.CalculationPending,true);
   assert.deepEqual(Array.from(pending.updateMask),['CalculationPending','CalculationPendingIssues']);assert.equal('Subjects' in pending.data,false);
   assert.ok(!f.writes.some(row=>row.documentId==='result-published'||/Scores/.test(row.collectionPath)));
@@ -67,6 +67,16 @@ test('partial calculation preserves published snapshots, pending draft marks and
   assert.equal(membershipWrites[0].updateTime,'membership-good-v1');
   assert.deepEqual(f.state,before);
 });
+test('new draft calculations read only the branch from the validated classroom context',async()=>{
+  const f=fixture();
+  f.context.scope.branchId='garden';
+  await f.sandbox.calculateAcademicResultsForType({}, {},{...f.period,BranchId:'main',AllowPartialResults:true,
+    RevisionTokens:{'result-pending':'draft-v1'}},'Mid-Term');
+  const result = f.writes.find(row => row.documentId === 'result-good');
+  assert.equal(result.data.BranchId,'garden');
+  assert.equal(result.data.TeacherRemark,'garden mid-term comment.');
+});
+
 test('a retained pending draft cannot be reviewed, approved or published',async()=>{
   const f=fixture();f.state.termResults[1].CalculationPending=true;
   for(const Status of ['Reviewed','Approved','Published','Locked']){

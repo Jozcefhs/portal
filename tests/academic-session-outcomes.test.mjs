@@ -122,7 +122,7 @@ function calculate(overrides = {}) {
   });
 }
 
-test('school-wide defaults also generate the comments on annual results', () => {
+test('branch defaults also generate the comments on annual results', () => {
   const output = calculate({ CommentDefaults:{TeacherRemark:'Annual average {average}%.', PrincipalRemark:'Keep growing.'} });
   assert.equal(output.Results.length, 2);
   for (const row of output.Results) {

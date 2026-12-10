@@ -187,7 +187,7 @@ test('term results generate useful editable comments and preserve saved wording 
   assert.equal(preserved.Results[0].PrincipalRemark, 'Head teacher wording retained.');
 });
 
-test('new term results use the saved school wording for each pupil', () => {
+test('new term results use the saved branch wording for each pupil', () => {
   const output = calculation({ CommentDefaults: {TeacherRemark:'Keep trying.', PrincipalRemark:'Average {average}%.'} });
   for (const result of output.Results) {
     assert.equal(result.TeacherRemark, 'Keep trying.');

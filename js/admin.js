@@ -21068,9 +21068,14 @@ function bindAcademicManagement() {
     });
   }));
   panelEl.querySelector('[data-result-comment-defaults]')?.addEventListener('click', event => runButtonAction(event.currentTarget, 'Opening…', async () => {
-    const { openDefaultResultComments } = await import('./academic-default-comments.js?v=1');
+    const branchId = clean(selectedBranchId || currentUser?.branchId);
+    const branchName = availableBranches.find(branch => clean(branch.id).toLowerCase() === branchId.toLowerCase())?.name || branchId;
+    const scope = staffWorkspaceReadScope();
+    const isCurrent = () => scope === staffWorkspaceReadScope() && activeSection === 'academics' && academicManagementView === 'results';
     const selection = academicManagementData?.workspaceRecordSelection;
-    await openDefaultResultComments({ request: academicManagementRequest, refresh: () => loadAcademicManagement({
+    const { openDefaultResultComments } = await import('./academic-default-comments.js?v=2');
+    if (!isCurrent()) return;
+    await openDefaultResultComments({ branchId, branchName, isCurrent, request: academicManagementRequest, refresh: () => loadAcademicManagement({
       records: Boolean(selection), classId: selection?.ClassId, armId: selection?.ArmId
     }) });
   }));
