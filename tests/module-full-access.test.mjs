@@ -37,7 +37,10 @@ test('ordinary menu defaults do not become full academic, HR or finance grants',
 test('individual academic grant enables every regular academic management capability without changing actor or branch', () => {
   const user=resolved('school',['academics']);
   const cap=academicManagementCapabilities(academicWebActor(user));
-  for(const [key,value] of Object.entries(cap).filter(([key])=>key.startsWith('can'))) assert.equal(value,true,key);
+  for (const [key, value] of Object.entries(cap).filter(([key]) => key.startsWith('can'))) {
+    assert.equal(value, key !== 'canDownloadAllArmProfiles', key);
+  }
+  assert.equal(cap.classProfilesAssignedOnly, true);
   assert.equal(cap.teacherView,false);assert.equal(cap.financeView,false);
   assert.equal(user.role,'Teacher');assert.equal(user.schoolSectionAccess,'Primary');
   assert.equal(enforceActorBranch(user,'area-1-primary'),'area-1-primary');

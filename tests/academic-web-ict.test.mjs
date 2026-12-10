@@ -11,8 +11,8 @@ test('web ICT has every academic management capability without changing its role
   const permissions = academicManagementCapabilities(actor);
   assert.equal(permissions.fullAcademicAccess, true);
   for (const [name, value] of Object.entries(permissions).filter(([name]) => name.startsWith('can'))) {
-    // ICT can review one permitted classroom without a form-teacher assignment.
-    assert.equal(value, true, name);
+    // This account has academic access only. Profile exports also require Students access or a classroom assignment.
+    assert.equal(value, !['canDownloadClassProfiles', 'canDownloadAllArmProfiles'].includes(name), name);
   }
   assert.equal(actor.role, 'ICT');
   assert.equal(actor.branchId, 'main');

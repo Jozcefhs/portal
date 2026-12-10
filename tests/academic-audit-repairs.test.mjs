@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from './helpers/module-policy-vm.mjs';
 import { webcrypto } from 'node:crypto';
+import { resultLetterhead } from '../functions/lib/academic-result-letterhead.js';
 import * as management from '../functions/lib/academic-management.js';
 import * as scorebook from '../functions/lib/academic-scorebook.js';
 import * as policies from '../functions/lib/academic-policy.js';
@@ -33,6 +34,7 @@ const conflict = () => Object.assign(new Error('Concurrent update'), { status: 4
 function managementHarness(records = {}) {
   const context = {
     registerLastDay, ...management, ...scorebook, ...timetable, ...attendanceIdentity, ...cbtRetention, ...studentRoster, scopedCollectionPath, academicCarriedScoreSnapshot, academicResultWithWeightedComponents, academicResultWithSubjectLabels, TextEncoder, TextDecoder, crypto: webcrypto,
+    loadResultLetterhead: async (_env, branchId) => resultLetterhead({ SchoolName: 'Test School' }, branchId, null),
     getSchoolStructure: async () => ({ ActiveBranchId: 'main', Branches: [{ Id: 'main' }], Sections: ['primary', 'secondary'] }),
     enforceActorBranch: (_actor, branch) => branch, safeScopeId,
     queryCollection: async (_env, collection) => structuredClone(records[collection] || []),

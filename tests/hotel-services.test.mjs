@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { DEFAULT_CHART_OF_ACCOUNTS } from '../functions/lib/standard-accounting-chart.js';
 
 import { featureFlagsForEdition } from '../functions/lib/organization-config.js';
 import {
@@ -170,8 +171,10 @@ test('web and desktop backend routes expose the full hotel workflow behind staff
     'changeHotelReservationStatus', 'recordHotelCharge', 'recordHotelPayment',
     'setHotelHousekeepingStatus'
   ]) assert.match(backendJs, new RegExp(`['"]${action}['"]`));
-  assert.match(backendJs, /\['4140', 'Offering Income'/);
-  assert.match(backendJs, /\['4150', 'Hotel Services Revenue'/);
+  assert.deepEqual(DEFAULT_CHART_OF_ACCOUNTS.find(([code]) => code === '4140'),
+    ['4140', 'Offering Income', 'Revenue', 'Church Revenue', 'Credit']);
+  assert.deepEqual(DEFAULT_CHART_OF_ACCOUNTS.find(([code]) => code === '4150'),
+    ['4150', 'Hotel Services Revenue', 'Revenue', 'Operating Revenue', 'Credit']);
   assert.match(hotelService, /Source: 'Hotel Services Payment'/);
   assert.match(hotelService, /AccountCode: '4150'/);
   assert.match(hotelService, /batchCommitDocuments/);

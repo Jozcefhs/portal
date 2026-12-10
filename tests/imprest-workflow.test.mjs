@@ -1,6 +1,9 @@
 import test from 'node:test';
+import { DEFAULT_CHART_OF_ACCOUNTS } from '../functions/lib/standard-accounting-chart.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   IMPREST_ADVANCE_ACCOUNT,
   buildImprestIssueJournal,
@@ -11,13 +14,12 @@ import {
 } from '../functions/lib/imprest.js';
 
 const portalRoot = new URL('../', import.meta.url);
-const [workflowApi, backendApi, adminJs, adminHtml, portalCss, desktopAccounting] = await Promise.all([
+const [workflowApi, backendApi, adminJs, adminHtml, portalCss] = await Promise.all([
   readFile(new URL('functions/api/finance-workflow.js', portalRoot), 'utf8'),
   readFile(new URL('functions/api/backend.js', portalRoot), 'utf8'),
   readFile(new URL('js/admin.js', portalRoot), 'utf8'),
   readFile(new URL('admin.html', portalRoot), 'utf8'),
-  readFile(new URL('css/style.css', portalRoot), 'utf8'),
-  readFile(new URL('../../suite/modules/accounting.py', import.meta.url), 'utf8')
+  readFile(new URL('css/style.css', portalRoot), 'utf8')
 ]);
 
 const imprest = {
@@ -81,15 +83,15 @@ test('open and overdue imprests are reported without treating retired records as
   assert.deepEqual(summary, { total: 2, open: 1, overdue: 1, outstanding: 100000 });
 });
 
-test('web and desktop expose the same controlled imprest lifecycle', () => {
+test('web workflow and desktop API expose the same controlled imprest lifecycle', () => {
   for (const action of ['submitimprest', 'reviewimprest', 'issueimprest', 'submitimprestretirement', 'reviewimprestretirement']) {
     assert.match(workflowApi, new RegExp(`action === '${action}'`));
   }
   for (const action of ['submitAccountingImprest', 'reviewAccountingImprest', 'issueAccountingImprest', 'submitAccountingImprestRetirement', 'verifyAccountingImprestRetirement']) {
     assert.match(backendApi, new RegExp(`case '${action}'`));
-    assert.match(desktopAccounting, new RegExp(action));
   }
-  assert.match(backendApi, /\['1080', 'Staff Imprest and Cash Advances', 'Asset', 'Current Assets', 'Debit'\]/);
+  assert.deepEqual(DEFAULT_CHART_OF_ACCOUNTS.find(([code]) => code === IMPREST_ADVANCE_ACCOUNT),
+    ['1080', 'Staff Imprest and Cash Advances', 'Asset', 'Current Assets', 'Debit']);
   assert.match(adminJs, /Imprest &amp; Petty Cash/);
   assert.match(adminJs, /Only one open imprest is allowed per staff custodian/);
   assert.match(adminJs, /const imprestRetirementDialog =/);
@@ -115,7 +117,6 @@ test('web and desktop expose the same controlled imprest lifecycle', () => {
   assert.match(adminHtml, /financeDecisionExtra/);
   assert.match(portalCss, /\.imprest-retirement-summary/);
   assert.match(portalCss, /\.imprest-report-dialog/);
-  assert.match(desktopAccounting, /\(self\.imprest_tab, "Imprest & Petty Cash"\)/);
   assert.match(workflowApi, /accountingImprestOpenClaims/);
   assert.match(backendApi, /accountingImprestOpenClaims/);
   assert.match(workflowApi, /OPEN_IMPREST_EXISTS/);
@@ -132,5 +133,22 @@ test('retirement remains available independently of new-request permission', () 
   assert.match(adminJs, /const dialog = form\.closest\('dialog'\)/);
   assert.match(adminJs, /dialog\?\.querySelector\('\[data-imprest-retirement-reference\]'\)/);
   assert.doesNotMatch(adminJs, /form\.querySelector\('\[data-imprest-retirement-reference\]'\)\.textContent/);
-  assert.match(desktopAccounting, /selected = tree\.selection\(\)/);
+});
+
+test('desktop accounting offers the imprest actions and retirement selection', async (context) => {
+  const desktopRoot = process.env.DYNAMAX_DESKTOP_ROOT || fileURLToPath(new URL('../../suite/', import.meta.url));
+  let accounting;
+  try {
+    accounting = await readFile(resolve(desktopRoot, 'modules/accounting.py'), 'utf8');
+  } catch (error) {
+    if (process.env.DYNAMAX_DESKTOP_ROOT || error.code !== 'ENOENT') throw error;
+    context.skip('Desktop companion repository is not present in this checkout.');
+    return;
+  }
+  for (const action of ['submitAccountingImprest', 'reviewAccountingImprest', 'issueAccountingImprest',
+    'submitAccountingImprestRetirement', 'verifyAccountingImprestRetirement']) {
+    assert.ok(accounting.includes(action), action);
+  }
+  assert.ok(accounting.includes('(self.imprest_tab, "Imprest & Petty Cash")'), 'Imprest tab');
+  assert.ok(accounting.includes('selected = tree.selection()'), 'Retirement selection');
 });

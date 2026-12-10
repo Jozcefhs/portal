@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from './helpers/module-policy-vm.mjs';
+import { resultLetterhead } from '../functions/lib/academic-result-letterhead.js';
 import * as management from '../functions/lib/academic-management.js';
 import * as studentRoster from '../functions/lib/academic-student-status-roster.js';
 import * as scorebook from '../functions/lib/academic-scorebook.js';
@@ -56,6 +57,7 @@ function fixture() {
   const context = vm.createContext({ ...management, ...studentRoster, ...scorebook, safeScopeId, scopedCollectionPath, normalizeClassKey, TextEncoder, TextDecoder,
     academicTeacherScoreClassrooms, loadAcademicClassroomScoreRegister, buildAcademicClassScoreRegister,
     loadAcademicResultsReadiness:async(_env,_state,scope)=>({Scope:scope,Blockers:[],Warnings:[],Counts:{Students:0}}),
+    loadResultLetterhead: async (_env, branchId) => resultLetterhead({ SchoolName: 'Test School' }, branchId, null),
     getSchoolStructure: async () => ({ ActiveBranchId: 'main', Branches: [{ Id: 'main' }], Sections: ['primary', 'secondary'] }),
     enforceActorBranch: (_actor, branch) => branch,
     listCollection: read, queryCollection: read, queryCollectionPages: read, listBranchCollection: read, listSchoolCollection: read,
@@ -264,6 +266,7 @@ test('selected-class result loading fetches only named pupils, preserving marks 
   const reads=f.calls.filter(call=>/students$/.test(call.collection));
   assert.equal(reads.length,1);
   assert.deepEqual(JSON.parse(JSON.stringify(reads[0].options.filters)),[{field:'AdmissionNo',op:'in',value:['TEST/1','test/1']}]);
+  assert.equal(result.reportProfile.SchoolName, 'Test School');
   assert.equal(result.students[0].StudentName,'Example Pupil');
   assert.equal(f.writes.length,0);assert.deepEqual(f.records,before);
 });

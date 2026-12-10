@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { assertScriptVersion } from './helpers/versioned-script.mjs';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
@@ -20,8 +21,8 @@ test('shared register and specialist searches include available identifiers', ()
 });
 
 test('changed search scripts have fresh browser asset versions', () => {
-  assert.match(adminHtml, /js\/admin\.js\?v=20261008-wallet-card-setup/);
-  assert.match(parentHtml, /js\/parent-dashboard\.js\?v=20261030-parent-recovery-result-download/);
-  assert.match(storeHtml, /js\/store\.js\?v=20260930-identifier-search/);
-  assert.match(hotelHtml, /js\/hotel-booking\.js\?v=20261013-room-previews-keys/);
+  assertScriptVersion(adminHtml, 'js/admin.js', '20261008');
+  assertScriptVersion(parentHtml, 'js/parent-dashboard.js', '20261030');
+  assertScriptVersion(storeHtml, 'js/store.js', '20260930');
+  assertScriptVersion(hotelHtml, 'js/hotel-booking.js', '20261013');
 });
