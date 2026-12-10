@@ -154,6 +154,13 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ steps.index_identity.outputs.service_account }}
 
+      - name: Install function dependencies
+        run: npm ci --ignore-scripts --omit=dev
+
+      - name: Verify school academic workflows before deployment
+        if: env.EXPECTED_EDITION == 'school'
+        run: npm run test:school-deployment
+
       - name: Apply required Firestore indexes
         if: ${{ steps.firestore_indexes.outputs.should_deploy == 'true' }}
         run: >-
@@ -163,9 +170,6 @@ jobs:
           --config "${FIREBASE_CONFIG}"
           --force
           --non-interactive
-
-      - name: Install function dependencies
-        run: npm ci --ignore-scripts --omit=dev
 
       - name: Ensure workspace-isolated Cloudflare R2 storage
         env:
@@ -186,6 +190,12 @@ jobs:
 
       - name: Verify prepared web release metadata
         run: node scripts/check-web-release-metadata.mjs --root .pages-deploy
+
+      - name: Check school production release order
+        if: env.EXPECTED_EDITION == 'school'
+        env:
+          SCHOOL_PROJECT: ${{ matrix.project.CloudflareProject }}
+        run: node scripts/check-school-release-order.mjs "$SCHOOL_PROJECT"
 
       - name: Deploy Cloudflare Pages production
         uses: cloudflare/wrangler-action@v3

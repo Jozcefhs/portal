@@ -1129,6 +1129,7 @@ async function workflowUiHarness({ requireTrade = true, missingRole, action = 'b
   };
   const form = {
     dataset: { academicWorkflow: action }, contains: target => target === choice,
+    hasAttribute: () => false,
     elements: Object.fromEntries(['SchoolSection', 'SessionId', 'TermId', 'ClassId', 'ArmId', 'Reason'].map(key => [key, { value: key }])),
     querySelector: () => ({}), querySelectorAll: () => [row],
     addEventListener: (_event, handler) => { submit = handler; }
@@ -1136,6 +1137,7 @@ async function workflowUiHarness({ requireTrade = true, missingRole, action = 'b
   const context = vm.createContext({
     document, window: { DynamaxDialogs: { alert: async options => { alerts.push(options); document.activeElement = {}; } } },
     panelEl: { querySelectorAll: () => [form] },
+    staffWorkspaceReadScope: () => 'school-test', academicManagementLoadRequest: 1,
     academicManagementData: { curriculumSettings: { RequireTradeSubject: requireTrade }, permissions: { fullAcademicAccess }, studentMemberships: [{ ...membership, ...(pending ? { PendingSubjectChange: { RequestId: 'pending' } } : {}) }] },
     academicFind: rows => rows[0], academicStudentSubjectProfile: () => ({ unavailableSubjectIds: [] }),
     runButtonAction: async (_button, _text, task) => task(),

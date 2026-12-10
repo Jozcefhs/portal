@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { checkSchoolReleaseOrder } from '../scripts/check-school-release-order.mjs';
 import { access, readFile } from 'node:fs/promises';
 import {
   buildDeploymentMatrix,
@@ -30,6 +31,30 @@ const organizationIndexes = JSON.parse(await readFile(new URL('../firestore.orga
 const platformIndexes = JSON.parse(await readFile(new URL('../firestore.platform.indexes.json', import.meta.url), 'utf8'));
 const tenantProvisioner = await readFile(new URL('../.github/workflows/provision-tenant-pool.yml', import.meta.url), 'utf8');
 const tenantFleet = await readFile(new URL('../.github/workflows/deploy-tenant-pool.yml', import.meta.url), 'utf8');
+
+test('both school deployment paths require academic tests before writes and a release-order check before publication', () => {
+  for (const workflow of [reusable, tenantFleet]) {
+    const checks = workflow.indexOf('run: npm run test:school-deployment');
+    const indexes = workflow.indexOf('firebase-tools@');
+    const order = workflow.indexOf('run: node scripts/check-school-release-order.mjs');
+    const publish = workflow.indexOf('command: pages deploy');
+    assert.ok(checks > 0 && checks < indexes && indexes < order && order < publish);
+  }
+});
+
+test('school publication rejects stale main, a newer live portal and conflicting release names', () => {
+  const main = 'a'.repeat(40);
+  const worker = name => `const CACHE = 'dynamax-v${name}';`;
+  const inputs = {checkout:main, main, candidateWorker:worker('663-form-refresh'), liveWorker:worker('662-curriculum')};
+  checkSchoolReleaseOrder(inputs);
+  checkSchoolReleaseOrder({...inputs, liveWorker:inputs.candidateWorker});
+  checkSchoolReleaseOrder({...inputs, liveWorker:null});
+  assert.throws(() => checkSchoolReleaseOrder({...inputs, checkout:'b'.repeat(40)}), /current main/);
+  for (const live of ['664-next', '663-different']) {
+    assert.throws(() => checkSchoolReleaseOrder({...inputs, liveWorker:worker(live)}), /Refusing/);
+  }
+  assert.throws(() => checkSchoolReleaseOrder({...inputs, liveWorker:'unexpected page'}), /identify/);
+});
 const tenantProvisionerScript = await readFile(new URL('../scripts/provision-tenant-projects.mjs', import.meta.url), 'utf8');
 const tenantMaintenance = await readFile(new URL('../.github/workflows/maintain-unassigned-tenant-projects.yml', import.meta.url), 'utf8');
 

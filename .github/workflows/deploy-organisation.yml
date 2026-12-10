@@ -156,6 +156,13 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install function dependencies
+        run: npm ci --ignore-scripts --omit=dev
+
+      - name: Verify school academic workflows before deployment
+        if: env.EXPECTED_EDITION == 'school'
+        run: npm run test:school-deployment
+
       - name: Apply required Firestore indexes
         if: ${{ steps.firestore_indexes.outputs.should_deploy == 'true' }}
         shell: bash
@@ -166,9 +173,6 @@ jobs:
           --config "${FIREBASE_CONFIG}"
           --force
           --non-interactive
-
-      - name: Install function dependencies
-        run: npm ci --ignore-scripts --omit=dev
 
       - name: Synchronize the environment scheduler secret to Pages
         shell: bash
@@ -203,6 +207,12 @@ jobs:
 
       - name: Verify prepared web release metadata
         run: node scripts/check-web-release-metadata.mjs --root .pages-deploy
+
+      - name: Check school production release order
+        if: env.EXPECTED_EDITION == 'school'
+        env:
+          SCHOOL_PROJECT: ${{ inputs.cloudflare_project }}
+        run: node scripts/check-school-release-order.mjs "$SCHOOL_PROJECT"
 
       - name: Deploy Cloudflare Pages production
         uses: cloudflare/wrangler-action@v3
