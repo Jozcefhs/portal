@@ -394,6 +394,20 @@ test('selecting a class checks its saved subjects for the period without copying
   form.onChange({ target: { name: 'TermId' } });
   assert.deepEqual(form._academicOfferingRemovals, []);
   assert.deepEqual(checked(form, 'SubjectIds'), ['english']);
+
+  // A successful save rebuilds the form from the server response. Restore the
+  // class selection and let the fresh offerings determine the subject ticks.
+  form.elements.TermId.value = 'term-1';
+  const restore = new Function('panelEl', 'setAcademicCheckedValues',
+    `${selectionSource}; return restoreAcademicCurriculumClasses;`
+  )({querySelector: () => form}, setChecked);
+  form.querySelector = selector => selector === '[data-academic-curriculum-summary]' ? summary
+    : selector === 'input[name="ClassIds"]:checked' ? {dispatchEvent: () => form.onChange({target:{name:'ClassIds'}})} : null;
+  bindAcademicClassSubjectSelection(form, [offering('grade-8','math'), offering('grade-8','biology')]);
+  restore(['grade-8']);
+  assert.deepEqual(checked(form, 'ClassIds'), ['grade-8']);
+  assert.deepEqual(checked(form, 'SubjectIds'), ['math', 'biology']);
+  assert.deepEqual(form._academicOfferingRemovals, []);
 });
 
 test('selecting a subject teacher restores saved subjects and classrooms for the exact period', async () => {

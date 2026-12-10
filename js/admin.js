@@ -13766,6 +13766,13 @@ function bindAcademicClassSubjectSelection(form, offerings = []) {
   sync();
 }
 
+function restoreAcademicCurriculumClasses(classIds) {
+  const form = panelEl.querySelector('[data-academic-class-subject-selection]');
+  if (!form || !classIds?.length) return;
+  setAcademicCheckedValues(form, 'ClassIds', classIds);
+  form.querySelector('input[name="ClassIds"]:checked')?.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
 function academicClassroomCheckboxField(classes = [], classrooms = [], options = {}) {
   const prefix = options.prefix || 'subject-teacher';
   let armIndex = 0;
@@ -14246,7 +14253,8 @@ function syncAcademicStudentPlacementForm(form, changedName = '') {
   const armRows = academicStudentPlacementClassrooms(academicManagementData, sessionId, termId)
     .filter((row) => row.ClassId === selectedClassId);
   const currentArmId = clean(armControl.value);
-  const armId = changedName !== 'ClassId' && academicFind(armRows, currentArmId) ? currentArmId : '';
+  const armId = changedName !== 'ClassId' && academicFind(armRows, currentArmId) ? currentArmId
+    : armRows.length === 1 ? armRows[0].ArmId : '';
   armControl.innerHTML = academicSelectOptions(armRows, armId, (row) => row.Name, selectedClassId ? 'Choose arm' : 'Choose class first');
   armControl.disabled = !selectedClassId;
 
@@ -14260,16 +14268,14 @@ function syncAcademicStudentPlacementForm(form, changedName = '') {
     departmentControl.required = false;
     departmentControl.disabled = true;
   }
-  const { schoolClass, students, candidates, assignedCount = 0, unavailableCount = 0 } = selectedArmId
-    ? academicStudentAllocationCandidates(sessionId, selectedTermId, selectedClassId)
-    : { schoolClass: academicFind(classRows, selectedClassId), students: [], candidates: [], assignedCount: 0, unavailableCount: 0 };
+  const { schoolClass, students, candidates, assignedCount, unavailableCount } =
+    academicStudentAllocationCandidates(sessionId, selectedTermId, selectedClassId);
   const className = clean(schoolClass?.Name) || 'the selected class';
-  let summary = 'Choose the session, term, class and arm to display unassigned students.';
-  if (sessionId && selectedTermId && selectedClassId && !selectedArmId) summary = `Choose an arm for ${className} to display its unassigned students.`;
-  else if (selectedArmId && !students.length) summary = `No students with ${className} as their existing class were found.`;
-  else if (selectedArmId && !candidates.length && assignedCount === students.length) summary = `All ${students.length} ${className} student${students.length === 1 ? '' : 's'} already have arm assignments for this period.`;
-  else if (selectedArmId && !candidates.length) summary = `No ${className} students are available for initial arm assignment.${assignedCount ? ` ${assignedCount} already have an arm.` : ''}${unavailableCount ? ` ${unavailableCount} must be handled through Transfer or Reassign.` : ''}`;
-  else if (selectedArmId) summary = `${candidates.length} of ${students.length} ${className} student${students.length === 1 ? '' : 's'} remain unassigned for this period.${unavailableCount ? ` ${unavailableCount} other record${unavailableCount === 1 ? '' : 's'} require Transfer or Reassign.` : ''} Select up to 100. Shift-click to select a range.`;
+  let summary = 'Choose a class to see its unassigned students.';
+  if (selectedClassId && !students.length) summary = `No students with ${className} as their existing class were found.`;
+  else if (selectedClassId && !candidates.length && assignedCount === students.length) summary = `All ${students.length} ${className} students already have arm assignments for this period.`;
+  else if (selectedClassId && !candidates.length) summary = `No ${className} students are available for initial arm assignment. Use Transfer or Reassign to review existing memberships.`;
+  else if (candidates.length) summary = `${candidates.length} of ${students.length} students in ${className} await an arm.${unavailableCount ? ` ${unavailableCount} require Transfer or Reassign.` : ''} ${selectedArmId ? 'Select up to 100.' : 'Choose an arm before allocating.'}`;
 
   const candidateSelect = form.querySelector('[data-academic-student-candidate-select]');
   if (candidateSelect) {
@@ -14278,12 +14284,14 @@ function syncAcademicStudentPlacementForm(form, changedName = '') {
   }
   const candidateField = form.querySelector('[data-academic-checkbox-purpose="student-arm-candidates"]');
   if (candidateField) {
+    const checked = changedName === 'ArmId' ? academicCheckedValues(form, 'StudentRefs') : [];
     const options = candidates.map((row) => ({
       value: row.StudentRef,
       label: `${row.StudentName} (${row.StudentRef})`,
       searchText: [row.StudentName, row.StudentRef, row.WalletCardId].filter(Boolean).join(' ')
     }));
     candidateField.querySelector('.academic-checkbox-options').innerHTML = academicCheckboxChoices('StudentRefs', options, 'bulk-allocation-students');
+    if (checked.length) setAcademicCheckedValues(form, 'StudentRefs', checked);
     candidateField._academicShiftAnchor = null;
     candidateField.dataset.academicCandidateSummary = summary;
     const help = candidateField.querySelector('[data-academic-checkbox-help]');
@@ -15580,7 +15588,7 @@ function academicStudentWorkspace(data, rows) {
   const forms = canAllocate ? `<div class="academic-management-editor-grid">
     <form class="academic-student-allocation-layout" data-academic-workflow="bulkAllocateAcademicStudents" data-academic-student-placement="bulk">
       <section class="academic-management-editor academic-student-allocation-controls">
-        <div class="academic-management-editor-heading"><div><small>One or up to 100 at once</small><h3>Assign ${learner.plural} to a class arm</h3><p class="muted">Choose a class and arm to show only ${learner.plural} already in that class who remain unassigned for the selected period.</p></div></div>
+        <div class="academic-management-editor-heading"><div><small>One or up to 100 at once</small><h3>Assign ${learner.plural} to a class arm</h3><p class="muted">Choose a class to see its unassigned ${learner.plural}, then choose the arm to allocate them to.</p></div></div>
         <input type="hidden" name="SchoolSection" value="${escapeHtml(academicManagementFilters.section)}">
         ${teacherOnly ? `<p class="muted">Only your assigned classrooms are available. Change the academic session and term above, then load records for that period.</p>` : ''}
         ${bulkPeriodFields}
@@ -18578,6 +18586,7 @@ async function loadAcademicManagement(options = {}) {
     renderAcademicManagement(data, options.message || (data.workspaceSetup
       ? requestedView === 'classrooms' ? 'Classroom setup ready. Open a classroom to view its pupils and assignments.' : 'Settings and assignments ready.'
       : 'Academic records loaded.'));
+    if (options.curriculumClasses) restoreAcademicCurriculumClasses(options.curriculumClasses);
   } catch (error) {
     if (activeSection === 'academics' && requestId === academicManagementLoadRequest && requestedView === academicManagementView) {
       const temporary = TRANSIENT_API_STATUS_CODES.has(error.status) || error.name === 'TypeError';
@@ -19788,9 +19797,16 @@ function bindAcademicManagement() {
   panelEl.querySelectorAll('[data-academic-class-arm-selection]').forEach((form) => bindAcademicClassroomArmSelection(
     form, academicManagementData?.arms || [], academicManagementData?.armTemplates || []
   ));
-  panelEl.querySelectorAll('[data-academic-class-subject-selection]').forEach((form) => bindAcademicClassSubjectSelection(
-    form, academicManagementData?.offerings || []
-  ));
+  panelEl.querySelectorAll('[data-academic-class-subject-selection]').forEach((form) => {
+    bindAcademicClassSubjectSelection(form, academicManagementData?.offerings || []);
+    for (const name of ['SessionId', 'TermId']) form.elements[name].addEventListener('change', () => {
+      if (name === 'SessionId') syncAcademicStudentImportPeriod(form);
+      academicManagementFilters.sessionId = form.elements.SessionId.value;
+      academicManagementFilters.termId = form.elements.TermId.value;
+      form.inert = true;
+      void loadAcademicManagement({curriculumClasses: academicCheckedValues(form, 'ClassIds')});
+    });
+  });
   panelEl.querySelectorAll('[data-academic-copy-record-id]').forEach((button) => button.addEventListener('click', async () => {
     const original = button.textContent;
     try {
@@ -21706,7 +21722,18 @@ function bindAcademicManagement() {
   });
   panelEl.querySelectorAll('[data-academic-student-placement]').forEach((form) => {
     ['SessionId', 'TermId', 'ClassId', 'ArmId'].forEach((name) => {
-      form.elements.namedItem(name)?.addEventListener('change', () => syncAcademicStudentPlacementForm(form, name));
+      form.elements.namedItem(name)?.addEventListener('change', () => {
+        syncAcademicStudentPlacementForm(form, name);
+        const selection = academicManagementData?.workspaceRecordSelection;
+        const {sessionId, termId, classId} = academicStudentAllocationDraft;
+        if (!classId || !termId || !selection) return;
+        const differentClass = selection.ClassId && selection.ClassId !== '*' && selection.ClassId !== classId;
+        if (!differentClass && selection.SessionId === sessionId && selection.TermId === termId) return;
+        academicManagementFilters.sessionId = sessionId;
+        academicManagementFilters.termId = termId;
+        form.inert = true;
+        void loadAcademicManagement({records: true, classId});
+      });
     });
     form.querySelector('[data-academic-student-candidate-search]')?.addEventListener('input', () => filterAcademicStudentCandidateOptions(form));
     syncAcademicStudentPlacementForm(form);
@@ -21964,10 +21991,35 @@ function bindAcademicManagement() {
           })) return;
           payload.ConfirmClassroomRemoval = true;
         }
-        const data = await academicManagementRequest(form.dataset.academicWorkflow, payload);
+        const curriculum = form.hasAttribute('data-academic-class-subject-selection');
+        const allocation = form.hasAttribute('data-academic-student-placement');
+        if (curriculum) Object.assign(payload, {WorkspaceLoadMode:'navigation', RecordClassId:''});
+        if (allocation) Object.assign(payload, {WorkspaceLoadMode:'records',
+          RecordClassId:academicManagementData?.workspaceRecordSelection?.ClassId ?? payload.ClassId});
+        const scope = staffWorkspaceReadScope();
+        const loadRequest = academicManagementLoadRequest;
+        if (curriculum || allocation) form.inert = true;
+        let data;
+        try {
+          data = await academicManagementRequest(form.dataset.academicWorkflow, payload);
+        } finally {
+          if (curriculum || allocation) form.inert = false;
+        }
+        if ((curriculum || allocation) && (!form.isConnected || scope !== staffWorkspaceReadScope()
+          || activeSection !== 'academics' || academicManagementLoadRequest !== loadRequest)) return;
+        const search = allocation && form.querySelector('[data-academic-student-candidate-search]')?.value;
         if (form.dataset.academicWorkflow === 'saveAcademicTimetableEntry') academicTimetableDraft.entryId = '';
         if (form.dataset.academicWorkflow === 'saveAcademicStudentAttendance') clearAcademicAttendanceLocalDraft(form);
         renderAcademicManagement(data, data.message || 'Academic workflow completed online.');
+        if (curriculum) restoreAcademicCurriculumClasses(payload.ClassIds);
+        if (search) {
+          const refreshed = panelEl.querySelector('[data-academic-student-placement]');
+          const input = refreshed?.querySelector('[data-academic-student-candidate-search]');
+          if (input) {
+            input.value = search;
+            filterAcademicStudentCandidateOptions(refreshed);
+          }
+        }
         await showAcademicSubjectWorkflowFeedback(form, { data });
       } catch (error) {
         setStatus(status, error.message || String(error), 'bad');

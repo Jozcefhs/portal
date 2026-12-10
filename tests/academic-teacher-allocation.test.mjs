@@ -176,7 +176,7 @@ export function allocationUiFixture(role = 'Assistant Teacher') {
     academicCheckboxChoices: (_name, options) => options.map(o => `<label><input type="checkbox" name="StudentRefs" value="${o.value}">${o.label}</label>`).join(''),
     updateAcademicCheckboxCount: () => {}, filterAcademicStudentCandidateOptions: () => {}
   });
-  const names = ['academicCheckboxChoices','academicCheckboxField','academicCheckboxInputs','updateAcademicCheckboxCount','filterAcademicStudentCandidateOptions','academicRecordId','academicIsActive','academicFind','academicLabel','academicSelectOptions','academicStudentBelongsToClass',
+  const names = ['academicCheckedValues','setAcademicCheckedValues','updateAcademicCheckboxGroups','academicCheckboxChoices','academicCheckboxField','academicCheckboxInputs','updateAcademicCheckboxCount','filterAcademicStudentCandidateOptions','academicRecordId','academicIsActive','academicFind','academicLabel','academicSelectOptions','academicStudentBelongsToClass',
     'academicStudentAllocationCandidates','academicStudentPlacementClassrooms','academicCurrentMembershipRegisterRows','academicProfileCsvArms','academicStudentWorkspace','syncAcademicStudentPlacementForm'];
   vm.runInContext(names.map(declaration).join('\n'), c);
   return { html: c.academicStudentWorkspace(data, data), scripts: names.map(declaration).join('\n'), context: c, data };
