@@ -2525,7 +2525,8 @@ export async function getAccountsOverview(env, preloaded = {}, requestedScope = 
     const key = accountKeyForRefs(refs, accountRef);
     const existing = accountMap.get(key) || {};
     if (studentWallet) studentRegisterFields.set(key, { ...studentWallet, ClassName: normalized.ClassName,
-      BranchId: normalized.BranchId, SchoolSection: normalized.SchoolSection, StudentScopePath: normalized.StudentScopePath });
+      BranchId: normalized.BranchId, SchoolSection: normalized.SchoolSection,
+      ...(normalized.StudentScopePath ? { StudentScopePath: normalized.StudentScopePath } : {}) });
     accountMap.set(key, {
       ...existing,
       ...normalized,
