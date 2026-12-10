@@ -69,6 +69,18 @@ export function schoolClassLabelReader(env, { includeArms = true, load = getBran
   }));
 }
 
+// Resolve labels after billing calculations, for both full and single-account refreshes.
+export async function withAccountRegisterClassNames(env, overview, load = getBranchClassCatalogue) {
+  const labelRows = schoolClassLabelReader(env, { includeArms: false, load });
+  const rows = await labelRows(overview.accounts);
+  return { ...overview, accounts: rows.map((row, i) => {
+    const original = overview.accounts[i];
+    return row !== original && row.CatalogueClassName
+      ? { ...original, ClassName: row.CatalogueClassName }
+      : original;
+  }) };
+}
+
 function selectedBranch(value) {
   const branchId = clean(value);
   if (!branchId || lower(branchId) === 'all') {

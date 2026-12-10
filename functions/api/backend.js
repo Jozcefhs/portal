@@ -116,7 +116,7 @@ import { getTuckShopCatalog, recordTuckShopStaffSale, searchTuckShopCustomers } 
 import { handleStudentConductAction } from '../lib/student-conduct.js';
 import { handleSchoolLibraryAction } from '../lib/school-library.js';
 import { handleAcademicManagementAction, saveBranchAcademicClassSetup } from '../lib/academic-management.js';
-import { getBranchClassCatalogue } from '../lib/branch-class-catalogue.js';
+import { getBranchClassCatalogue, withAccountRegisterClassNames } from '../lib/branch-class-catalogue.js';
 import { moveStudentSession } from '../lib/student-session-movement.js';
 import { saveStudentLoginPassword } from '../lib/student-login-credentials.js';
 import { defaultModulesForRole } from '../lib/role-module-access.js';
@@ -2524,7 +2524,8 @@ export async function getAccountsOverview(env, preloaded = {}, requestedScope = 
     if (!accountRef) return;
     const key = accountKeyForRefs(refs, accountRef);
     const existing = accountMap.get(key) || {};
-    if (studentWallet) studentRegisterFields.set(key, { ...studentWallet, ClassName: normalized.ClassName });
+    if (studentWallet) studentRegisterFields.set(key, { ...studentWallet, ClassName: normalized.ClassName,
+      BranchId: normalized.BranchId, SchoolSection: normalized.SchoolSection, StudentScopePath: normalized.StudentScopePath });
     accountMap.set(key, {
       ...existing,
       ...normalized,
@@ -12840,7 +12841,9 @@ export async function onRequestPost(context) {
       }
     }
     finishRequestMetric(metric, { status: 200, action });
-    const responseData = ['getAccountsOverview', 'getAccountSnapshot'].includes(action) ? desktopBillingOverview(data, body.ScopedRatesVersion) : data;
+    const responseData = ['getAccountsOverview', 'getAccountSnapshot'].includes(action) && data.ok
+      ? await withAccountRegisterClassNames(env, desktopBillingOverview(data, body.ScopedRatesVersion))
+      : data;
     if (action === 'getAccountsOverview') return accountsOverviewResponse(responseData);
     return Response.json(responseData, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {

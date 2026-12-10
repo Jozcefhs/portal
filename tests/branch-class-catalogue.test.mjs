@@ -1,6 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { schoolClassLabelReader, withCatalogueClassroom } from '../functions/lib/branch-class-catalogue.js';
+import { schoolClassLabelReader, withCatalogueClassroom, withAccountRegisterClassNames } from '../functions/lib/branch-class-catalogue.js';
+
+test('Accounts uses exact branch catalogue spelling for linked and older accounts', async () => {
+  const account = { BranchId: 'garden', SchoolSection: 'primary', ClassName: 'GRADE 3', Balance: 6500 };
+  const input = { accounts: [account, { ...account, ClassName: 'Previous name', AcademicClassId: 'g3' },
+    { ...account, ClassName: 'Unknown' }, { ...account, BranchId: 'main' }], payments: [] };
+  const loads = [];
+  const result = await withAccountRegisterClassNames({}, input, async (_, { branchId, includeArms }) => {
+    loads.push(branchId);
+    assert.equal(includeArms, false);
+    return { classes: [{ BranchId: branchId, SchoolSection: 'primary', ClassId: 'g3',
+      ClassName: branchId === 'garden' ? 'Grade 3' : 'GRADE 3' }] };
+  });
+  assert.deepEqual(result.accounts.map(r => r.ClassName), ['Grade 3', 'Grade 3', 'Unknown', 'GRADE 3']);
+  assert.deepEqual(loads.sort(), ['garden', 'main']);
+  assert.equal(account.ClassName, 'GRADE 3');
+  assert.equal(result.accounts[0].Balance, 6500);
+});
 import { getBranchClassCatalogue, projectBranchClassCatalogue, branchClassCatalogueRevisionWrite } from '../functions/lib/branch-class-catalogue.js';
 
 test('register resolves imported labels and linked renames with one catalogue load per branch', async () => {
