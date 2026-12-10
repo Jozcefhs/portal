@@ -511,6 +511,10 @@ async function main() {
     }
     createdProjects.push(...existingSlots);
     if (plannedIds.length) {
+      if (edition === 'school') {
+        if (process.platform === 'win32') command('cmd.exe', ['/d', '/c', 'npm run test:school-deployment']);
+        else command('npm', ['run', 'test:school-deployment']);
+      }
       canLinkBilling = await verifyBillingAccess();
       preparedDeployment = true;
       preparePagesDeployment();
