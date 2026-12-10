@@ -92,6 +92,8 @@ import {
   ACADEMIC_TERM_RESULT_STATUSES,
   academicTermResultTransition,
   academicResultMembership,
+  editedResultCommentOrigins,
+  applyResultCommentDefaults,
   calculateAcademicMidTermResultDrafts,
   calculateAcademicTermResultDrafts
 } from './academic-term-results.js';
@@ -2587,6 +2589,7 @@ export async function bootstrapAcademicManagement(env, user = {}, input = {}, sc
     message: focusedView === 'cbt'
       ? 'Online CBT schedule and class-wide rosters loaded.'
       : `${focusedView.charAt(0).toUpperCase()}${focusedView.slice(1)} academic workspace loaded.`,
+    ...(focusedView === 'results' ? { manageResultCommentDefaults: schoolResultCommentAdmin(user, permissions) } : {}),
     permissions,
     summary,
     scope: { BranchId: scope.branchId, SchoolSection: scope.section || 'all' },
@@ -7732,6 +7735,7 @@ async function calculateAcademicResultsForType(env, user = {}, input = {}, resul
     references.set(lower(membership.StudentRef), clean(findById(existingResults, id)?.ResultReference) || await academicResultReference(id));
   }));
   const calculation = (midTerm ? calculateAcademicMidTermResultDrafts : calculateAcademicTermResultDrafts)({
+    CommentDefaults: await getDocument(env, 'settings', 'academicResultCommentDefaults'),
     SessionId: session.SessionId, AcademicSession: session.Name,
     TermId: term.TermId, Term: term.Name,
     ClassId: schoolClass.ClassId, ClassName: schoolClass.Name,
@@ -8074,6 +8078,71 @@ export async function changeAcademicTermResultStatus(env, user = {}, input = {})
   return {...response,resultWorkflowOutcomes:[...outcomes,...results.map(result=>({ResultId:result.ResultId,StudentRef:result.StudentRef,Outcome:'Updated',message:target}))]};
 }
 
+function schoolResultCommentAdmin(user, permissions) {
+  return permissions.canPublishResults && lower(user.branchAccess || user.BranchAccess) === 'all'
+    && lower(user.schoolSectionAccess || user.SchoolSectionAccess || 'all') === 'all';
+}
+
+async function manageResultCommentDefaults(env, user, input, action) {
+  const permissions = requireCapability(user, 'canPublishResults');
+  if (!schoolResultCommentAdmin(user, permissions)) throw failure('School-wide result publication access is required.', 403);
+  const key = 'academicResultCommentDefaults';
+  const current = await getDocument(env, 'settings', key);
+  const version = clean(current?.Version);
+  const fields = ['TeacherRemark', 'PrincipalRemark'];
+  const templates = Object.fromEntries(fields.map(field => [field, clean(current?.[field])]));
+  if (action === 'getresultcommentdefaults') return { ok: true, templates, version };
+  requireWritableSubscription(user);
+  if (clean(input.Version) !== version) throw failure('Default comments changed. Reopen the settings to use the latest wording.', 409);
+  const settingsWrite = { collectionPath: 'settings', documentId: key, ...writePrecondition(current, current?.__updateTime) };
+  if (action === 'saveresultcommentdefaults') {
+    const next = {};
+    for (const field of fields) {
+      if (typeof input[field] !== 'string') throw failure('Enter both default comments.');
+      const value = clean(input[field]);
+      if (value.length > 1000 || /[{}]/.test(value.replace(/\{(standardComment|average)\}/g, ''))) {
+        throw failure('Use up to 1,000 characters and only the placeholders shown.');
+      }
+      next[field] = value;
+    }
+    const Version = globalThis.crypto.randomUUID();
+    await commitAcademicBatch(env, [
+      { ...settingsWrite, restoreJsonTypes: true, data: { ...next, Version, UpdatedBy: actorName(user), UpdatedAt: nowIso() } },
+      auditWrite(user, 'SAVE DEFAULT RESULT COMMENTS', 'resultCommentSettings', { RecordId: key }, 'Updated school-wide wording.', '',
+        { fields, before: templates, after: next })
+    ], 'Default comments changed. Reopen the settings before saving.');
+    return { ok: true, version: Version, templates: next };
+  }
+  if (!version) throw failure('Save the default wording before applying it.');
+  const cumulative = input.Kind === 'cumulative';
+  if (!cumulative && input.Kind !== 'term') throw failure('Choose a result type.');
+  const collection = ACADEMIC_MANAGEMENT_COLLECTIONS[cumulative ? 'cumulativeResults' : 'termResults'];
+  const rows = await queryCollection(env, collection, {
+    filters: [{ field: 'Status', op: '==', value: 'Calculated Draft' }],
+    select: ['RecordId','ResultId','CumulativeResultId','StudentRef','SessionId','TermId','FinalTermId','BranchId','SchoolSection',
+      'Status','Subjects','SchoolStage','OverallAverage','PolicySnapshot','AutomaticComments', ...fields],
+    orderBy: [{ field: '__name__' }], limit: 25, startAfterName: clean(input.Cursor)
+  });
+  const writes = [];
+  let updated = 0;
+  for (const row of rows) {
+    const next = applyResultCommentDefaults(row, row, templates, true);
+    if (fields.every(field => next[field] === row[field])) continue;
+    const data = { ...next, UpdatedAt: nowIso(), UpdatedBy: actorName(user) };
+    writes.push({ collectionPath: collection, documentId: row.__id, literalDocumentId: true, restoreJsonTypes: true,
+      ...writePrecondition(row, row.__updateTime), data, updateMask: Object.keys(data) },
+      auditWrite(user, 'APPLY DEFAULT RESULT COMMENTS', cumulative ? 'cumulativeResult' : 'termResult', row,
+        'Updated generated draft comments.', '', { fields, before: row, after: next }));
+    updated++;
+  }
+  if (writes.length) {
+    // Guard the chosen wording and every result in the same atomic commit.
+    writes.push({ ...settingsWrite, data: { Version: version }, updateMask: ['Version'] });
+    await commitAcademicBatch(env, writes, 'A draft or its defaults changed. Apply again to continue safely.');
+  }
+  return { ok: true, updated, checked: rows.length, nextCursor: rows.length === 25 ? rows.at(-1).__name : '' };
+}
+
 export async function saveAcademicTermResultRemarks(env, user = {}, input = {}) {
   const context = await academicOperationalContext(env, user, input, 'canEnterScores', {
     stateKeys: ACADEMIC_RESULTS_STATE_KEYS, view: 'results'
@@ -8100,6 +8169,7 @@ export async function saveAcademicTermResultRemarks(env, user = {}, input = {}) 
     ...(permissions.canPublishResults ? { PrincipalRemark: clean(input.PrincipalRemark).slice(0, 1000) } : {}),
     UpdatedAt: timestamp, UpdatedBy: actorName(user)
   };
+  result.AutomaticComments = editedResultCommentOrigins(existing, result);
   await commitAcademicBatch(env, [
     { collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.termResults, documentId: result.ResultId,
       data: withoutMetadata(result), ...writePrecondition(existing, input.RevisionToken) },
@@ -8175,6 +8245,7 @@ export async function calculateAcademicCumulativeResults(env, user = {}, input =
       || await academicOutcomeReference(id, 'CR'));
   }
   const calculation = calculateAcademicCumulativeDrafts({
+    CommentDefaults: await getDocument(env, 'settings', 'academicResultCommentDefaults'),
     SessionId: session.SessionId,
     AcademicSession: session.Name,
     FinalTermId: term.TermId,
@@ -8313,6 +8384,7 @@ export async function saveAcademicCumulativeResultRemarks(env, user = {}, input 
     UpdatedAt: timestamp,
     UpdatedBy: actorName(user)
   };
+  result.AutomaticComments = editedResultCommentOrigins(existing, result);
   await commitAcademicBatch(env, [
     { collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.cumulativeResults, documentId: result.CumulativeResultId,
       data: withoutMetadata(result), ...writePrecondition(existing, input.RevisionToken) },
@@ -11149,6 +11221,9 @@ async function getIndividualPresence(env, user, input, directory) {
 
 export async function handleAcademicManagementAction(env, user = {}, input = {}) {
   const action = lower(input.action || input.Action).replace(/[^a-z]/g, '');
+  if (['getresultcommentdefaults','saveresultcommentdefaults','applyresultcommentdefaults'].includes(action)) {
+    return manageResultCommentDefaults(env, user, input, action);
+  }
   if (['previewattendanceregisterclosure','saveattendanceregisterclosure'].includes(action)) {
     return manageAttendanceRegisterClosure(env, user, input, action === 'saveattendanceregisterclosure');
   }

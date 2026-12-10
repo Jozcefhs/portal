@@ -1,5 +1,5 @@
 import { academicCumulativePolicyIssues, normalizeAcademicPolicy } from './academic-policy.js';
-import { academicAutomaticResultComments } from './academic-term-results.js';
+import { applyResultCommentDefaults } from './academic-term-results.js';
 import { academicSubjectName } from './academic-result-subject-labels.js';
 
 const clean = (value) => String(value ?? '').trim();
@@ -301,12 +301,8 @@ export function calculateAcademicCumulativeDrafts(input = {}) {
     delete row.__rank;
   });
   results.forEach((row) => {
-    const generated = academicAutomaticResultComments({
-      ...row,
-      Subjects: row.Subjects.map((subject) => ({ ...subject, Total: subject.AnnualTotal }))
-    }, policy);
-    if (!row.TeacherRemark) row.TeacherRemark = generated.TeacherRemark;
-    if (!row.PrincipalRemark) row.PrincipalRemark = generated.PrincipalRemark;
+    const previous = (input.ExistingResults || []).find(item => lower(item.StudentRef) === lower(row.StudentRef));
+    Object.assign(row, applyResultCommentDefaults(row, previous, input.CommentDefaults));
   });
   return { Ready: true, Issues: [], Results: results };
 }

@@ -26,6 +26,11 @@ function fixture(){
   const writes=[];
   const sandbox=vm.createContext({registerLastDay, clean:v=>String(v??'').trim(),lower:v=>String(v??'').trim().toLowerCase(),
     activeAcademicStudentRoster, studentReference:row=>row.AdmissionNo,
+    getDocument: async (_env, collection, id) => {
+      assert.equal(collection, 'settings');
+      assert.equal(id, 'academicResultCommentDefaults');
+      return { TeacherRemark: 'School mid-term comment.' };
+    },
     academicResultBatchRecipients:async()=>[],
     failure:(message,status=409,code,extra={})=>Object.assign(new Error(message),{status,code,...extra}),statusActive:r=>r.Status==='Active',
     academicTermResultContext:async()=>context,academicOperationalContext:async()=>context,
@@ -51,6 +56,7 @@ test('partial calculation preserves published snapshots, pending draft marks and
   assert.equal(response.resultCalculationPreserved,1);assert.equal(response.resultCalculationPending[0].StudentRef,'pending');
   const results=f.writes.filter(row=>row.collectionPath==='academicResults');assert.equal(results.length,2);
   const calculated=results.find(row=>row.documentId==='result-good');assert.equal(calculated.data.OverallAverage,75);assert.equal(calculated.data.CalculationPending,false);
+  assert.equal(calculated.data.TeacherRemark, 'School mid-term comment.');
   const pending=results.find(row=>row.documentId==='result-pending');assert.equal(pending.data.CalculationPending,true);
   assert.deepEqual(Array.from(pending.updateMask),['CalculationPending','CalculationPendingIssues']);assert.equal('Subjects' in pending.data,false);
   assert.ok(!f.writes.some(row=>row.documentId==='result-published'||/Scores/.test(row.collectionPath)));

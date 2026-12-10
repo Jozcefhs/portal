@@ -17083,7 +17083,7 @@ function academicTermResultsWorkspace(data, rows) {
     <div class="academic-management-form-actions"><button type="submit" data-result-calculation="end-term"${selectedArm ? '' : ' disabled'}>${endTermResults.length ? 'Recalculate end-of-term Drafts' : 'Calculate end-of-term results'}</button><button type="submit" class="secondary" data-result-calculation="mid-term"${selectedArm ? '' : ' disabled'}>${midTermResults.length ? 'Recalculate mid-term Drafts' : 'Calculate mid-term results'}</button></div>
   </form>` : `<div class="academic-view-only-note"><strong>Term results are controlled by academic reviewers.</strong><span>Teachers may add draft remarks only for classrooms where they are the Form Teacher or Assistant.</span></div>`;
   const summary = `<div class="academic-result-summary-grid"><div><small>${learner.Plural}</small><strong>${selectedResults.length}</strong></div><div><small>Draft</small><strong>${statusCounts['Calculated Draft'] || 0}</strong></div><div><small>Approved</small><strong>${statusCounts.Approved || 0}</strong></div><div><small>Published / locked</small><strong>${(statusCounts.Published || 0) + (statusCounts.Locked || 0)}</strong></div></div>`;
-  const batchToolbar = `<div class="academic-management-editor academic-management-editor-wide" data-academic-result-batch-toolbar><div class="academic-batch-controls"><label>Classroom<select data-academic-result-batch-classroom>${academicSelectOptions(classrooms,selectedArm?.ArmId,classroomLabel,'Choose classroom')}</select></label><label>Report type<select data-academic-result-workflow-type><option value="">All report types</option><option>Mid-Term</option><option>End of Term</option></select></label></div>
+  const batchToolbar = `<div class="academic-management-editor academic-management-editor-wide" data-academic-result-batch-toolbar>${data.manageResultCommentDefaults && !subjectRequest ? '<button type="button" class="secondary" data-result-comment-defaults>Default result comments</button>' : ''}<div class="academic-batch-controls"><label>Classroom<select data-academic-result-batch-classroom>${academicSelectOptions(classrooms,selectedArm?.ArmId,classroomLabel,'Choose classroom')}</select></label><label>Report type<select data-academic-result-workflow-type><option value="">All report types</option><option>Mid-Term</option><option>End of Term</option></select></label></div>
       <div data-academic-result-workflow-filter></div><p class="muted">Submitted / reviewed means ready for approval. Published includes locked results. Missing assessments remain pending without holding back complete results.</p>${!subjectRequest && (data.permissions?.canReviewResults || data.permissions?.canPublishResults) ? `<button type="button" data-academic-result-batch${selectedArm?'':' disabled'}>Batch result actions</button>` : ''}</div>`;
   const register = table('Term Result Workflow', selectedResults, [
     { label: learner.Singular, render: (row) => `<strong class="academic-result-student-name">${escapeHtml(academicLabel(data.students, row.StudentRef, row.StudentRef))}</strong><small>${escapeHtml(row.StudentRef)}</small>` },
@@ -21066,6 +21066,13 @@ function bindAcademicManagement() {
         renderAcademicManagement(data, data.message);
       } catch (error) { setStatus(status, error.message || String(error), 'bad'); }
     });
+  }));
+  panelEl.querySelector('[data-result-comment-defaults]')?.addEventListener('click', event => runButtonAction(event.currentTarget, 'Opening…', async () => {
+    const { openDefaultResultComments } = await import('./academic-default-comments.js?v=1');
+    const selection = academicManagementData?.workspaceRecordSelection;
+    await openDefaultResultComments({ request: academicManagementRequest, refresh: () => loadAcademicManagement({
+      records: Boolean(selection), classId: selection?.ClassId, armId: selection?.ArmId
+    }) });
   }));
   const resultCalculator = panelEl.querySelector('[data-academic-result-calculator]');
   panelEl.querySelectorAll('[data-academic-weighted-result]').forEach(button => button.addEventListener('click', () => {

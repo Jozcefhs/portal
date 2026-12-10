@@ -136,6 +136,47 @@ export function academicAutomaticResultComments(result = {}, policyInput = {}) {
   return { TeacherRemark, PrincipalRemark };
 }
 
+const remarkFields = ['TeacherRemark', 'PrincipalRemark'];
+
+function commentContext(result) {
+  if (!result.CumulativeResultId && !result.FinalTermId) return result;
+  return { ...result, Subjects: (result.Subjects || []).map(subject => ({ ...subject, Total: subject.AnnualTotal })) };
+}
+
+function recordedAutomaticComments(result) {
+  if (result.AutomaticComments) return result.AutomaticComments;
+  // Older results have no provenance. Only recognise wording reproducible from their own saved snapshot.
+  if (!result.PolicySnapshot || !Array.isArray(result.Subjects)) return {};
+  return academicAutomaticResultComments(commentContext(result), result.PolicySnapshot);
+}
+
+export function editedResultCommentOrigins(before, after) {
+  const prior = recordedAutomaticComments(before);
+  return Object.fromEntries(remarkFields.filter(field => prior[field] === before[field] && before[field] === after[field])
+    .map(field => [field, prior[field]]));
+}
+
+export function applyResultCommentDefaults(row, previous, templates = {}, refresh = false) {
+  const context = commentContext(row);
+  const standard = academicAutomaticResultComments(context, row.PolicySnapshot);
+  const prior = previous ? recordedAutomaticComments(previous) : {};
+  const output = { AutomaticComments: {} };
+  for (const field of remarkFields) {
+    const existing = previous?.[field];
+    // A deliberately cleared, previously saved comment is personalised too.
+    if (previous && existing !== undefined && (!Object.hasOwn(prior, field) || prior[field] !== existing)) {
+      output[field] = existing;
+      continue;
+    }
+    const template = clean(templates?.[field]) || '{standardComment}';
+    const text = template.replace(/\{(standardComment|average)\}/g,
+      (_, key) => key === 'average' ? String(row.OverallAverage ?? '') : standard[field]);
+    output[field] = previous && !refresh && existing !== undefined ? existing : text;
+    output.AutomaticComments[field] = output[field];
+  }
+  return output;
+}
+
 function subjectSnapshot(score, sheet, subject) {
   return {
     SubjectId: clean(score.SubjectId || sheet.SubjectId),
@@ -340,9 +381,7 @@ export function calculateAcademicTermResultDrafts(input = {}) {
   });
   results.forEach((row) => {
     row.Subjects.forEach((subject) => delete subject.__rank);
-    const generated = academicAutomaticResultComments(row, policy);
-    if (!row.TeacherRemark) row.TeacherRemark = generated.TeacherRemark;
-    if (!row.PrincipalRemark) row.PrincipalRemark = generated.PrincipalRemark;
+    Object.assign(row, applyResultCommentDefaults(row, existingResults.get(lower(row.StudentRef)), input.CommentDefaults));
   });
   return { Ready: true, Issues: [], Results: results, Partial:pendingResults.length > 0, PendingResults:pendingResults };
 }

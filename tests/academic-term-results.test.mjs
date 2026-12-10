@@ -187,6 +187,16 @@ test('term results generate useful editable comments and preserve saved wording 
   assert.equal(preserved.Results[0].PrincipalRemark, 'Head teacher wording retained.');
 });
 
+test('new term results use the saved school wording for each pupil', () => {
+  const output = calculation({ CommentDefaults: {TeacherRemark:'Keep trying.', PrincipalRemark:'Average {average}%.'} });
+  for (const result of output.Results) {
+    assert.equal(result.TeacherRemark, 'Keep trying.');
+    assert.equal(result.PrincipalRemark, 'Average ' + result.OverallAverage + '%.');
+    assert.equal(result.AutomaticComments.TeacherRemark, result.TeacherRemark);
+  }
+  assert.ok(output.Results.length > 1);
+});
+
 test('senior principal comments use configured Core-credit promotion indicators', () => {
   const configured = resultPolicy();
   configured.Promotion = {

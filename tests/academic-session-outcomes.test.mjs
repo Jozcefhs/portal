@@ -122,6 +122,15 @@ function calculate(overrides = {}) {
   });
 }
 
+test('school-wide defaults also generate the comments on annual results', () => {
+  const output = calculate({ CommentDefaults:{TeacherRemark:'Annual average {average}%.', PrincipalRemark:'Keep growing.'} });
+  assert.equal(output.Results.length, 2);
+  for (const row of output.Results) {
+    assert.equal(row.TeacherRemark, 'Annual average ' + row.OverallAverage + '%.');
+    assert.equal(row.PrincipalRemark, 'Keep growing.');
+  }
+});
+
 test('cumulative comments resolve legacy subject IDs through the loaded catalogue without changing term marks', () => {
   const id = 'subject__main__secondary__civ';
   const TermResults = ['First Term', 'Second Term', 'Third Term'].map(Term => ({
