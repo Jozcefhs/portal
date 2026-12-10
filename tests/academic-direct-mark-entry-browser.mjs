@@ -27,6 +27,9 @@ model.rows.studentScores = [
   saved('TEST/4',{State:'Absent',RawScore:''}),
   saved('TEST/8',{State:'Exempt',RawScore:''})
 ];
+model.rows.studentScores[0].ComponentScores[1].RawScore=9.6429;
+model.rows.studentScores[0].ComponentScores.push({ComponentId:'final',Parts:[{PartId:'objective',State:'Numeric',RawScore:21.4286}]});
+model.rows.studentScores[0].ConfirmedCbtCellIds=['final:objective'];
 const start = source.indexOf("  scorebookForm?.querySelectorAll('[data-academic-score-student]')");
 const end = source.indexOf("  panelEl.querySelector('[data-academic-batch-review]')",start);
 assert.ok(start>=0 && end>start);
@@ -56,7 +59,19 @@ try {
   assert.ok(await cell('TEST/8').locator('input').isDisabled());
   assert.equal(await cell('TEST/2').locator('select').inputValue(),'Missing');
   assert.equal(await cell('TEST/10').locator('select').inputValue(),'Missing');
-  assert.equal(await cell('TEST/1','ca2').locator('input').inputValue(),'9.6');
+  const protectedInput=cell('TEST/1','final').and(page.locator('[data-academic-score-part="objective"]')).locator('input');
+  assert.equal(await protectedInput.inputValue(),'21.43');
+  assert.ok(await protectedInput.isDisabled());
+  const editableInput=cell('TEST/1','ca2').locator('input');
+  assert.equal(await editableInput.inputValue(),'9.64');
+  await input.fill('1');
+  await save.click();
+  const sentFirst=await page.evaluate(()=>window.sent.Rows.find(r=>r.StudentRef==='TEST/1').ComponentScores);
+  assert.equal(Number(sentFirst.find(c=>c.ComponentId==='ca2').RawScore),9.6429);
+  assert.ok(!sentFirst.some(c=>c.ComponentId==='final' && c.Parts?.some(p=>p.PartId==='objective')));
+  await editableInput.fill('9.63');
+  await save.click();
+  assert.equal(await page.evaluate(()=>Number(window.sent.Rows.find(r=>r.StudentRef==='TEST/1').ComponentScores.find(c=>c.ComponentId==='ca2').RawScore)),9.63);
   for(const mark of ['8.25','0','']) {
     await input.fill(mark);
     assert.equal(await state.inputValue(),mark===''?'Missing':'Numeric');
@@ -69,7 +84,7 @@ try {
     const scores=normalizeAcademicComponentScores(submitted,scheme,{partial:true,existing:model.rows.studentScores[0].ComponentScores});
     assert.equal(scores[0].State,mark===''?'Missing':'Numeric');
     assert.equal(scores[0].RawScore,mark===''?null:Number(mark));
-    assert.equal(scores[1].RawScore,9.6);
+    assert.equal(scores[1].RawScore,9.63);
     assert.ok(!rows.some(r=>r.StudentRef==='TEST/10'));
     assert.ok(!rows.find(r=>r.StudentRef==='TEST/2').ComponentScores.some(c=>c.ComponentId==='old-ca3'));
   }
@@ -134,6 +149,7 @@ try {
   model.rows.scoreSheets[0].ScoreEditingReactivated = true;
   model.data.permissions.canManageScoreCorrections = false;
   const savedObjective = {PartId:'objective',State:'Numeric',RawScore:0};
+  model.rows.studentScores[0].CbtScoreSources = [{CellId:'old-ca3:objective',SourceTestId:'test',AttemptId:'attempt-1'}];
   model.rows.studentScores[0].ComponentScores[0] = {ComponentId:'old-ca3',Parts:[savedObjective]};
   await page.setContent(renderWorkspace('scorebook',model));
   const recorded = cell('TEST/1','old-ca3').first();
@@ -142,6 +158,9 @@ try {
   assert.equal(await recorded.locator('input').inputValue(),'0');
   assert.ok(await parts.locator('input').first().isEnabled());
   assert.equal(await page.locator('[data-correct-recorded-cbt]').count(),0);
+  model.rows.studentScores[1].ComponentScores[0] = {ComponentId:'old-ca3',Parts:[{...savedObjective,RawScore:4}]};
+  await page.setContent(renderWorkspace('scorebook',model));
+  assert.ok(await cell('TEST/2','old-ca3').first().locator('input').isEnabled());
   model.data.permissions.canManageScoreCorrections = true;
   model.rows.studentScores[1].ManualScoreCorrections = [{CellId:'old-ca3:objective', Kind:'PaperEntry'}];
   model.rows.studentScores[1].ComponentScores[0] = {ComponentId:'old-ca3',Parts:[{...savedObjective,RawScore:4}]};

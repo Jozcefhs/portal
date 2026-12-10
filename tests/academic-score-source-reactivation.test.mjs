@@ -72,7 +72,7 @@ test('only matching active Any components broaden permissions; invalid policies 
 
 test('Any does not unlock saved CBT scores or bypass correction authorisation', () => {
   const scheme = academicEffectiveScoreSources(snapshot, active);
-  const previous = { ComponentScores: marks, CbtScoreSources: [{ CellId: 'ca1' }] };
+  const previous = { ComponentScores: marks, CbtScoreSources: [{ CellId: 'ca1', SourceTestId:'test', AttemptId:'attempt' }] };
   const edited = structuredClone(marks); edited[0].RawScore = 90;
   assert.ok(academicLockedScoreChanges(previous, edited, false).length);
   assert.throws(() => academicManualScoreCorrection(scheme, previous, edited, {}), { code: 'ACADEMIC_SCORE_SOURCE_FORBIDDEN' });
@@ -95,16 +95,38 @@ test('score-sheet writes retain the snapshot, not the effective permission overl
   assert.equal(record.AssessmentRevisionId, 'old');
 });
 
-test('legacy recorded CBT provenance remains audited after Any, while empty split fields allow manual entry', () => {
+test('a captured CBT layout alone allows paper corrections on a reopened sheet', () => {
   const effective = academicEffectiveScoreSources(snapshot, active);
   const previous = { ComponentScores: marks };
   const edited = structuredClone(marks); edited[0].RawScore = 90; edited[1].Parts[0].RawScore = 35;
   const sheet = { AssessmentComponents: snapshot.Components, ScoreEditingReactivated: true,
     ScoreEditingReactivationReason: 'Reviewed original script' };
-  assert.throws(() => academicManualScoreCorrection(effective, previous, edited, sheet), {code:'ACADEMIC_SCORE_SOURCE_FORBIDDEN'});
+  assert.deepEqual(academicManualScoreCorrection(effective, previous, edited, sheet).map(c => [c.CellId,c.Kind]),
+    [['ca1','PaperEntry'], ['exam:objective','PaperEntry']]);
   assert.deepEqual(academicManualScoreCorrection(effective, null, marks, sheet), []);
   const originallyManual = { ...sheet, AssessmentComponents: active.Components };
   assert.deepEqual(academicManualScoreCorrection(effective, previous, edited, originallyManual), []);
+});
+
+test('accepted uploads protect exactly the pupil and paper part, including zero, across editing and import', () => {
+  const sheet = { ScoreEditingReactivated:true, ScoreEditingReactivationReason:'Rechecked scripts' };
+  const scores = structuredClone(marks);
+  scores[1].Parts[0].RawScore = 0;
+  const previous = {ScoreId:'p1', SheetId:'s', ComponentScores:scores};
+  const next = structuredClone(scores); next[1].Parts[0].RawScore = 30;
+  const receipt = {SheetId:'s', AssessmentComponentId:'exam', AssessmentPartId:'objective',
+    Status:'Partially committed', SourceType:'BuiltInCBT', SourceTestId:'exam1', AffectedScoreIds:['p1']};
+  const change = (row, batch, channel='manual') => academicManualScoreCorrection(active, row, next, sheet, null, channel, [batch]);
+  assert.throws(() => change(previous, receipt), {code:'ACADEMIC_SCORE_SOURCE_FORBIDDEN'});
+  assert.throws(() => change(previous, receipt, 'spreadsheet'), {code:'ACADEMIC_SCORE_SOURCE_FORBIDDEN'});
+  for (const patch of [{SheetId:'other'}, {AssessmentPartId:'theory'}, {AffectedScoreIds:['p2']}, {Status:'Rejected'}]) {
+    assert.deepEqual(change(previous, {...receipt,...patch}), []);
+  }
+  const unverified = {...previous, CbtScoreSources:[{CellId:'exam:objective'}],
+    ManualScoreCorrections:[{CellId:'exam:objective',Kind:'CbtCorrection'}]};
+  assert.equal(change(unverified, {...receipt,AffectedScoreIds:[]})[0].Kind, 'PaperEntry');
+  const archived = {...previous, LayoutCbtGuards:[{OldComponentId:'exam',TestIds:['exam1']}]};
+  assert.deepEqual(change(archived,receipt), []);
 });
 
 const period = { BranchId: 'b', SchoolSection: 'secondary', SessionId: 's', TermId: 't', ClassId: 'g7' };

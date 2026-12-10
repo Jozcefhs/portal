@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { normalizeSubmissionRules, applicableSubmissionRule, submissionSettings, commitAcademicSubmission,
+import { scorePardonAction, normalizeSubmissionRules, applicableSubmissionRule, submissionSettings, commitAcademicSubmission,
   initializeSubmissionPayment, verifySubmissionPayment, submissionPaymentAction, scorebookButtonCharge, SUBMISSION_COLLECTIONS as C } from '../functions/lib/academic-submissions.js';
 import { deadlineButtonLabel } from '../js/academic-submissions.js';
 import { buildStructuredQuery } from '../functions/lib/firestore.js';
@@ -30,7 +30,7 @@ function fixture() {
         if ((write.exists === false && previous) || (write.updateTime && previous?.__updateTime !== write.updateTime)) throw Object.assign(new Error('conflict'), { status: 409 });
       }
       commits.push(structuredClone(writes));
-      writes.forEach(write => docs.set(`${write.collectionPath}/${write.documentId}`, { ...structuredClone(write.data), __updateTime: `r${++revision}` }));
+      writes.forEach(write => docs.set(`${write.collectionPath}/${write.documentId}`, { ...(write.updateMask ? docs.get(`${write.collectionPath}/${write.documentId}`) : {}), ...structuredClone(write.data), __updateTime: `r${++revision}` }));
       return { writeResults: writes.map(() => ({ updateTime: `r${revision}` })) };
     },
     fetch: async (url, options) => {
@@ -324,4 +324,48 @@ test('open Paystack checkout and changed reserved records prevent salary deducti
   f.docs.set('academicScoreSheets/sheet',{Status:'Changed',__updateTime:'v2'});await assert.rejects(submit(),/conflict/);
   f.docs.delete('academicScoreSheets/sheet');await initializeSubmissionPayment(f.env,p,f.io);await assert.rejects(submit(),/Paystack/);
   assert.equal(f.docs.has('academicSalaryDeductions/'+p.Reference),false);
+});
+
+test('advance pardon matches the teacher and full-term sheet across draft edits, once per submission cycle', async()=>{
+  const f=fixture(), reviewer={username:'reviewer'}, scope={BranchId:'main',SchoolSection:'secondary',SessionId:'2026',TermId:'first'};
+  await f.enable();
+  const sheet={...scope,SheetId:'sheet',ClassId:'g',ArmId:'a',SubjectId:'s',TeacherUsername:'teacher',Status:'Draft',__updateTime:'v1'};
+  f.docs.set('academicScoreSheets/sheet',sheet);
+  const ctx={...context,existing:sheet,state:{classes:[{ClassId:'g',Name:'Grade 5'}],arms:[{ArmId:'a',Name:'Distinction'}],subjects:[{SubjectId:'s',Name:'Agriculture Science'}]}};
+  f.io.queryCollectionPages=f.io.queryCollection;
+  const req={SheetId:'sheet',Teacher:'teacher',Reason:'Excused',AmountKobo:rule.AmountKobo};
+  assert.equal((await scorePardonAction(f.env,ctx,reviewer,{},false,f.io)).choices[0].Label,'Grade 5 / Distinction / Agriculture Science');
+  await assert.rejects(scorePardonAction(f.env,{...ctx,permissions:{}},user,req,true,f.io),{status:403});
+  await assert.rejects(scorePardonAction(f.env,ctx,reviewer,{...req,Teacher:'other'},true,f.io),{status:409});
+  await assert.rejects(scorePardonAction(f.env,ctx,reviewer,{...req,AmountKobo:0},true,f.io),{status:409});
+  await scorePardonAction(f.env,ctx,reviewer,req,true,f.io);
+  await scorePardonAction(f.env,ctx,reviewer,req,true,f.io);
+  const key=[...f.docs.keys()].find(k=>k.startsWith(C.pending+'/'));
+  assert.equal(f.docs.get(key).WaivedBy,'reviewer');
+  const input={...sheet,RevisionToken:'v2'}; sheet.__updateTime='v2';
+  assert.equal((await scorebookButtonCharge(f.env,ctx.scope,user,input,f.io)).chargeKobo,0);
+  assert.equal((await scorebookButtonCharge(f.env,ctx.scope,{username:'someone'},input,f.io)).chargeKobo,rule.AmountKobo);
+  const writes=[{collectionPath:'academicScoreSheets',documentId:'sheet',updateTime:'v2',data:{...sheet,Status:'Submitted',SubmittedAt:'2026-12-09T12:00:00Z'}}];
+  await assert.rejects(commitAcademicSubmission(f.env,ctx,user,{...input,ComponentId:'ca1'},'scorebook',writes,f.io),{code:'ACADEMIC_SURCHARGE_REQUIRED'});
+  await commitAcademicSubmission(f.env,ctx,user,input,'scorebook',writes,f.io);
+  assert.equal(f.docs.get(key).Status,'Submitted');
+  assert.equal((await scorebookButtonCharge(f.env,ctx.scope,user,input,f.io)).chargeKobo,rule.AmountKobo);
+  assert.equal(f.calls.length,0);
+});
+
+test('rule-wide pardon waives existing unpaid reservations, disables the rule and preserves payments and other scopes',async()=>{
+  const f=fixture(), saved=await f.enable();f.io.queryCollectionPages=f.io.queryCollection;
+  const pending=await f.reserve();
+  for(const [id,overrides] of [['paid',{PaidAt:'2026-11-01'}],['other',{SchoolSection:'primary'}],['specific',{Rule:{...pending.Rule,ClassId:'special'}}]]) {
+    f.docs.set(C.pending+'/'+id,{...pending,...overrides,Reference:id});
+  }
+  const req={PardonRule:'rule-1',Reason:'School-wide exception',RevisionToken:saved.settings.RevisionToken};
+  await assert.rejects(submissionSettings(f.env,{...context,permissions:{}},user,req,true,f.io),{status:403});
+  const result=await submissionSettings(f.env,context,user,req,true,f.io);
+  assert.equal(result.waivedCount,1);
+  assert.equal(result.settings.Rules[0].Enabled,false);
+  const row=f.docs.get(C.pending+'/'+pending.Reference);
+  assert.equal(row.Status,'Waived');assert.equal(row.WaivedBy,'teacher');assert.ok(row.Writes.length);
+  for(const id of ['paid','other','specific'])assert.equal(f.docs.get(C.pending+'/'+id).Status,'Awaiting payment');
+  assert.equal(applicableSubmissionRule(result.settings,'scorebook',{}),null);
 });

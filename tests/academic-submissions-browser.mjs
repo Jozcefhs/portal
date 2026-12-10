@@ -14,7 +14,9 @@ const submission={...scope,Reference:'ACS-'+ 'a'.repeat(64),Actor:'sample.teache
 async function request(action,input){window.calls.push({action,input});
  if(action==='getAcademicSubmissionSettings')return {ok:true,settings:saved,canManage:true,classes:[{ClassId:'g7',Name:'Grade 7'}],subjects:[{SubjectId:'math',Name:'Mathematics'}],recordTypes:{cbt:'CBT test upload','diary-entry':'Weekly subject work'}};
  if(action==='saveAcademicSubmissionSettings'){saved={...input,RevisionToken:'saved'};window.saved=saved;return {ok:true,settings:saved};}
- if(action==='listAcademicSubmissions')return {ok:true,submissions:[submission]};
+ if(action==='listAcademicSubmissions')return {ok:true,submissions:[]};
+ if(action==='getAcademicScorePardonChoices')return {ok:true,choices:[{Teacher:'sample.teacher',SheetId:'sheet1',Label:'Grade 5 / Distinction / Agriculture Science',AmountKobo:350000}]};
+ if(action==='grantAcademicScorePardon')return {ok:true,message:'Pardon saved.'};
  if(action==='deductAcademicSubmission')return {ok:true,submission:{...submission,Status:'Submitted',Message:'Salary deduction pending.'}};
  if(action==='payAcademicSubmission')return {ok:true,submission,checkoutUrl:'https://checkout.paystack.com/test'};
  if(action==='verifyAcademicSubmission')return {ok:true,submission:{...submission,Status:'Submitted',Message:'Verified and submitted.'}};
@@ -27,7 +29,7 @@ const browser = await chromium.launch({ channel: 'msedge', headless: true });
 try {
   // Keep the teacher's sheet open in a separate staff session while the reviewer acts.
   const reviewer = await browser.newContext(), teacher = await browser.newContext();
-  let rules = [{ RecordType: 'scorebook', Enabled: true, Deadline: '2020-12-01T11:00:00Z', AmountKobo: 1000000 }], waived = false;
+  let rules = [{RuleId:'rule-1', RecordType: 'scorebook', Enabled: true, Deadline: '2020-12-01T11:00:00Z', AmountKobo: 1000000 }], waived = false;
   const requests = [];
   const sheet = `<input aria-label="Draft score"><button id="submit">Submit full-term sheet</button><button id="rules">Deadlines</button>
     <script type="module">
@@ -48,8 +50,8 @@ try {
     else if (input.action === 'pardonAcademicSubmission') waived = true;
     else if (input.action === 'listAcademicSubmissions') result = {submissions:[{Status:waived?'Waived':'Awaiting payment',Reference:'test',Actor:'teacher',Description:'Scorebook submission',AmountKobo:1000000}]};
     else {
-      if (input.action === 'saveAcademicSubmissionSettings') rules = input.Rules;
-      result = {settings:{Enabled:true, Rules:rules}, recordTypes:{scorebook:'Scorebook submission'}, canManage:session === reviewer};
+      if (input.action === 'saveAcademicSubmissionSettings') rules = input.PardonRule ? [] : input.Rules;
+      result = {waivedCount:1,settings:{Enabled:true, Rules:rules}, recordTypes:{scorebook:'Scorebook submission'}, canManage:session === reviewer};
     }
     return route.fulfill({json:result});
   });
@@ -61,8 +63,10 @@ try {
   await submit(teacherTab, charged);
   await teacherTab.getByRole('textbox',{name:'Draft score'}).fill('23.5');
   await reviewerTab.getByRole('button',{name:'Deadlines'}).click();
-  reviewerTab.on('dialog', dialog => dialog.accept('Excused'));
+  reviewerTab.on('dialog', () => { throw new Error('Unexpected system dialog'); });
   await reviewerTab.getByRole('button',{name:'Pardon',exact:true}).click();
+  await reviewerTab.getByLabel('Reason',{exact:true}).fill('Excused');
+  await reviewerTab.getByRole('button',{name:'Confirm pardon'}).click();
   await reviewerTab.getByText('Individual surcharge waived.').waitFor();
   await teacherTab.clock.fastForward(31000);
   await submit(teacherTab, normal);
@@ -71,9 +75,11 @@ try {
   waived = false;
   await teacherTab.clock.fastForward(31000);
   await submit(teacherTab, charged);
-  await reviewerTab.getByRole('button',{name:'Remove',exact:true}).click();
-  await reviewerTab.getByRole('button',{name:'Save settings',exact:true}).click();
-  await reviewerTab.getByText('Deadline and surcharge settings saved.').waitFor();
+  await reviewerTab.getByRole('button',{name:'Pardon everyone',exact:true}).click();
+  const group=reviewerTab.getByRole('dialog',{name:'Pardon everyone covered by this rule'});
+  await group.getByLabel('Reason').fill('Excused for the term');
+  await group.getByRole('button',{name:'Pardon everyone'}).click();
+  await reviewerTab.getByText('Rule disabled.',{exact:false}).waitFor();
   await submit(reviewerTab, normal);
   await teacherTab.clock.fastForward(31000);
   await submit(teacherTab, normal);
@@ -93,6 +99,12 @@ try {
     const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
     await page.goto('http://localhost:4198/');
     await page.locator('#settings').click();
+    await page.getByRole('button',{name:'Pardon a score sheet'}).click();
+    await page.getByLabel('Teacher',{exact:true}).selectOption('sample.teacher');
+    await page.getByLabel('Full-term score sheet',{exact:true}).selectOption('sheet1');
+    await page.getByLabel('Reason',{exact:true}).fill('Excused');
+    await page.getByRole('button',{name:'Confirm pardon'}).click();
+    await page.getByText('Pardon saved.').waitFor();
     await page.getByRole('button', { name: 'Add deadline', exact: true }).click();
     assert.equal(await page.evaluate(() => window.calls[0].input.IncludeChoices), true);
     const layout = await page.evaluate(() => {
@@ -117,11 +129,13 @@ try {
     await page.screenshot({ path: `tmp/submission-settings-${viewport.width}.png`, fullPage: true });
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await page.locator('#payment').click();
-    page.once('dialog', async dialog => { assert.match(dialog.message(),/3,500.00/); await dialog.dismiss(); });
+    page.on('dialog', () => { throw new Error('Unexpected system dialog'); });
     await page.getByRole('button',{name:'Deduct from my next salary'}).click();
+    await page.getByRole('dialog',{name:'Confirm salary deduction'}).getByRole('button',{name:'Cancel'}).click();
     assert.equal(await page.evaluate(()=>window.calls.filter(c=>c.action==='deductAcademicSubmission').length),0);
-    page.once('dialog', dialog => dialog.accept());
+
     await page.getByRole('button',{name:'Deduct from my next salary'}).click();
+    await page.getByRole('button',{name:'Confirm deduction',exact:true}).click();
     await page.waitForFunction(()=>window.complete);
     assert.equal(await page.evaluate(()=>window.calls.find(c=>c.action==='deductAcademicSubmission').input.AmountKobo),350000);
     await page.evaluate(()=>window.complete=false); await page.locator('#payment').click();

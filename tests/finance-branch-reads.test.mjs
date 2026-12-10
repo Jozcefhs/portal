@@ -65,6 +65,7 @@ test('desktop overview and report routes use branch readers, not unfiltered oper
   assert.match(source, /loadBranchFinancePage\(env, 'accountingJournals', branchId/);
   assert.match(source, /loadBranchFinancePage\(env, collection, branchId/);
   const shared = overview.slice(overview.indexOf('const sharedCollections'), overview.indexOf('const listSnapshot'));
-  assert.match(shared, /chartOfAccounts/);
+  assert.doesNotMatch(shared, /chartOfAccounts|accountingPeriods|accountingApprovalLimits/);
+  assert.match(overview, /accountingSettingRows\(env, collection, branchId, snapshotQuery\)/);
   assert.doesNotMatch(shared, /accountingExpenses|payrollItems|payments|invoices/);
 });

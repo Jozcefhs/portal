@@ -99,3 +99,40 @@ export async function loadAcademicAuditLog(env, scope, input = {}, dependencies 
   return {ok:true, academicAudit:{rows, from:period.from, to:period.to, scanned:page.length,
     nextCursor:raw.length > 50 && last ? {context,name:last.__name,timestamp:last.Timestamp} : null}};
 }
+
+export function scoreCorrectionHistory(events, components = []) {
+  const identity = value => clean(value).toLowerCase();
+  const reactivations = new Map();
+  for (const event of events) {
+    if (!['REACTIVATE_SCORE_EDITING','REACTIVATE_CLASS_SCORE_EDITING'].includes(event.Action)) continue;
+    for (const name of [event.ActorUsername, event.Actor].filter(Boolean)) {
+      reactivations.set(JSON.stringify([identity(name), event.Timestamp]), event);
+    }
+  }
+  const history = [];
+  for (const event of events) {
+    for (const pupil of event.ScoreCorrections || []) {
+      for (const cell of pupil.Cells || []) {
+        const [id, part] = clean(cell.CellId).split(':');
+        const label = components?.find(component => component.Id === id)?.Name || id.toUpperCase();
+        const user = cell.ReactivatedByUsername || cell.ReactivatedBy || cell.AuthorisedBy;
+        const match = reactivations.get(JSON.stringify([identity(user), cell.ReactivatedAt || cell.AuthorisedAt]));
+        const selfAuthorised = cell.AuthorisedBy && identity(cell.AuthorisedBy) === identity(event.ActorUsername);
+        history.push({
+          studentRef:pupil.StudentRef, assessment:[label,part].filter(Boolean).join(' · '),
+          before:cell.Before?.RawScore ?? cell.Before?.State ?? 'Unrecorded',
+          after:cell.After?.RawScore ?? cell.After?.State ?? 'Unrecorded',
+          reactivatedBy:match?.Actor || cell.ReactivatedBy || cell.ReactivatedByUsername || '',
+          reactivatedAt:cell.ReactivatedAt || match?.Timestamp || '',
+          reactivationReason:cell.ReactivationReason || match?.Details || '',
+          authorisedBy:(match && identity(cell.AuthorisedBy) === identity(user) ? match.Actor : '') ||
+            (selfAuthorised ? event.Actor : '') || cell.AuthorisedBy || '',
+          authorisedAt:cell.AuthorisedAt || '',
+          changedBy:cell.CorrectedBy || event.Actor || event.ActorUsername,
+          changedAt:cell.CorrectedAt || event.Timestamp, reason:cell.Reason || ''
+        });
+      }
+    }
+  }
+  return history.sort((a,b) => String(b.changedAt).localeCompare(String(a.changedAt)));
+}

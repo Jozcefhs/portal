@@ -2,7 +2,7 @@ import { modulePermissionRole } from './module-authority.js';
 import { batchCommitDocuments, getDocument, queryCollection, queryCollectionPages, listCollectionForReport } from './firestore.js';
 import { searchStudentPaymentHistory } from './manual-payment-search.js';
 import { isCorrectablePaymentGateway, isDirectBankReceipt, directTransferReceiptId, assertVerifiedBankReceipt } from './manual-payment-eligibility.js';
-import { getAccountingChartRows } from './accounting-reference-cache.js';
+import { accountingSettingRows, getAccountingChartRows } from './accounting-reference-cache.js';
 import { financeFailure, financeMoney, financeOperationId, financeWrite } from './accounting-mutation-guards.js';
 import { validateRequisitionPosting } from './requisition-posting.js';
 import { assertManualPaymentScope, bindManualPaymentIdentity } from './manual-payment-scope.js';
@@ -192,7 +192,7 @@ export async function handleManualPaymentCorrection(env, user, body, dependencie
   const [deposit, posted, chart, periods] = await Promise.all([
     io.get(env, 'ledger', safeId(`LED-${safeId(payment.Reference)}`)),
     io.get(env, 'accountingJournals', safeId(`SYS-PAY-${safeId(payment.Reference)}`)),
-    io.chart(env, { fresh: true }), io.list(env, 'accountingPeriods') ]);
+    io.chart(env, { fresh: true, branchId: bound.branchId }), accountingSettingRows(env, 'accountingPeriods', bound.branchId, undefined, io.list) ]);
   version(deposit); version(posted); record.deposit = deposit;
   assertManualPaymentScope(deposit, bound, 'Original ledger deposit');
   assertManualPaymentScope(posted, bound, 'Original receipt journal', { accountRequired: false });

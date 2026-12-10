@@ -49,7 +49,7 @@ test('journal validation reuses cached chart reference data', () => {
   const journalSave = section(backend, 'export async function saveAccountingJournal(', 'async function syncRevenueToAccounting(');
   const chartSeed = section(backend, 'async function seedAccountingChart(', 'async function accountingPeriodIsClosed(');
 
-  assert.match(journalSave, /getAccountingChartRows\(env\)/);
+  assert.match(journalSave, /getAccountingChartRows\(env, \{ branchId \}\)/);
   assert.doesNotMatch(journalSave, /listCollection\(env, 'chartOfAccounts'/);
   assert.match(chartSeed, /getAccountingChartRows\(env\)/);
   assert.match(chartSeed, /batchUpsertDocuments/);

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { accountingSettingPath, accountingSettingRows } from '../functions/lib/accounting-reference-cache.js';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
@@ -28,7 +29,7 @@ function fixture(edition = 'school') {
   const put = (collection, id, data) => documents.set(`${collection}/${id}`, { ...structuredClone(data), __id: id, __updateTime: `v${++version}` });
   const get = (collection, id) => structuredClone(documents.get(`${collection}/${id}`) || null);
   const rows = collection => [...documents].filter(([key]) => key.startsWith(`${collection}/`)).map(([, row]) => structuredClone(row));
-  const ctx = { ...guards, ...branch, accountingChartForEdition,
+  const ctx = { accountingSettingPath, accountingSettingRows: (env, c, b) => accountingSettingRows(env, c, b, undefined, ctx.listCollection), ...guards, ...branch, accountingChartForEdition,
     clean: value => String(value ?? '').trim(), lower: value => String(value ?? '').trim().toLowerCase(),
     sameText: (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase(),
     yesNo: value => ['yes', 'true', '1'].includes(String(value).toLowerCase()) ? 'YES' : 'NO',

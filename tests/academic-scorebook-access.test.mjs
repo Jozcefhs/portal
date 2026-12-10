@@ -99,7 +99,7 @@ test('opening a scorebook returns fresh selected marks and the historical scheme
     arm: { ArmId: 'brilliance' }, subject: { SubjectId: 'math' }, allocation, roster: [{}] };
   const before = structuredClone(selected);
   const runtime = vm.createContext({
-    ACADEMIC_SCOREBOOK_STATE_KEYS, academicComponentReviews,
+    ACADEMIC_SCOREBOOK_STATE_KEYS, academicComponentReviews, academicSheetCbtReceipts:async () => [],
     academicScoreSheetContext: async (_env, _user, _input, _capability, keys) => {
       assert.ok(keys.includes('studentScores'));
       assert.ok(!keys.includes('scoreSyncBatches'));

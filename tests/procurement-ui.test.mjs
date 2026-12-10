@@ -1076,13 +1076,14 @@ test('stock and reorder figures are centred under their headers while purchase a
 
 const importRow = { RowNumber: 2, ItemName: 'Sugar <test>', Unit: 'kg', ItemCode: 'SUGAR', ReorderLevel: '5', QuantityAvailable: '20.125' };
 const importModule = {
-  PROCUREMENT_IMPORT_LIMITS: { rows: 50, centralRows: 100, bytes: 65536 },
+  procurementImportKey: value => String(value || '').trim().toLowerCase(),
+  PROCUREMENT_IMPORT_LIMITS: { rows: 50, centralRows: 100, fileRows:1000, bytes: 8*1024*1024 },
   PROCUREMENT_IMPORT_COLUMNS: { central: ['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable','SellingPrice'], department: ['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable', 'Notes'] },
   parseProcurementItemCsv: () => [importRow], normalizeProcurementImportRow: row => ({ row, errors: [] })
 };
 const readyPreview = { ok: true, canImport: true, PreviewFingerprint: 'checked-records-v1', summary: { total: 1, ready: 1, skipped: 0, errors: 0, newCentral: 1, newDepartment: 1 }, rows: [{ ...importRow, status: 'ready', errors: [] }] };
-async function importFixture(mode = 'central', module = importModule) {
-  const view = fixture({}, { branchId: 'branch-1', loadItemImport: async () => module }); await tick();
+async function importFixture(mode = 'central', module = importModule, extra = {}) {
+  const view = fixture({}, { branchId: 'branch-1', loadItemImport: async () => module, ...extra }); await tick();
   await view.root.fire('click', view.tab(mode === 'department' ? 'departments' : 'stock'));
   await view.root.fire('click', view.action('batchitems'));
   view.modalForm.elements.Department.value = 'kitchen';
@@ -1228,7 +1229,7 @@ test('unknown batch results lock source and retain identical retry payloads; def
   assert.equal(view.importNodes.get('[data-proc-import-csv]').disabled, true);
   assert.equal(view.modalForm.elements.Department.disabled, true);
   assert.equal(view.importNodes.get('[data-proc-import-preview]').disabled, true);
-  assert.equal(view.importNodes.get('button[type="submit"]').textContent, 'Retry unchanged upload');
+  assert.equal(view.importNodes.get('button[type="submit"]').textContent, 'Resume import');
   await view.modalForm.fire('submit');
   assert.deepEqual(view.calls.at(-1), first);
   view.fail(Object.assign(new Error('Existing records changed; preview again.'), { responseReceived: true }));
@@ -1277,7 +1278,7 @@ test('file-read failures preserve the existing CSV draft and late reads do not r
   const view = await importFixture();
   const file = view.importNodes.get('[data-proc-import-file]'), csv = view.importNodes.get('[data-proc-import-csv]');
   csv.value = 'Existing draft';
-  file.files = [{ name: 'items.csv', size: 100000 }];
+  file.files = [{ name: 'items.csv', size: 8 * 1024 * 1024 + 1 }];
   await file.fire('change');
   assert.equal(csv.value, 'Existing draft');
   assert.match(view.progress.textContent, /Existing draft contents have been kept/);
@@ -1287,5 +1288,30 @@ test('file-read failures preserve the existing CSV draft and late reads do not r
   csv.value = 'Newer typed draft'; await csv.fire('input');
   resolve('Late file'); await reading;
   assert.equal(csv.value, 'Newer typed draft');
+  view.controller.destroy();
+});
+
+test('CSV dialog previews ordered batches and resumes only the uncertain and remaining batches', async () => {
+  const module=await import('../js/procurement-item-import.js');
+  const accepted=new Set(), calls=[];
+  let disconnect=true;
+  const view=await importFixture('central', module, {handleRequest:async(action,payload)=>{
+    calls.push({action,rows:payload.Rows.map(row=>row.RowNumber), id:payload.RequestId});
+    if (action==='previewitemimport') return {...readyPreview,rows:payload.Rows,summary:{ready:payload.Rows.length,errors:0,skipped:0}};
+    accepted.add(payload.RequestId);
+    if (disconnect && accepted.size===2) { disconnect=false; throw new Error('Connection lost after save'); }
+    return {ok:true};
+  }});
+  view.importNodes.get('[data-proc-import-csv]').value='ItemName,Unit,QuantityAvailable\n'+Array.from({length:43},(_,i)=>'Item '+i+',pcs,2').join('\n');
+  await view.importNodes.get('[data-proc-import-preview]').fire('click');
+  assert.deepEqual(calls.map(call=>call.rows.length),[20,20,3]);
+  view.importNodes.get('[data-proc-import-confirm]').checked=true;
+  await view.modalForm.fire('submit');
+  assert.equal(view.importNodes.get('button[type="submit"]').textContent,'Resume import');
+  await view.modalForm.fire('submit');
+  assert.equal(accepted.size,3);
+  const saves=calls.filter(call=>call.action==='importitems');
+  assert.deepEqual(saves.map(call=>call.rows[0]),[2,22,22,42]);
+  assert.equal(saves[1].id,saves[2].id);
   view.controller.destroy();
 });

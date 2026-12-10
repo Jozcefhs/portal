@@ -1,6 +1,6 @@
 // Shared by the browser and server. Central and department imports may record opening stock
 // for new items only; existing balances, ownership and financial records stay intact.
-export const PROCUREMENT_IMPORT_LIMITS = Object.freeze({ rows: 50, centralRows: 100, bytes: 64 * 1024, requestBytes: 256 * 1024 });
+export const PROCUREMENT_IMPORT_LIMITS = Object.freeze({ rows: 50, centralRows: 100, fileRows: 1000, bytes: 8 * 1024 * 1024, requestBytes: 256 * 1024 });
 export const PROCUREMENT_IMPORT_COLUMNS = Object.freeze({
   central: Object.freeze(['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable', 'SellingPrice', 'OpeningUnitCost']),
   department: Object.freeze(['ItemName', 'Unit', 'ItemCode', 'Category', 'ReorderLevel', 'QuantityAvailable', 'Notes'])
@@ -53,7 +53,7 @@ export function parseProcurementItemCsv(value, mode) {
   const columns = supportedColumns(mode);
   if (!columns) throw new Error('Choose Central stock or Department balances.');
   if (typeof value !== 'string') throw new Error('Choose a CSV text file.');
-  if (new TextEncoder().encode(value).length > PROCUREMENT_IMPORT_LIMITS.bytes) throw new Error('Maximum CSV size is 64 KB.');
+  if (new TextEncoder().encode(value).length > PROCUREMENT_IMPORT_LIMITS.bytes) throw new Error('Maximum CSV size is 8 MB.');
   const text = value.replace(/^\uFEFF/, ''), records = [];
   let fields = [], cell = '', quoted = false, closed = false, line = 1, start = 1;
   const endCell = () => { fields.push(cell.trim()); cell = ''; closed = false; };
@@ -78,7 +78,7 @@ export function parseProcurementItemCsv(value, mode) {
   const headers = records.shift().fields.map(key => aliases.get(key.toLowerCase()));
   if (headers.some(key => !key) || new Set(headers).size !== headers.length) throw new Error('Unknown or duplicate columns. Use the Procurement template; direct Quantity and vendor fields are not allowed.');
   if (!['ItemName', 'Unit'].every(key => headers.includes(key))) throw new Error('Required columns: ItemName, Unit.');
-  const limit = mode === 'central' ? PROCUREMENT_IMPORT_LIMITS.centralRows : PROCUREMENT_IMPORT_LIMITS.rows;
+  const limit = PROCUREMENT_IMPORT_LIMITS.fileRows;
   if (records.length > limit) throw new Error(`Maximum ${limit} item rows per CSV.`);
   return records.map(record => {
     if (record.fields.length !== headers.length) throw new Error(`Line ${record.line}: expected ${headers.length} cells, found ${record.fields.length}.`);

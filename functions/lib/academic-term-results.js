@@ -1,6 +1,6 @@
 import { normalizeAcademicPolicy } from './academic-policy.js';
 import { academicAssessmentScheme, calculateAcademicStudentScore } from './academic-scorebook.js';
-import { schoolCalendarDayIsOpen, schoolCalendarSummary } from './academic-school-calendar.js';
+import { dailyAttendanceBasis } from './academic-school-calendar.js';
 import { academicSubjectName } from './academic-result-subject-labels.js';
 import { academicCarriedScoreReview } from './academic-carried-score-review.js';
 
@@ -60,7 +60,7 @@ function rankValues(rows, valueFor, tieMode = 'competition') {
   return ranked;
 }
 
-function attendanceForStudent(rows = [], studentRef = '', options = {}) {
+export function attendanceForStudent(rows = [], studentRef = '', options = {}) {
   const summary = { Present: 0, Absent: 0, Late: 0, Excused: 0, LeftEarly: 0, Total: 0 };
   rows.filter((row) => lower(row.StudentRef) === lower(studentRef)).forEach((row) => {
     const key = clean(row.Status).replace(/\s+/g, '');
@@ -189,11 +189,11 @@ export function calculateAcademicTermResultDrafts(input = {}) {
   const policy = normalizeAcademicPolicy(input.Policy || {});
   const attendanceMode = ['Daily', 'Period', 'Subject'].find((mode) => lower(mode) === lower(input.AttendanceMode)) || 'Daily';
   const calendar = input.SchoolCalendar || null;
-  const schoolDaysOpen = calendar && input.TermDates?.StartDate && input.TermDates?.EndDate
-    ? schoolCalendarSummary(input.TermDates, calendar).OpenDaysToDate : null;
+  const basis = dailyAttendanceBasis(input.TermDates, calendar, attendanceMode === 'Daily' ? input.RegisterLastDay : '',
+    input.AsOfDate || new Date(Date.now() + 3600000).toISOString().slice(0,10));
+  const schoolDaysOpen = basis.openDays;
   const attendanceRows = (input.Attendance || []).filter((row) => contextMatches(row, options)
-    && lower(row.Mode || 'Daily') === lower(attendanceMode)
-    && (!calendar || schoolCalendarDayIsOpen(calendar, row.AttendanceDate)));
+    && lower(row.Mode || 'Daily') === lower(attendanceMode) && basis.includes(row.AttendanceDate));
   const positionMode = lower(policy.Position.Mode);
   const scoreEligibilityLabel = clean(input.ScoreEligibilityLabel) || 'Approved or Locked';
   const completeScoreLabel = clean(input.CompleteScoreLabel) || 'approved';

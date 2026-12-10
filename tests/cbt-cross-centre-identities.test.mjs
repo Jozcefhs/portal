@@ -44,7 +44,7 @@ async function fixture(count = 3) {
     academicCbtAuthority: () => { if (forbidden) throw Object.assign(new Error('Wrong teacher or scope'), { status: 403 }); },
     findById: (rows, id) => rows.find(row => row.CbtTestId === id),
     scopedCollectionPath: (name, branch, section) => `schoolBranches/${branch}/sections/${section}/${name}`,
-    listSchoolCollection: async () => refs.map(StudentRef => ({ StudentRef, BranchId: 'main', SchoolSection: 'secondary', DisplayName: StudentRef })),
+    listSchoolCollection: async () => refs.map(StudentRef => ({ StudentRef, BranchId: 'main', SchoolSection: 'secondary', DisplayName: StudentRef, FirstName: 'Ada', Surname: 'Bello' })),
     safeScopeId: v => v, schoolSectionFor: s => s.SchoolSection, studentReference: s => s.StudentRef,
     getDocuments: async (_env, collection, ids) => {
       reads.push({ collection, ids: Array.from(ids) });
@@ -56,6 +56,7 @@ async function fixture(count = 3) {
     encryptLocalCbtIdentityPackage: async (_key, value, aad) => { envelopes.push({ value, aad }); return { Ciphertext: 'encrypted' }; }
   });
   vm.runInContext(source.slice(source.indexOf('async function pupilClassCode('), source.indexOf('async function classroomTestCodes(')), ctx);
+  vm.runInContext(source.slice(source.indexOf('function academicPupilName('),source.indexOf('function displayStudents(')),ctx);
   vm.runInContext(endpoint, ctx);
   return { refs, reads, envelopes, testRecord, disableCodes: () => { setting = null; },
     failRead: () => { unavailable = true; }, forbid: () => { forbidden = true; },
@@ -76,6 +77,7 @@ test('both centres receive all saved candidates and reviewed additions with curr
     assert.deepEqual(Object.keys(response.envelope), ['Ciphertext']);
   }
   assert.deepEqual(f.envelopes[0], f.envelopes[1]);
+  assert.equal(f.envelopes[0].value.Identities[0].DisplayName, 'Ada Bello');
   assert.deepEqual(Array.from(f.envelopes[0].value.Identities, row => row.StudentRef), f.refs);
   assert.ok(f.envelopes[0].value.Identities.every(row => row.PasswordChangedAt === '2026-10-20T10:00:00Z'));
   assert.equal(f.reads.length, 4);

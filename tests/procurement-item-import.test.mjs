@@ -85,8 +85,8 @@ test('CSV parser and shared row validation fail closed on forged stock/ownership
   for (const csv of ['ItemName,Unit,Quantity\nX,pcs,50', 'ItemName,Unit,VendorId\nX,pcs,vendor', 'ItemName,Unit,unit\nX,pcs,pcs',
     'ItemName\nX', 'ItemName,Unit\n"X,pcs', 'ItemName,Unit\n"X"junk,pcs', 'ItemName,Unit\nX,pcs,extra'])
     assert.throws(() => parseProcurementItemCsv(csv, 'central'));
-  assert.throws(() => parseProcurementItemCsv(`ItemName,Unit\n${Array.from({ length: 101 }, (_, i) => `Item${i},pcs`).join('\n')}`, 'central'), /100/);
-  assert.throws(() => parseProcurementItemCsv('X'.repeat(PROCUREMENT_IMPORT_LIMITS.bytes + 1), 'central'), /64 KB/);
+  assert.throws(() => parseProcurementItemCsv(`ItemName,Unit\n${Array.from({ length: 1001 }, (_, i) => `Item${i},pcs`).join('\n')}`, 'central'), /100/);
+  assert.throws(() => parseProcurementItemCsv('X'.repeat(PROCUREMENT_IMPORT_LIMITS.bytes + 1), 'central'), /8 MB/);
   for (const extra of [{ Quantity: 0 }, { VendorId: '' }, { BranchId: 'other' }, { ItemName: {} }, { Unit: [] }, { ReorderLevel: false },
     { ReorderLevel: -1 }, { ReorderLevel: '1e3' }, { ReorderLevel: '1,000' }, { ReorderLevel: '.1' }, { ReorderLevel: '0.0001' },
     { ReorderLevel: 1000000001 }, { ItemName: 'x\u0000y' }, { ItemName: 'x\ny' }, { Price: '1.001' }]) {
@@ -519,4 +519,26 @@ test('100 demo cost updates preserve every SKU, quantity and movement on replay'
   assert.deepEqual(movementLines(),movements);
   for (const r of f.list(C.items)) assert.equal(r.OpeningUnitCost,Number(rows.find(x=>x.ItemCode===r.ItemCode).OpeningUnitCost));
   for (const OpeningUnitCost of ['-1','1.234','bad']) assert.ok(normalizeProcurementImportRow({...rows[0],OpeningUnitCost},'central').errors.length);
+});
+
+
+for (const mode of ['central','department']) test(mode + ': 1,000 CSV items resume without adding opening stock twice',async () => {
+  const f=fixture('school');
+  const csv='ItemName,ItemCode,Unit,QuantityAvailable\n'+Array.from({length:1000},(_,i)=>'Item '+i+',CODE'+i+',pcs,2').join('\n');
+  const rows=parseProcurementItemCsv(csv,mode);
+  const size=mode==='central'?20:5;
+  for(let offset=0;offset<rows.length;offset+=size) {
+    const body={...f.fields(rows.slice(offset,offset+size)),ImportMode:mode};
+    const preview=await f.preview(body);
+    assert.equal(preview.summary.ready,size);
+    const command=f.importBody(body,preview);
+    await f.run(command);
+    if(offset===500) {
+      assert.equal((await f.run(command)).replayed,true);
+      assert.equal((await f.preview(body)).summary.skipped,size);
+    }
+  }
+  const saved=f.list(mode==='central'?C.items:f.collection);
+  assert.equal(saved.length,1000);
+  assert.ok(saved.every(item=>item.Quantity===2));
 });

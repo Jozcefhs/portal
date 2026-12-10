@@ -103,7 +103,23 @@ export function schoolCalendarSummary(term, calendar, today = new Date().toISOSt
   };
 }
 
-export function classroomAttendanceDays(term, calendar, roster, records, throughDate) {
+export function registerLastDay(term, armId) {
+  const rules = term?.AttendanceRegisterClosure;
+  return rules?.Rooms?.[armId] ?? rules?.LastDay ?? '';
+}
+
+export function dailyAttendanceBasis(term, calendar, cutoff, today) {
+  const through = cutoff && cutoff < today ? cutoff : today;
+  const configured = Boolean((calendar || cutoff) && term?.StartDate && term?.EndDate);
+  return {
+    openDays: configured ? schoolCalendarOpenDays(term, calendar, through) : null,
+    includes: date => cutoff ? date >= term.StartDate && date <= through && date <= term.EndDate && schoolCalendarDayIsOpen(calendar, date)
+      : !calendar || schoolCalendarDayIsOpen(calendar, date)
+  };
+}
+
+export function classroomAttendanceDays(term, calendar, roster, records, throughDate, armId) {
+  const cutoff = registerLastDay(term, armId);
   const first = dateTime(schoolCalendarDate(term.StartDate, 'term start date'));
   const last = dateTime(schoolCalendarDate(term.EndDate, 'term end date'));
   if (last < first || last - first > 730 * 86400000) throw calendarError('Check the dates of the selected term.');
@@ -116,13 +132,14 @@ export function classroomAttendanceDays(term, calendar, roster, records, through
     if (!marks.has(row.AttendanceDate)) marks.set(row.AttendanceDate, new Set());
     marks.get(row.AttendanceDate).add(pupil);
   }
-  const days = [], upcoming = [];
+  const days = [], upcoming = [], registerClosed = [];
   for (let time = last; time >= first; time -= 86400000) {
     const date = new Date(time).toISOString().slice(0, 10);
     if (!schoolCalendarDayIsOpen(calendar, date)) continue;
-    if (time > end) upcoming.push(date);
+    if (cutoff && date > cutoff) registerClosed.push(date);
+    else if (time > end) upcoming.push(date);
     else days.push({ date, marked: marks.get(date)?.size || 0 });
   }
-  return { days, upcoming, termStart: term.StartDate, termEnd: term.EndDate, asOf: throughDate,
+  return { days, upcoming, registerClosed, cutoff, termStart: term.StartDate, termEnd: term.EndDate, asOf: throughDate,
     pupilCount: pupils.size, calendarConfigured: Boolean(calendar) };
 }

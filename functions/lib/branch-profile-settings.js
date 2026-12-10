@@ -20,6 +20,8 @@ export const BRANCH_PROFILE_OVERRIDE_FIELDS = Object.freeze([
   'NameFormat',
   'SchoolSignatoryName',
   'SchoolSignatoryTitle',
+  'ResultAddress',
+  'ResultEmail',
   'ResultSignatoryName',
   'ResultSignatoryTitle',
   'OfferSignatoryName',

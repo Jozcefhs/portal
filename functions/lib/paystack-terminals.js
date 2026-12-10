@@ -183,7 +183,7 @@ export async function handleTerminalPayments(env, user, body = {}, overrides = {
     fail(disabledMessage, 409);
   }
   if (action === 'settings') {
-    const [settings, chart, identity] = await Promise.all([io.get(env, SETTINGS, branch), io.chart(env), io.identity(env)]);
+    const [settings, chart, identity] = await Promise.all([io.get(env, SETTINGS, branch), io.chart(env, { branchId: branch }), io.identity(env)]);
     return { ok: true, branchId: branch, mode: identity.mode, canConfigure: canConfigure(user), available,
       disabledMessage: available ? '' : disabledMessage,
       settings: { ...publicSettings(settings), enabled: available && settings?.Enabled === true },
@@ -257,7 +257,7 @@ export async function handleTerminalPayments(env, user, body = {}, overrides = {
     }
     const settings = await io.get(env, SETTINGS, branch), identity = await io.identity(env);
     if (!settings?.Enabled || !paystackCredentialMatches(settings, identity)) fail('Enable and verify a terminal for this branch first.', 409);
-    const chart = await io.chart(env);
+    const chart = await io.chart(env, { branchId: branch });
     const account = terminalIncomeAccounts(chart, config.Edition).find(item => item.code === instruction.RevenueAccountCode);
     if (!account) fail('Choose an active general-income account.');
     const routing = await io.routing(env, branch);

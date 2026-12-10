@@ -1,3 +1,4 @@
+import { loadResultLetterhead, saveResultSignature } from '../lib/academic-result-letterhead.js';
 import { getDocument, patchDocumentFields, requireFirestoreEnv, upsertDocument } from '../lib/firestore.js';
 import { documentStorageConfigured } from '../lib/document-storage.js';
 import { organizationProfileDocument, resolveOrganizationConfig } from '../lib/organization-config.js';
@@ -423,6 +424,13 @@ export async function onRequestPost(context) {
     );
     const settingsScope = settingsAccess.scope;
     const branchId = settingsAccess.branchId;
+    if (body.action === 'saveResultSignature') {
+      if (deployment.edition !== 'school' || settingsScope !== 'branch') throw Object.assign(new Error('Select a school branch.'), {status:400});
+      const branch = await assertConfiguredProfileBranch(env, branchId);
+      if (typeof body.Image !== 'string') throw Object.assign(new Error('Select a signature image.'), {status:400});
+      await saveResultSignature(env, branch.id, body.Image, body.Signer, actor.username);
+      return Response.json({ok:true}, {headers:{'Cache-Control':'no-store'}});
+    }
     if (['loadHomepage', 'saveHomepageDraft', 'publishHomepage'].includes(body.action)) {
       action = body.action;
       if (deployment.edition !== 'school' || settingsAccess.scopeLocked || settingsScope !== 'organisation') {
@@ -453,6 +461,9 @@ export async function onRequestPost(context) {
         fresh: true,
         branchId: settingsScope === 'branch' ? branchId : ''
       }), settingsAccess);
+      if (settingsScope === 'branch' && deployment.edition === 'school') {
+        profile.ResultSignaturePreview = (await loadResultLetterhead(env, branchId, profile)).DocumentStampUrl;
+      }
       finishRequestMetric(metric, { status: 200, action });
       return Response.json({ ok: true, profile, settingsAccess }, { headers: { 'Cache-Control': 'no-store' } });
     }

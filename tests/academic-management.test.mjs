@@ -825,11 +825,12 @@ test('class-teacher batches require one unique classroom, one class teacher and 
 });
 
 test('AM-002 existing-student import rows use reusable codes and semicolon subject lists', () => {
-  assert.deepEqual(ACADEMIC_STUDENT_IMPORT_COLUMNS, [
+  assert.ok(['ParentName','ParentPhone','Gender','DateOfBirth','BloodGroup','PreviousSchool'].every(field => ACADEMIC_STUDENT_IMPORT_COLUMNS.includes(field)));
+  assert.deepEqual(ACADEMIC_STUDENT_IMPORT_COLUMNS.slice(0,10), [
     'StudentRef', 'FirstName', 'Surname', 'MiddleName', 'ClassCode', 'ArmCode', 'CoreSubjectCodes',
     'TradeSubjectCodes', 'OptionalSubjectCodes', 'Reason'
   ]);
-  assert.deepEqual(ACADEMIC_STUDENT_IMPORT_REQUIRED_COLUMNS, ['StudentRef', 'FirstName', 'Surname', 'ClassCode']);
+  assert.deepEqual(ACADEMIC_STUDENT_IMPORT_REQUIRED_COLUMNS, ['FirstName', 'Surname', 'ClassCode']);
   assert.deepEqual(normalizeAcademicStudentImportRows([{
     AdmissionNo: 'DCA/2026/001', FirstName: 'Ada', MiddleName: 'Grace', Surname: 'Okafor', ClassCode: 'SS1', ArmCode: 'EXC',
     DepartmentCode: 'SCI', TradeSubjectCodes: 'CATER; AGR | CATER', OptionalSubjectCodes: 'BIO;MUSIC'
@@ -1592,7 +1593,7 @@ test('staff web workspace exposes responsive academic registers and online-only 
   assert.match(adminSource, /function academicStudentMembershipImportCsv/);
   assert.match(adminSource, /profile marked Needs completion will be created automatically/);
   assert.match(adminSource, /Blank student migration template downloaded/);
-  assert.match(adminSource, /ACADEMIC_STUDENT_IMPORT_REQUIRED_COLUMNS = \['StudentRef', 'FirstName', 'Surname', 'ClassCode'\]/);
+  assert.match(adminSource, /ACADEMIC_STUDENT_IMPORT_REQUIRED_COLUMNS = \['FirstName', 'Surname', 'ClassCode'\]/);
   assert.match(adminSource, /Arm codes are optional/);
   assert.match(adminSource, /data-academic-workflow="bulkAssignAcademicArmStudentSubjects"/);
   assert.match(adminSource, /function academicArmSubjectRegister/);

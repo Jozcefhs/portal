@@ -1,3 +1,4 @@
+import { loadResultLetterhead } from '../lib/academic-result-letterhead.js';
 // Cloudflare Pages Function: /api/parent-dashboard
 // Parent-facing dashboard for child activity and wallet restrictions.
 
@@ -2214,16 +2215,6 @@ async function getChildActivity(env, body, options = {}) {
   };
 }
 
-function parentAcademicReportProfile(profile = {}) {
-  return {
-    SchoolName: clean(profile.SchoolName || profile.OrganisationName || profile.OrganizationName),
-    SchoolAddress: clean(profile.SchoolAddress), SchoolPhone: clean(profile.SchoolPhone), SchoolEmail: clean(profile.SchoolEmail),
-    ResultSignatoryName: clean(profile.ResultSignatoryName || profile.SchoolSignatoryName),
-    ResultSignatoryTitle: clean(profile.ResultSignatoryTitle || profile.SchoolSignatoryTitle),
-    DocumentLogoUrl: '/api/document-logo', DocumentStampUrl: '/api/document-stamp'
-  };
-}
-
 // Reached only after getChildActivity has authenticated this parent and child.
 // No billing repair, notifications, clinic, store or timetable work is needed.
 async function loadParentAcademicResultActivity(env, { email, child, selectedScope, schoolProfile, options = {} }) {
@@ -2245,7 +2236,8 @@ async function loadParentAcademicResultActivity(env, { email, child, selectedSco
       return { ledger: ledger.filter(inScope).map(normalizeLedger), invoices: invoices.filter(inScope).map(normalizeInvoice), clearanceRows, feeItems };
     }
   });
-  return { ok: true, branchId: selectedScope.branchId, academicResults, reportProfile: parentAcademicReportProfile(schoolProfile) };
+  return { ok: true, branchId: selectedScope.branchId, academicResults, reportProfile: requestedId && academicResults.some(row => row.Access?.Allowed)
+    ? await loadResultLetterhead(env, selectedScope.branchId, schoolProfile) : {} };
 }
 
 async function getAcademicResultForPrint(env, body) {

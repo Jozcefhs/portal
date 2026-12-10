@@ -14141,11 +14141,12 @@ function academicStudentPlacementClassrooms(data, sessionId, termId) {
     && row.SessionId === sessionId && row.TermId === termId && row.ClassId === arm.ClassId && row.ArmId === arm.ArmId));
 }
 
+const ACADEMIC_IMPORT_PROFILE_FIELDS = ['Gender', 'DateOfBirth', 'Nationality', 'StateOfOrigin', 'LGA', 'Religion', 'NIN', 'PreviousSchool', 'StudentType', 'BillingCategory', 'EnrollmentCategory', 'AcademicProgress', 'ParentName', 'ParentPhone', 'ParentEmail', 'FatherName', 'FatherPhone', 'FatherEmail', 'FatherOccupation', 'FatherOfficeAddress', 'MotherName', 'MotherPhone', 'MotherEmail', 'MotherOccupation', 'MotherOfficeAddress', 'GuardianName', 'GuardianPhone', 'GuardianEmail', 'LivingWith', 'ResidentialAddress', 'CityArea', 'StateOfResidence', 'BloodGroup', 'Genotype', 'MedicalCondition', 'EmergencyContactName', 'EmergencyContactPhone', 'ProfileCompletionStatus'];
 const ACADEMIC_STUDENT_IMPORT_COLUMNS = [
   'StudentRef', 'FirstName', 'Surname', 'MiddleName', 'ClassCode', 'ArmCode', 'CoreSubjectCodes',
-  'TradeSubjectCodes', 'OptionalSubjectCodes', 'Reason'
+  'TradeSubjectCodes', 'OptionalSubjectCodes', 'Reason', ...ACADEMIC_IMPORT_PROFILE_FIELDS
 ];
-const ACADEMIC_STUDENT_IMPORT_REQUIRED_COLUMNS = ['StudentRef', 'FirstName', 'Surname', 'ClassCode'];
+const ACADEMIC_STUDENT_IMPORT_REQUIRED_COLUMNS = ['FirstName', 'Surname', 'ClassCode'];
 
 function academicStudentMembershipImportRows(data, sessionId, termId) {
   const assigned = new Set((data.studentMemberships || [])
@@ -14438,7 +14439,9 @@ function academicTaskDefinitions(view, root) {
     students: [
       { key: 'allocate', label: `Allocate ${learner.plural}`, title: `Assign ${learner.plural} to a classroom`, description: `Select the target classroom and check one or up to 100 unassigned ${learner.plural}.`, nodes: nodes(form('[data-academic-student-placement="bulk"]')) },
       { key: 'transfer', label: 'Transfer or reassign', title: `Move a ${learner.singular} safely`, description: `Transfer an active membership or reassign a withdrawn ${learner.singular} with an audit reason.`, nodes: nodes(form('[data-academic-workflow="moveAcademicStudentMembership"]')) },
-      { key: 'import', label: `Import ${learner.plural}`, title: `Import existing ${learner.singular} memberships`, description: 'Download the CSV template, complete it, then import the finished file.', nodes: nodes(form('[data-academic-student-membership-import]')) },
+      { key: 'import', label: academicManagementData?.permissions?.classProfilesAssignedOnly ? 'Class profiles' : `Import ${learner.plural}`,
+        title: academicManagementData?.permissions?.classProfilesAssignedOnly ? 'Complete class profiles' : `Import existing ${learner.singular} memberships`,
+        description: 'Download the CSV, fill in missing details, then import the completed file.', nodes: nodes(form('[data-academic-student-membership-import]')) },
       { key: 'subjects', label: 'Student subjects', title: 'Trade and Optional subjects', description: `Open your Senior classroom and complete subject choices for its ${learner.plural}.`, nodes: nodes(form('[data-academic-arm-subject-register]'), form('[data-academic-arm-subject-info]'), form('[data-academic-subject-change-requests]')) },
       { key: 'register', label: `${learner.Singular} register`, title: 'Class and subject memberships', description: `Review current allocations, curriculum status, and ${learner.singular} actions.`, nodes: nodes(register(membershipRegister)) },
       { key: 'archived', label: 'Archived memberships', title: 'Archived memberships', description: 'Review archived class entries alongside the membership retained for each student. Read-only; no scores or records are changed.', nodes: nodes(form('[data-academic-archived-memberships]')) },
@@ -14511,6 +14514,10 @@ function showAcademicManagementTask(view, taskKey, options = {}) {
     ? taskKey : buttons[0]?.dataset.academicTask;
   if (!selected) return;
   academicManagementTaskViews[view] = selected;
+  if (view === 'presence' && selected === 'register' && workspace.querySelector('.deferred-presence-history')) {
+    renderAcademicManagement(academicManagementData);
+    return;
+  }
   if (view === 'scorebook') {
     const area = panelEl.querySelector('[data-academic-view-select]');
     if (area?.querySelector('option[value="classRegister"]')) area.value = selected === 'classRegister' ? 'classRegister' : 'scorebook';
@@ -15499,6 +15506,15 @@ function academicCurrentMembershipRegisterRows(rows = []) {
     && !(row.ProfileStatusManaged === true && ['inactive', 'withdrawn'].includes(clean(row.Status).toLowerCase())));
 }
 
+function academicProfileCsvArms(data, sessionId, termId) {
+  const arms = (data?.arms || []).filter(academicIsActive);
+  if (!data?.permissions?.classProfilesAssignedOnly) return arms;
+  const username = clean(currentUser?.username || currentUser?.Username).toLowerCase();
+  return arms.filter(arm => (data.teacherAllocations || []).some(row => academicIsActive(row)
+    && clean(row.TeacherUsername).toLowerCase() === username && clean(row.AllocationRole).toLowerCase() === 'form teacher'
+    && row.SessionId === sessionId && row.TermId === termId && row.ClassId === arm.ClassId && row.ArmId === arm.ArmId));
+}
+
 function academicStudentWorkspace(data, rows) {
   const canManage = data.permissions?.canManageAllocations === true;
   const canAllocate = canManage || data.permissions?.canAllocateClassStudents === true;
@@ -15535,6 +15551,26 @@ function academicStudentWorkspace(data, rows) {
     <label>Class<select name="ClassId" required>${academicSelectOptions(classes, draftClassId, (row) => `${row.Name} — ${academicSchoolStageLabel(row.SchoolStage)}`, 'Choose class')}</select></label>
     <label>Arm<select name="ArmId" required${draftClassId ? '' : ' disabled'}>${academicSelectOptions(bulkArms, draftArmId, (row) => row.Name, draftClassId ? 'Choose arm' : 'Choose class first')}</select></label>
     ${academicManagementFilters.section === 'secondary' ? '<p class="muted">Senior subjects follow the classroom’s department. Mixed classrooms offer Core subjects from all departments for individual selection.</p>' : ''}`;
+  const allArms = data.permissions?.canDownloadAllArmProfiles === true;
+  const profilesOnly = data.permissions?.classProfilesAssignedOnly || !canManage;
+  const ownedArms = academicProfileCsvArms(data, academicManagementFilters.sessionId, academicManagementFilters.termId);
+  const exportClasses = rows.classes.filter(row => academicIsActive(row)
+    && (!data.permissions?.classProfilesAssignedOnly || ownedArms.some(arm => arm.ClassId === row.ClassId)));
+  const profileForm = (canManage || data.permissions?.canDownloadClassProfiles)
+    && (!data.permissions?.classProfilesAssignedOnly || exportClasses.length) ? `
+    <form class="academic-management-editor academic-student-import-layout" data-academic-student-membership-import data-profiles-only="${profilesOnly}" data-all-arms="${allArms}">
+      ${profilesOnly ? '<h3>Complete class profiles</h3><p>Download the classroom CSV, fill in missing details and import it here. Keep the admission numbers and membership IDs.</p>' : `<div class="academic-management-editor-heading"><div><small>Existing ${learner.singular} migration</small><h3>Import class memberships</h3><p class="muted">Enter a first name, surname and class code. Leave StudentRef blank to generate an admission number, or supply the pupil’s existing number. Arm codes are optional; leave the field blank to import the ${learner.singular} without assigning an arm. If the ${learner.singular} is not yet in the master register, a branch-scoped profile marked Needs completion will be created automatically. The classroom determines the department. Core subject codes for mixed classrooms, Trade and Optional subject codes may be left blank and completed in the app.</p></div></div>`}
+      <input type="hidden" name="SchoolSection" value="${escapeHtml(academicManagementFilters.section)}">
+      <div class="academic-management-form-grid academic-management-form-grid-2">${periodFields}</div>
+      ${data.permissions?.canDownloadClassProfiles ? `<div class="academic-management-form-grid academic-management-form-grid-2"><label>CSV roster<select name="ExportClassId">${academicSelectOptions(exportClasses, profilesOnly && exportClasses.length === 1 ? exportClasses[0].ClassId : '', row => row.Name, profilesOnly ? 'Choose class' : 'Pupils awaiting class assignment')}</select></label><label>Arm<select name="ExportArmId" disabled><option value="">${allArms ? 'All arms' : 'Choose arm'}</option></select></label></div>` : ''}
+      <div class="academic-student-import-actions">
+        <button type="button" data-academic-download-student-import>Download pre-filled CSV</button>
+        <button type="button" data-academic-import-student-memberships class="secondary">Import completed CSV</button>
+        <input type="file" accept=".csv,text/csv" data-academic-student-import-file hidden>
+      </div>
+      <div data-academic-class-csv-parts></div>
+      <small class="muted">${profilesOnly ? 'Up to 1,000 pupils per CSV. Only missing profile details are filled.' : `${data.permissions?.canDownloadClassProfiles ? 'Choose the class and arm for a prefilled CSV. ' : ''}Up to 1,000 pupils per CSV. Only FirstName, Surname and ClassCode are required. Optional profile columns fill empty details. Enter Complete in ProfileCompletionStatus when the school has finished the profile. Use YYYY-MM-DD for birth dates. After a connection loss, select the same file and period to resume. Conflicting current-term memberships must use Transfer or change.`}</small>
+    </form>` : '';
   const forms = canAllocate ? `<div class="academic-management-editor-grid">
     <form class="academic-student-allocation-layout" data-academic-workflow="bulkAllocateAcademicStudents" data-academic-student-placement="bulk">
       <section class="academic-management-editor academic-student-allocation-controls">
@@ -15563,19 +15599,9 @@ function academicStudentWorkspace(data, rows) {
       <label>Effective date<input type="date" name="EffectiveDate" value="${new Date().toISOString().slice(0, 10)}" required></label>
       <label>Reason<textarea name="Reason" rows="3" required placeholder="Explain the approved class, arm or department change"></textarea></label>
       <button type="submit">Transfer or reassign ${learner.singular}</button>
-    </form>
-    <form class="academic-management-editor academic-student-import-layout" data-academic-student-membership-import>
-      <div class="academic-management-editor-heading"><div><small>Existing ${learner.singular} migration</small><h3>Import class memberships</h3><p class="muted">Enter each admission number, first name, surname, optional middle name and reusable class code. Arm codes are optional; leave the field blank to import the ${learner.singular} without assigning an arm. If the ${learner.singular} is not yet in the master register, a branch-scoped profile marked Needs completion will be created automatically. The classroom determines the department. Core subject codes for mixed classrooms, Trade and Optional subject codes may be left blank and completed in the app.</p></div></div>
-      <input type="hidden" name="SchoolSection" value="${escapeHtml(academicManagementFilters.section)}">
-      <div class="academic-management-form-grid academic-management-form-grid-2">${periodFields}</div>
-      <div class="academic-student-import-actions">
-        <button type="button" data-academic-download-student-import>Download pre-filled CSV</button>
-        <button type="button" data-academic-import-student-memberships class="secondary">Import completed CSV</button>
-        <input type="file" accept=".csv,text/csv" data-academic-student-import-file hidden>
-      </div>
-      <small class="muted">Maximum 100 rows per import. StudentRef, FirstName, Surname and ClassCode are required. MiddleName, ArmCode and the remaining columns are optional. StudentRef remains the unique identity. References already registered in another branch or school section are rejected; conflicting current-term memberships must use Transfer or change.</small>
     </form>` : ''}
-  </div>` : `<div class="academic-view-only-note"><strong>My class registers</strong><span>${learner.Plural} and movement history shown here come only from your teaching allocations.</span></div>`;
+    ${profileForm}
+  </div>` : `${profileForm}<div class="academic-view-only-note"><strong>My class registers</strong><span>${learner.Plural} and movement history shown here come only from your teaching allocations.</span></div>`;
   return `${forms}${academicArmSubjectRegister(data, rows, canManage || data.permissions?.canConfigureClassStudentSubjects === true)}${academicArchivedMembershipWorkspace(data, rows)}${table(membershipRegister, academicCurrentMembershipRegisterRows(rows.studentMemberships), [
     { label: learner.Singular, value: (row) => academicLabel(data.students, row.StudentRef, row.StudentRef) },
     { label: 'Class / Arm', value: (row) => `${academicLabel(rows.classes, row.ClassId)} / ${academicLabel(rows.arms, row.ArmId)}` },
@@ -15974,9 +16000,9 @@ function clearAcademicAttendanceLocalDraft(form) {
   if (key) localStorage.removeItem(key);
 }
 
-function academicCalendarOpenOn(rows, date) {
+function academicCalendarOpenOn(rows, date, defaultWeekdays = false) {
   const calendar = (rows.schoolCalendars || []).find((row) => row.SessionId === academicManagementFilters.sessionId && row.TermId === academicManagementFilters.termId);
-  if (!calendar) return true;
+  if (!calendar) return !defaultWeekdays || [1,2,3,4,5].includes(new Date(date+'T00:00:00Z').getUTCDay());
   const exception = (calendar.Exceptions || []).find((row) => row.Date === date);
   if (exception) return exception.Status === 'Open';
   const day = new Date(`${date}T00:00:00Z`).getUTCDay();
@@ -15988,22 +16014,28 @@ function academicLocalToday() {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
-function academicTermOpenDays(rows) {
+function academicRegisterLastDay(rows, armId) {
+  const rule = rows.terms?.find(row => row.TermId === academicManagementFilters.termId)?.AttendanceRegisterClosure;
+  return rule?.Rooms?.[armId] ?? rule?.LastDay ?? '';
+}
+
+function academicTermOpenDays(rows, cutoff = '') {
   const calendar = (rows.schoolCalendars || []).find((row) => row.SessionId === academicManagementFilters.sessionId && row.TermId === academicManagementFilters.termId);
   const term = (rows.terms || []).find((row) => row.TermId === academicManagementFilters.termId);
-  if (!calendar || !term?.StartDate || !term?.EndDate) return null;
+  if ((!calendar && !cutoff) || !term?.StartDate || !term?.EndDate) return null;
   const start = Date.parse(`${term.StartDate}T00:00:00Z`);
-  const end = Math.min(Date.parse(`${term.EndDate}T00:00:00Z`), Date.parse(`${academicLocalToday()}T00:00:00Z`));
+  const end = Math.min(Date.parse(`${term.EndDate}T00:00:00Z`), Date.parse(`${academicLocalToday()}T00:00:00Z`), cutoff ? Date.parse(cutoff) : Infinity);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 0;
   let count = 0;
   for (let time = start; time <= end && time - start <= 730 * 86400000; time += 86400000) {
-    if (academicCalendarOpenOn(rows, new Date(time).toISOString().slice(0, 10))) count += 1;
+    if (academicCalendarOpenOn(rows, new Date(time).toISOString().slice(0, 10), Boolean(cutoff))) count += 1;
   }
   return count;
 }
 
 function academicTermAttendanceRows(rows, armId, mode = 'Daily') {
-  const schoolDaysOpen = academicTermOpenDays(rows);
+  const cutoff = academicRegisterLastDay(rows, armId);
+  const schoolDaysOpen = academicTermOpenDays(rows, mode === 'Daily' ? cutoff : '');
   const memberships = rows.studentMemberships.filter((row) => academicIsActive(row) && row.ArmId === armId
     && row.SessionId === academicManagementFilters.sessionId && row.TermId === academicManagementFilters.termId);
   const summaries = new Map(memberships.map((row) => [clean(row.StudentRef).toLowerCase(), {
@@ -16012,7 +16044,8 @@ function academicTermAttendanceRows(rows, armId, mode = 'Daily') {
   rows.studentAttendance.filter((row) => row.ArmId === armId
     && row.SessionId === academicManagementFilters.sessionId && row.TermId === academicManagementFilters.termId
     && (mode === 'All' || row.Mode === mode)
-    && academicCalendarOpenOn(rows, row.AttendanceDate)).forEach((row) => {
+    && (!cutoff || row.Mode !== 'Daily' || row.AttendanceDate <= cutoff)
+    && academicCalendarOpenOn(rows, row.AttendanceDate, Boolean(cutoff && row.Mode === 'Daily'))).forEach((row) => {
     const key = clean(row.StudentRef).toLowerCase();
     if (!summaries.has(key)) return;
     const summary = summaries.get(key);
@@ -16034,11 +16067,13 @@ async function printAcademicAttendanceReport(data, rows, arm, mode, reportRows) 
   printable.opener = null;
   const classroom = `${academicLabel(rows.classes, arm.ClassId)} / ${academicLabel(rows.arms, arm.ArmId)}`;
   const sessionId = academicManagementFilters.sessionId, termId = academicManagementFilters.termId;
+  const cutoff = academicRegisterLastDay(rows, arm.ArmId);
   const options = {
     schoolName: data.reportProfile?.SchoolName || currentUser?.organizationName || currentUser?.OrganisationName || 'School', classroom,
     period: `${academicLabel(data.sessions, sessionId)} · ${academicLabel(data.terms, termId)}`, mode, summaries: reportRows,
     records: rows.studentAttendance.filter(row => row.SessionId === sessionId && row.TermId === termId
-      && row.ClassId === arm.ClassId && row.ArmId === arm.ArmId && (mode === 'All' || row.Mode === mode)),
+      && row.ClassId === arm.ClassId && row.ArmId === arm.ArmId && (mode === 'All' || row.Mode === mode)
+      && (!cutoff || row.Mode !== 'Daily' || (row.AttendanceDate <= cutoff && academicCalendarOpenOn(rows,row.AttendanceDate,true)))),
     studentName: reference => academicLabel(data.students, reference, reference), subjectName: id => academicLabel(rows.subjects, id, id)
   };
   try {
@@ -16114,7 +16149,9 @@ function academicAttendanceWorkspace(data, rows, presenceOnly = false) {
   academicAttendanceDraft.armId = clean(selectedArm?.ArmId);
   academicAttendanceDraft.classId = clean(selectedArm?.ClassId);
   academicAttendanceDraft.date = academicAttendanceDraft.date || today;
-  const attendanceDayOpen = academicCalendarOpenOn(rows, academicAttendanceDraft.date);
+  const registerEnd = presenceOnly ? academicRegisterLastDay(rows, selectedArm?.ArmId) : '';
+  const registerClosed = registerEnd && academicAttendanceDraft.date > registerEnd;
+  const attendanceDayOpen = !registerClosed && academicCalendarOpenOn(rows, academicAttendanceDraft.date, Boolean(registerEnd));
   const attendanceClosure = (rows.schoolCalendars || []).find((row) => row.SessionId === sessionId && row.TermId === termId)
     ?.Exceptions?.find((row) => row.Date === academicAttendanceDraft.date && row.Status === 'Closed');
   const roster = rows.studentMemberships.filter((row) => academicIsActive(row)
@@ -16153,7 +16190,7 @@ function academicAttendanceWorkspace(data, rows, presenceOnly = false) {
       ${sourceControl}
       ${presenceOnly && selectedArm ? '<button type="button" class="secondary" data-academic-attendance-days>Attendance days</button>' : ''}
     </div>
-    ${attendanceDayOpen ? '' : `<p class="status bad">${escapeHtml(academicAttendanceDraft.date)} is a closed school day${attendanceClosure?.Reason ? `: ${escapeHtml(attendanceClosure.Reason)}` : '.'} Attendance cannot be marked until the school calendar is changed.</p>`}
+    ${registerClosed ? `<p class="status">Register closed after ${escapeHtml(registerEnd)}.</p>` : attendanceDayOpen ? '' : `<p class="status bad">${escapeHtml(academicAttendanceDraft.date)} is a closed school day${attendanceClosure?.Reason ? `: ${escapeHtml(attendanceClosure.Reason)}` : '.'} Attendance cannot be marked until the school calendar is changed.</p>`}
     <div class="academic-attendance-bulk-actions"><button type="button" class="secondary" data-academic-attendance-all="Present">Mark all Present</button><button type="button" class="secondary" data-academic-attendance-all="Absent">Mark all Absent</button><span data-academic-attendance-summary></span></div>
     <div class="academic-attendance-draft-bar"><span data-academic-attendance-draft-status>Changes are automatically saved on this device.</span><div><button type="button" class="secondary" data-academic-attendance-save-draft>Save offline draft</button><button type="button" class="secondary" data-academic-attendance-discard-draft>Discard draft</button></div></div>
     <div class="academic-attendance-table"><table><thead><tr><th scope="col" class="academic-serial">S/N</th><th class="academic-student-cell">Student</th><th>Status</th><th>Minutes late</th><th>Note</th></tr></thead><tbody>${rosterRows || '<tr><td colspan="5">No active students are assigned to this classroom.</td></tr>'}</tbody></table></div>
@@ -16162,7 +16199,8 @@ function academicAttendanceWorkspace(data, rows, presenceOnly = false) {
   </form>` : '';
   const historyRows = academicAttendanceHistoryRows(data, rows, presenceOnly);
   const studentNames = new Map((data.students || []).map(row => [lower(row.StudentRef), row.StudentName || row.DisplayName || row.Name]));
-  const history = table('Student Attendance History', historyRows, [
+  const deferHistory = presenceOnly && historyRows.length > 500 && academicManagementTaskViews.presence !== 'register';
+  const history = table('Student Attendance History', deferHistory ? [] : historyRows, [
     { label: 'Date', value: (row) => row.AttendanceDate },
     { label: 'Student', value: row => studentNames.get(lower(row.StudentRef)) || row.StudentName || row.StudentRef },
     { label: 'Admission number', value: row => row.StudentRef },
@@ -16172,7 +16210,7 @@ function academicAttendanceWorkspace(data, rows, presenceOnly = false) {
     { label: 'Pupil history', render: row => row.StudentRef
       ? `<button type="button" class="secondary" data-student-attendance-preview="${escapeHtml(row.StudentRef)}" aria-label="Preview and print attendance for ${escapeHtml(row.StudentRef)}">Preview / print</button>` : '' }
   ], { numbered: true, searchable: true, searchPlaceholder: 'Student name or admission number',
-    searchLabel: 'attendance records', className: 'academic-student-attendance-history' });
+    searchLabel: 'attendance records', className: deferHistory ? 'academic-student-attendance-history deferred-presence-history' : 'academic-student-attendance-history' });
   const correctionActions = (row) => canDecide && row.Status === 'Pending' ? `<div class="academic-management-row-actions"><button type="button" class="compact-icon-action compact-edit-action" data-academic-attendance-decision="Approved" data-academic-id="${escapeHtml(row.CorrectionId)}" data-academic-revision="${escapeHtml(row.RevisionToken)}" title="Approve correction">&#10003;</button><button type="button" class="compact-icon-action academic-archive-action" data-academic-attendance-decision="Rejected" data-academic-id="${escapeHtml(row.CorrectionId)}" data-academic-revision="${escapeHtml(row.RevisionToken)}" title="Reject correction">&#10005;</button></div>` : '<span class="muted">View only</span>';
   const visibleAttendanceIds = new Set(historyRows.map((row) => row.AttendanceId));
   const corrections = table('Attendance Correction Requests', rows.attendanceCorrections.filter((row) => visibleAttendanceIds.has(row.AttendanceId)), [
@@ -16388,6 +16426,7 @@ function academicScorebookWorkspace(data, rows) {
   const classroomLabel = (arm) => `${academicLabel(rows.classes, arm.ClassId)} / ${arm.Name}`;
   const allocationValue = (row) => `${row.SubjectId}::${clean(row.TeacherUsername).toLowerCase()}`;
   const selectedAllocationValue = selectedAllocation ? allocationValue(selectedAllocation) : '';
+  const markFormat = new Intl.NumberFormat('en-NG', { maximumFractionDigits: 2, useGrouping: false });
   const scoreFields = (scheme.Components || []).flatMap((component) => (
     component.ScoreEntryMode === 'objective-theory'
       ? (component.ScoreParts || []).map((part) => ({
@@ -16427,20 +16466,24 @@ function academicScorebookWorkspace(data, rows) {
       const state = savedEntry?.State || savedEntry?.Status || (hasMark ? 'Numeric' : 'Missing');
       const recorded = ['Numeric', 'Absent', 'Exempt'].includes(state);
       const cbtMode = mode => ['built-in-cbt','external-cbt'].includes(clean(mode).toLowerCase());
-      const cbt = cbtMode(sourceMode) || Boolean(history) || (score.CbtScoreSources || []).some(row => row.CellId === field.cellId)
+      const confirmed = score.ConfirmedCbtCellIds?.includes(field.cellId) || (score.CbtScoreSources || []).some(row =>
+        row.CellId === field.cellId && ((row.SourceTestId && row.AttemptId) || (row.SourceType === 'ExternalCBT' && row.SyncId)));
+      const cbt = confirmed || cbtMode(sourceMode) || Boolean(history)
         || (recorded && (cbtMode(historicalMode) || cbtMode(savedEntry?.SourceMode) || /^(Built-in|External) CBT batch /i.test(savedEntry.Note || '')));
-      const paper = history?.Kind === 'PaperEntry';
-      const protectedMark = cbt && recorded && !paper;
-      const manualAllowed = cbt ? correctionActive && !protectedMark : ['any', 'manual'].includes(sourceMode);
+      const displayMark = state === 'Numeric' && hasMark ? markFormat.format(raw) : '';
+      const originalMark = displayMark && clean(raw) !== displayMark ? ` data-saved-raw-score="${escapeHtml(raw)}"` : '';
+      const protectedMark = recorded && confirmed;
+      const paper = history?.Kind === 'PaperEntry' && !protectedMark;
+      const manualAllowed = correctionActive ? !protectedMark : !cbt && ['any', 'manual'].includes(sourceMode);
       const correctionButton = protectedMark && correctionActive && canEdit && data.permissions?.canManageScoreCorrections
         ? '<button type="button" class="secondary" data-correct-recorded-cbt>Correct recorded CBT mark</button>' : '';
       const cellLocked = lockedScoreCellIds.has(field.cellId) && !correctionActive;
       const cellEditable = canEdit && manualAllowed && !cellLocked;
       const canTypeMark = cellEditable && (state === 'Numeric' || state === 'Missing');
       if (cellEditable) editableCellCount += 1;
-      return `<td><div class="academic-score-component${manualAllowed ? '' : ' is-source-locked'}${cellLocked ? ' is-saved-locked' : ''}" data-academic-score-component="${escapeHtml(component.Id)}" data-academic-score-part="${escapeHtml(field.part?.Id || '')}" data-maximum="${field.maximum}" data-weight="${field.weight}" data-required="${component.Required === false ? 'false' : 'true'}" data-manual-allowed="${manualAllowed ? 'true' : 'false'}" data-cell-locked="${cellLocked ? 'true' : 'false'}" data-state-explicit="${savedEntry?.StateExplicit === true ? 'true' : 'false'}"${cellLocked ? ' title="Saved score locked. Admin or Management must reactivate this subject and arm before correction."' : ''}><input type="number" min="0" max="${field.maximum}" step="0.01" value="${state === 'Numeric' ? escapeHtml(raw ?? '') : ''}" data-academic-score-value ${canTypeMark ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} score for ${escapeHtml(academicLabel(data.students, membership.StudentRef, membership.StudentRef))}"><select data-academic-score-state ${cellEditable ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} status">${academicScoreStateOptions(state, cbt && manualAllowed)}</select>${paper ? '<small>Paper entry</small>' : ''}${protectedMark ? '<small class="academic-score-cell-lock">Recorded CBT mark</small>' : cellLocked ? '<small class="academic-score-cell-lock">&#128274; Locked</small>' : (!manualAllowed && cbt ? '<small class="academic-score-cell-lock">CBT only</small>' : '')}${correctionButton}</div></td>`;
+      return `<td><div class="academic-score-component${manualAllowed ? '' : ' is-source-locked'}${cellLocked ? ' is-saved-locked' : ''}" data-academic-score-component="${escapeHtml(component.Id)}" data-academic-score-part="${escapeHtml(field.part?.Id || '')}" data-maximum="${field.maximum}" data-weight="${field.weight}" data-required="${component.Required === false ? 'false' : 'true'}" data-manual-allowed="${manualAllowed ? 'true' : 'false'}" data-cell-locked="${cellLocked ? 'true' : 'false'}" data-state-explicit="${savedEntry?.StateExplicit === true ? 'true' : 'false'}"${cellLocked ? ' title="Saved score locked. Admin or Management must reactivate this subject and arm before correction."' : ''}><input type="number" min="0" max="${field.maximum}" step="0.01" value="${displayMark}"${originalMark} data-academic-score-value ${canTypeMark ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} score for ${escapeHtml(academicLabel(data.students, membership.StudentRef, membership.StudentRef))}"><select data-academic-score-state ${cellEditable ? '' : 'disabled'} aria-label="${escapeHtml(field.name)} status">${academicScoreStateOptions(state, manualAllowed && (cbt || sourceMode === 'spreadsheet'))}</select>${paper ? '<small>Paper entry</small>' : ''}${protectedMark ? '<small class="academic-score-cell-lock">Recorded CBT mark</small>' : cellLocked ? '<small class="academic-score-cell-lock">&#128274; Locked</small>' : (!manualAllowed && cbt ? '<small class="academic-score-cell-lock">CBT only</small>' : '')}${correctionButton}</div></td>`;
     }).join('');
-    return `<tr data-academic-score-student="${escapeHtml(membership.StudentRef)}" data-score-id="${escapeHtml(score.ScoreId || '')}" data-revision-token="${escapeHtml(score.RevisionToken || '')}"><td class="academic-serial">${index + 1}</td><td class="academic-student-cell"><strong>${escapeHtml(academicLabel(data.students, membership.StudentRef, membership.StudentRef))}</strong><small>${escapeHtml(membership.StudentRef)}</small></td>${componentCells}<td data-academic-score-total>${score.Percentage === null || score.Percentage === undefined ? '—' : `${score.Percentage}%`}</td><td data-academic-score-grade>${escapeHtml(score.Grade || '—')}</td><td data-academic-score-completion>${escapeHtml(score.CompletionStatus || 'Incomplete')}</td></tr>`;
+    return `<tr data-academic-score-student="${escapeHtml(membership.StudentRef)}" data-score-id="${escapeHtml(score.ScoreId || '')}" data-revision-token="${escapeHtml(score.RevisionToken || '')}"><td class="academic-serial">${index + 1}</td><td class="academic-student-cell"><strong>${escapeHtml(academicLabel(data.students, membership.StudentRef, membership.StudentRef))}</strong><small>${escapeHtml(membership.StudentRef)}</small></td>${componentCells}<td data-academic-score-total>${score.Percentage === null || score.Percentage === undefined ? '—' : `${markFormat.format(score.Percentage)}%`}</td><td data-academic-score-grade>${escapeHtml(score.Grade || '—')}</td><td data-academic-score-completion>${escapeHtml(score.CompletionStatus || 'Incomplete')}</td></tr>`;
   }).join('');
   const blocking = scheme.Ready
     ? `<div class="academic-score-scheme-banner is-ready"><strong>${layoutUpdateAvailable ? 'Score sheet scheme' : 'Active scheme'}</strong><span>${scheme.Components.length} components · ${scheme.GradeBands.length} grade bands · revision ${escapeHtml(scheme.RevisionId)}</span></div>`
@@ -16452,7 +16495,7 @@ function academicScorebookWorkspace(data, rows) {
     : '';
   const lockingNotice = sheet
     ? correctionActive
-      ? `<div class="academic-score-lock-banner is-reactivated"><strong>Correction access active</strong><span>Enter raw paper marks in blank CBT fields. Recorded CBT marks require an individual correction by an authorised reviewer. Corrections are audited. Save changes, then use Lock recorded scores before submitting. Published results still require withdrawal and reapproval.</span></div>`
+      ? `<div class="academic-score-lock-banner is-reactivated"><strong>Correction access active</strong><span>Enter or correct raw paper marks. Confirmed CBT marks require an individual correction by an authorised reviewer. Save changes, then use Lock recorded scores before submitting. Published results still require withdrawal and reapproval.</span></div>`
       : `<div class="academic-score-lock-banner"><strong>Save, lock, then submit</strong><span>Save keeps new marks editable. Lock recorded scores protects them before submission. Blank and incomplete cells remain available for entry.</span></div>`
     : '';
   const reactivateButton = sheet && data.permissions?.canManageScoreCorrections && !correctionActive
@@ -16504,7 +16547,7 @@ function academicScorebookWorkspace(data, rows) {
       <button type="submit" ${canEdit && roster.length && editableCellCount ? '' : 'disabled'}>Save scores</button>
       <button type="button" class="secondary" data-academic-lock-scores ${canEdit && scoreActions.recorded && (scoreActions.unlocked || correctionActive) ? '' : 'disabled'}>Lock recorded scores</button>
       ${sheet?.Status === 'Draft' && data.permissions?.canEnterScores ? `<button type="button" class="secondary" data-academic-submit-midterm ${scoreActions.canSubmit && scoreActions.midTermEnabled ? '' : 'disabled'}>Submit mid-term scores</button><button type="button" class="secondary" data-academic-score-status="Submitted" data-academic-id="${escapeHtml(sheet.SheetId)}" data-academic-revision="${escapeHtml(sheet.RevisionToken)}" ${scoreActions.canSubmit ? '' : 'disabled'}>Submit full-term sheet</button>` : ''}
-      ${sheet && data.permissions?.canEnterScores ? `<button type="button" class="secondary" data-academic-test-review="${escapeHtml(sheet.SheetId)}">Review individual tests</button>` : ''}${reactivateButton}
+      ${sheet && data.permissions?.canEnterScores ? `<button type="button" class="secondary" data-academic-test-review="${escapeHtml(sheet.SheetId)}">Review individual tests</button>` : ''}${sheet && data.permissions?.canReviewScores ? `<button type="button" class="secondary" data-academic-score-history="${escapeHtml(sheet.SheetId)}">Score correction history</button>` : ''}${reactivateButton}
     </div>
     ${subjectUnlock}${layoutPicker}
     <p class="muted" data-score-action-hint>${scoreActions.midTermEnabled ? `Mid-term tests: ${escapeHtml(midTermNames)}. ` : 'Mid-term submission requires an active mid-term policy. '}Save changes, lock recorded scores, then submit. Incomplete students remain pending.</p>
@@ -17327,11 +17370,32 @@ function academicAnalysisSelectOptions(items = [], selected = '', allLabel = 'Al
   return `<option value="">${escapeHtml(allLabel)}</option>${items.map((item) => `<option value="${escapeHtml(item.value)}"${clean(item.value) === clean(selected) ? ' selected' : ''}>${escapeHtml(item.label)}</option>`).join('')}`;
 }
 
+const academicComparisonSections = [
+  ['Classes', 'Class comparison'], ['Arms', 'Arm comparison'],
+  ['Subjects', 'Subject comparison', 'Choose a subject or calculate results to compare subjects.'],
+  ['Teachers', 'Teacher / subject performance', 'Teacher comparison requires saved subject-teacher allocations and term results.'],
+  ['Terms', 'Term trend', 'No term-result trend is available for the selected students.'],
+  ['Genders', 'Gender comparison'], ['ScoreBands', 'Score-band distribution'], ['PromotionOutcomes', 'Promotion outcomes']
+];
+
 function academicAnalysisComparison(title, items = [], emptyMessage = 'No matching records') {
-  const visible = items.slice(0, 16);
-  return `<article class="academic-analysis-comparison"><header><h3>${escapeHtml(title)}</h3><span>${items.length} group${items.length === 1 ? '' : 's'}</span></header>${visible.length
-    ? `<div class="academic-analysis-bars">${visible.map((item) => `<div class="academic-analysis-bar"><div><strong>${escapeHtml(item.Label)}</strong><span>${escapeHtml(item.Average)}% average · ${escapeHtml(item.PassRate)}% pass · ${escapeHtml(item.StudentCount || item.Count)} student${Number(item.StudentCount || item.Count) === 1 ? '' : 's'}</span></div><div aria-label="${escapeHtml(item.Label)} average ${escapeHtml(item.Average)} percent"><i style="width:${Math.max(2, Math.min(100, Number(item.Average || 0)))}%"></i></div></div>`).join('')}</div>`
-    : `<p class="muted">${escapeHtml(emptyMessage)}</p>`}${items.length > visible.length ? `<small class="academic-analysis-more">Showing the first ${visible.length} groups. Export includes every filtered student.</small>` : ''}</article>`;
+  const limit = 16;
+  const bars = rows => `<div class="academic-analysis-bars">${rows.map((item) => `<div class="academic-analysis-bar"><div><strong>${escapeHtml(item.Label)}</strong><span>${escapeHtml(item.Average)}% average · ${escapeHtml(item.PassRate)}% pass · ${escapeHtml(item.StudentCount || item.Count)} student${Number(item.StudentCount || item.Count) === 1 ? '' : 's'}</span></div><div aria-label="${escapeHtml(item.Label)} average ${escapeHtml(item.Average)} percent"><i style="width:${Math.max(2, Math.min(100, Number(item.Average || 0)))}%"></i></div></div>`).join('')}</div>`;
+  const remaining = items.length - limit;
+  const more = remaining > 0
+    ? `<details class="academic-analysis-more"><summary>Show remaining ${remaining} group${remaining === 1 ? '' : 's'}</summary>${bars(items.slice(limit))}</details>` : '';
+  return `<article class="academic-analysis-comparison"><header><h3>${escapeHtml(title)}</h3><span>${items.length} group${items.length === 1 ? '' : 's'}</span></header>${items.length
+    ? bars(items.slice(0, limit)) : `<p class="muted">${escapeHtml(emptyMessage)}</p>`}${more}</article>`;
+}
+
+function academicComparisonCsv(snapshot) {
+  const rows = [['Comparison', 'Group', 'Students', 'Average (%)', 'Pass rate (%)', 'Highest (%)', 'Lowest (%)']];
+  for (const [key, title] of academicComparisonSections) {
+    for (const group of snapshot.Comparisons[key]) {
+      rows.push([title, group.Label, group.StudentCount, group.Average, group.PassRate, group.Highest, group.Lowest]);
+    }
+  }
+  return rows.map(row => row.map(csvCell).join(',')).join('\r\n');
 }
 
 function academicSessionAnalysisCsv(snapshot) {
@@ -17368,12 +17432,10 @@ function academicSessionAnalysisWorkspace(data) {
   const facets = analysis.Facets;
   const metrics = analysis.Metrics;
   const selectedSession = academicFind(data.sessions || [], academicManagementFilters.sessionId);
-  const recordLimit = 250;
-  const displayedRows = analysis.Rows.slice(0, recordLimit);
   const periodOptions = facets.periods.map((item) => `<option value="${escapeHtml(item.value)}"${item.value === academicAnalysisFilters.period ? ' selected' : ''}>${escapeHtml(item.label)}</option>`).join('');
   const warnings = analysis.Warnings.length ? `<div class="academic-analysis-warnings">${analysis.Warnings.map((warning) => `<p><strong>Attention:</strong> ${escapeHtml(warning)}</p>`).join('')}${analysis.Annual && !(data.cumulativeResults || []).some((row) => row.SessionId === academicManagementFilters.sessionId) ? '<button type="button" class="secondary" data-academic-analysis-open-outcomes>Open Session outcomes</button>' : ''}</div>` : '';
   const filters = `<form class="academic-analysis-filter-panel" data-academic-analysis-filters>
-    <div class="academic-analysis-filter-heading"><div><small>Management reporting controls</small><h3>Filter the complete session</h3><p>Filters combine. Subject or teacher selection changes the score basis to the matching subject scores.</p></div><div><button type="button" class="secondary" data-academic-analysis-reset>Reset</button><button type="button" data-academic-analysis-export${analysis.Rows.length ? '' : ' disabled'}>Export CSV</button></div></div>
+    <div class="academic-analysis-filter-heading"><div><small>Management reporting controls</small><h3>Filter the complete session</h3><p>Filters combine. Subject or teacher selection changes the score basis to the matching subject scores.</p></div><div><button type="button" class="secondary" data-academic-analysis-reset>Reset</button><button type="button" data-academic-analysis-export="students"${analysis.Rows.length ? '' : ' disabled'}>Export pupil CSV</button><button type="button" data-academic-analysis-export="comparisons"${academicComparisonSections.some(([key]) => analysis.Comparisons[key].length) ? '' : ' disabled'}>Export comparisons CSV</button></div></div>
     <div class="academic-analysis-filter-grid">
       <label>Reporting period<select name="period">${periodOptions}</select></label>
       <label>Class<select name="classId">${academicAnalysisSelectOptions(facets.classes, academicAnalysisFilters.classId, 'All classes')}</select></label>
@@ -17412,29 +17474,28 @@ function academicSessionAnalysisWorkspace(data) {
     </div>
   </section>`;
   const comparisons = `<section class="academic-analysis-comparisons">
-    ${academicAnalysisComparison('Class comparison', analysis.Comparisons.Classes)}
-    ${academicAnalysisComparison('Arm comparison', analysis.Comparisons.Arms)}
-    ${academicAnalysisComparison('Subject comparison', analysis.Comparisons.Subjects, 'Choose a subject or calculate results to compare subjects.')}
-    ${academicAnalysisComparison('Teacher / subject performance', analysis.Comparisons.Teachers, 'Teacher comparison requires saved subject-teacher allocations and term results.')}
-    ${academicAnalysisComparison('Term trend', analysis.Comparisons.Terms, 'No term-result trend is available for the selected students.')}
-    ${academicAnalysisComparison('Gender comparison', analysis.Comparisons.Genders)}
-    ${academicAnalysisComparison('Score-band distribution', analysis.Comparisons.ScoreBands)}
-    ${academicAnalysisComparison('Promotion outcomes', analysis.Comparisons.PromotionOutcomes)}
+    ${academicComparisonSections.map(([key, title, hint]) => academicAnalysisComparison(title, analysis.Comparisons[key], hint)).join('')}
   </section>`;
-  const drillDown = table('Filtered Student Drill-down', displayedRows, [
+  const drillDown = table('Filtered Student Drill-down', analysis.Rows, [
     { label: 'Filtered rank', value: (row) => row.FilteredRank },
     { label: 'Official position', value: (row) => row.OverallPosition ? `${row.OverallPosition}${row.AssessedStudentCount ? ` of ${row.AssessedStudentCount}` : ''}` : 'Not shown' },
     { label: 'Student', render: (row) => `<strong class="academic-result-student-name">${escapeHtml(row.StudentName)}</strong><small>${escapeHtml(row.StudentRef)} · ${escapeHtml(row.Gender)}</small>` },
     { label: 'Class / arm', render: (row) => `<strong>${escapeHtml(row.ClassName)} / ${escapeHtml(row.ArmName)}</strong><small>${escapeHtml(row.DepartmentName)}</small>` },
     { label: 'Score', render: (row) => `<strong>${escapeHtml(row.Score)}%</strong><small>${escapeHtml(row.Grade)} · ${escapeHtml(row.Classification)}</small>` },
-    { label: 'Class average', render: (row) => `<strong>${escapeHtml(row.CohortAverage)}%</strong><small>${row.DifferenceFromCohort > 0 ? '+' : ''}${escapeHtml(row.DifferenceFromCohort)} points</small>` },
+    { label: 'Class average', render: (row) => `<strong>${escapeHtml(row.CohortAverage)}%</strong>` },
+    { label: 'Difference from class average', value: (row) => {
+      const difference = row.DifferenceFromCohort;
+      if (difference === 0) return 'At class average';
+      const points = Math.abs(difference);
+      return `${points} ${points === 1 ? 'point' : 'points'} ${difference > 0 ? 'above' : 'below'} class average`;
+    } },
     { label: 'Attendance', value: (row) => row.HasAttendance ? `${row.AttendancePercentage}%` : 'Not recorded' },
     { label: 'Promotion', render: (row) => `<strong>${escapeHtml(row.PromotionOutcome)}</strong><small>${escapeHtml(row.PromotionStatus)}</small>` },
     { label: 'Result', render: (row) => `<span class="academic-result-status">${escapeHtml(row.Status)}</span><small>${row.Complete ? 'Complete' : 'Incomplete'}</small>` },
     { label: 'Risk', render: (row) => row.AtRisk ? '<span class="academic-analysis-risk">Review</span>' : '<span class="academic-analysis-secure">On track</span>' }
-  ], { emptyMessage: 'No student result matches the selected analysis filters.' });
-  const limitNote = analysis.Rows.length > recordLimit ? `<p class="academic-analysis-limit">Showing the first ${recordLimit.toLocaleString()} students on screen. Export CSV includes all ${analysis.Rows.length.toLocaleString()} matching students.</p>` : '';
-  return `${filters}${warnings}${summary}${comparisons}${limitNote}${drillDown}`;
+  ], { searchable: true, searchLabel: 'pupils', searchPlaceholder: 'Name or admission number',
+    searchValue: row => [row.StudentName, row.StudentRef].join(' '), emptyMessage: 'No student result matches the selected analysis filters.' });
+  return `${filters}${warnings}${summary}${comparisons}${drillDown}`;
 }
 
 function academicBlobDataUrl(blob) {
@@ -18278,7 +18339,7 @@ function renderAcademicManagement(data = academicManagementData || {}, message =
     const branch = selectedBranchId, section = academicManagementFilters.section, user = currentUser;
     const isCurrent = () => root.isConnected && selectedBranchId === branch && currentUser === user
       && academicManagementView === 'audit' && academicManagementFilters.section === section;
-    import('./academic-audit-log.js?v=activity-history').then(({mountAcademicAuditLog}) => {
+    import('./academic-audit-log.js?v=score-correction-history').then(({mountAcademicAuditLog}) => {
       if (isCurrent()) mountAcademicAuditLog(root, {
         scopeKey: JSON.stringify([user?.username, branch, section]), isCurrent,
         request: payload => academicManagementRequest('getAcademicAuditLog', { ...payload, SchoolSection: section })
@@ -18336,8 +18397,9 @@ async function academicManagementRequest(action, payload = {}, requestOptions = 
   const response = await staffFetch('/api/staff-academics', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
     dynamaxRetrySafe: retrySafe,
+    ...(normalizedAction === 'bootstrap' || normalizedAction === 'getdailyregisterpage' ? {dynamaxRetryAttempts:3} : {}),
     ...(requestOptions.signal ? { signal: requestOptions.signal } : {}),
-    body: JSON.stringify({ action, BranchId: branchId, View: academicManagementView, TeacherAutoScope: true, WorkspaceLoadMode: 'navigation',
+    body: JSON.stringify({ action, BranchId: branchId, DailyRegisterPages:true, View: academicManagementView, TeacherAutoScope: true, WorkspaceLoadMode: 'navigation',
       ...(retainRoom ? {RecordArmId:ownRoom.ArmId} : {}),
       ...(normalizedAction !== 'bootstrap' && academicManagementData?.workspaceRecordSelection && (!ownRoom || retainRoom) ? {
         WorkspaceLoadMode: 'records', RecordClassId: academicManagementData.workspaceRecordSelection.ClassId
@@ -18350,7 +18412,7 @@ async function academicManagementRequest(action, payload = {}, requestOptions = 
   }));
   if (response.status === 401) { showLogin(data.message || 'Your staff session has expired.', 'bad'); throw new Error(data.message || 'Your session expired.'); }
   if (data.code === 'ACADEMIC_SURCHARGE_REQUIRED' && data.submission) {
-    const { openSurchargeCheckout } = await import('./academic-submissions.js');
+    const { openSurchargeCheckout } = await import('./academic-submissions.js?v=scorebook-pardons');
     const paid = await openSurchargeCheckout({ request: academicManagementRequest, submission: data.submission });
     if (/diary/i.test(action)) return academicManagementRequest('getAcademicDiary', payload);
     const individualTest = normalizedAction === 'changeacademicscoresheetstatus' && clean(payload.ComponentId);
@@ -18409,6 +18471,26 @@ async function academicManagementRequest(action, payload = {}, requestOptions = 
     }
     if (!data.scorebookSnapshot) delete result.scorebookSnapshot;
     return mergeAcademicScorebookSnapshot(result, data.scorebookSnapshot);
+  }
+  if (data.dailyRegisterPages) {
+    const readScope = staffWorkspaceReadScope();
+    const signal = requestOptions.signal || staffSessionAbortController.signal;
+    const records = [];
+    let after = '', readTime = '';
+    const current = () => !signal.aborted && readScope === staffWorkspaceReadScope() && (!requestOptions.current || requestOptions.current());
+    do {
+      if (!current()) throw new DOMException('Register selection changed.', 'AbortError');
+      const page = await academicManagementRequest('getDailyRegisterPage',{...data.dailyRegisterPages,After:after,ReadTime:readTime},{signal});
+      if (!Array.isArray(page.records) || !page.readTime || (readTime && readTime !== page.readTime) || (page.next && page.next === after))
+        throw new Error('The register page was incomplete. Retry loading the records.');
+      if (!current()) throw new DOMException('Register selection changed.', 'AbortError');
+      records.push(...page.records);
+      requestOptions.progress?.(records.length);
+      after = page.next;
+      readTime = page.readTime;
+    } while (after);
+    data.studentAttendance = records.sort((a,b)=>clean(b.AttendanceDate).localeCompare(clean(a.AttendanceDate)) || clean(a.StudentRef).localeCompare(clean(b.StudentRef)));
+    delete data.dailyRegisterPages;
   }
   if (data.partialAcademicManagement === true && academicManagementData) {
     const merged = mergeAcademicScorebookSnapshot({ ...academicManagementData, ...data }, data.scorebookSnapshot);
@@ -18477,6 +18559,12 @@ async function loadAcademicManagement(options = {}) {
       ...(options.records ? { RecordClassId: clean(options.classId), ...(requestedView === 'readiness' ? {ReadinessResultType:options.resultType || 'End of Term'} : {}) } : {}),
       ...(requestedView === 'scorebook' ? { ScorebookTask: academicManagementTaskViews.scorebook || 'classRegister' } : {}),
       View: requestedView
+    }, {
+      current: () => activeSection === 'academics' && requestId === academicManagementLoadRequest && requestedView === academicManagementView,
+      progress: count => {
+        const status = document.getElementById('academicManagementStatus');
+        if (status) status.textContent = `Loading class register · ${count.toLocaleString()} attendance entries received…`;
+      }
     });
     if (activeSection !== 'academics' || requestId !== academicManagementLoadRequest || requestedView !== academicManagementView) return;
     academicManagementFilters.section = section || academicManagementFilters.section;
@@ -18485,7 +18573,16 @@ async function loadAcademicManagement(options = {}) {
       : 'Academic records loaded.'));
   } catch (error) {
     if (activeSection === 'academics' && requestId === academicManagementLoadRequest && requestedView === academicManagementView) {
-      panelEl.innerHTML = `<p class="status bad">${escapeHtml(error.message || String(error))}</p>`;
+      const temporary = TRANSIENT_API_STATUS_CODES.has(error.status) || error.name === 'TypeError';
+      const message = error.status === 503 ? 'Academic Management is temporarily unavailable (HTTP 503).' : error.message || String(error);
+      panelEl.innerHTML = `<p class="status bad" role="alert">${escapeHtml(message)}</p>${temporary ? '<button type="button" data-retry-academic-load>Retry loading records</button>' : ''}`;
+      const retry = panelEl.querySelector('[data-retry-academic-load]');
+      if (retry) retry.onclick = () => {
+        if (requestId !== academicManagementLoadRequest || activeSection !== 'academics' || requestedView !== academicManagementView) return;
+        retry.disabled = true;
+        retry.textContent = 'Loading records…';
+        void loadAcademicManagement(options);
+      };
     }
   }
 }
@@ -18772,13 +18869,16 @@ function academicScorebookRowPayload(row) {
   const byComponent = new Map();
   [...row.querySelectorAll('[data-academic-score-component][data-manual-allowed="true"][data-cell-locked="false"]')]
     // Omit untouched blanks from a partial save. A cleared mark is explicitly Missing.
-    .map((cell) => ({
-      ComponentId: cell.dataset.academicScoreComponent,
-      PartId: clean(cell.dataset.academicScorePart),
-      State: cell.querySelector('[data-academic-score-state]').value,
-      RawScore: cell.querySelector('[data-academic-score-value]').value,
-      ...(cell.dataset.stateExplicit === 'true' ? { StateExplicit: true } : {})
-    }))
+    .map((cell) => {
+      const input = cell.querySelector('[data-academic-score-value]');
+      return {
+        ComponentId: cell.dataset.academicScoreComponent,
+        PartId: clean(cell.dataset.academicScorePart),
+        State: cell.querySelector('[data-academic-score-state]').value,
+        RawScore: input.dataset.savedRawScore ?? input.value,
+        ...(cell.dataset.stateExplicit === 'true' ? { StateExplicit: true } : {})
+      };
+    })
     .filter(score => score.State !== 'Missing' || score.StateExplicit === true)
     .filter((score) => score.State !== 'Numeric' || clean(score.RawScore))
     .forEach((score) => {
@@ -18816,8 +18916,9 @@ function updateAcademicScorebookRow(row, scheme = academicManagementData?.assess
     input.disabled = cellLocked || !manualAllowed || !acceptsMark || row.closest('[data-academic-scorebook]')?.dataset.editable !== 'true';
     if (state === 'Exempt') return;
     includedWeight += weight;
-    if (state === 'Numeric' && input.value !== '' && Number.isFinite(Number(input.value))) {
-      weightedEarned += (Number(input.value) / maximum) * weight;
+    const raw = input.dataset.savedRawScore ?? input.value;
+    if (state === 'Numeric' && raw !== '' && Number.isFinite(Number(raw))) {
+      weightedEarned += (Number(raw) / maximum) * weight;
     } else if (required && ['Missing', 'Incomplete', 'Numeric'].includes(state)) unresolved.push(component.dataset.academicScoreComponent);
   });
   const percentage = includedWeight > 0 ? Math.round((weightedEarned * 100 / includedWeight + Number.EPSILON) * 100) / 100 : null;
@@ -19126,7 +19227,7 @@ async function uploadAcademicCbtPaper(payload, idempotencyKey) {
   });
   const data = await response.json().catch(() => ({ ok: false, message: 'The CBT upload did not return JSON.' }));
   if (data.code === 'ACADEMIC_SURCHARGE_REQUIRED' && data.submission) {
-    const { openSurchargeCheckout } = await import('./academic-submissions.js');
+    const { openSurchargeCheckout } = await import('./academic-submissions.js?v=scorebook-pardons');
     return openSurchargeCheckout({ request: academicManagementRequest, submission: data.submission });
   }
   if (response.status === 401) showLogin(data.message || 'Your staff session has expired.', 'bad');
@@ -19426,7 +19527,7 @@ async function updateAcademicDeadlineButtons() {
   const period = { SchoolSection: academicManagementFilters.section, SessionId: academicManagementFilters.sessionId, TermId: academicManagementFilters.termId };
   const anchor = panelEl.querySelector('.academic-homework-actions');
   try {
-    const { deadlineButtonLabel, watchScorebookDeadline } = await import('./academic-submissions.js?v=scorebook-deadline');
+    const { deadlineButtonLabel, watchScorebookDeadline } = await import('./academic-submissions.js?v=scorebook-pardons');
     if (!anchor?.isConnected) return;
     const entry = visibleButtons.find(button => button.matches('[data-academic-score-status="Submitted"]') && button.closest('[data-academic-scorebook]'));
     const sheet = entry && academicManagementData?.scoreSheets?.find(row => row.SheetId === entry.dataset.academicId);
@@ -19597,7 +19698,7 @@ function bindAcademicManagement() {
     try {
       const context = { SchoolSection: panelEl.querySelector('#academicManagementSection').value,
         SessionId: panelEl.querySelector('#academicManagementSession').value, TermId: panelEl.querySelector('#academicManagementTerm').value };
-      const { openSubmissionSettings } = await import('./academic-submissions.js?v=scorebook-deadline');
+      const { openSubmissionSettings } = await import('./academic-submissions.js?v=scorebook-pardons');
       await openSubmissionSettings({ request: academicManagementRequest, context,
         classes: academicManagementData?.classes || [], subjects: academicManagementData?.subjects || [] });
     } catch (error) { setStatus(document.getElementById('academicManagementStatus'), error.message, 'bad'); }
@@ -20415,8 +20516,17 @@ function bindAcademicManagement() {
     const scope = { SchoolSection, SessionId, TermId, ClassId, ArmId };
     const isCurrent = () => attendanceForm.isConnected && branch === selectedBranchId && ArmId === academicAttendanceDraft.armId;
     const read = (extra, signal) => academicManagementRequest('getClassAttendanceDays', { ...scope, ...extra }, { signal });
+    let closureChanged = false;
     const options = {
+      afterClose: () => { if (closureChanged && isCurrent()) renderAcademicManagement(academicManagementData); },
       classroom: attendanceForm.elements.ClassroomId.selectedOptions[0].textContent,
+      rooms:[...attendanceForm.elements.ClassroomId.options].filter(x=>x.value).map(x=>({id:x.value,name:x.textContent,selected:x.value===ArmId})),
+      closureRequest:(save, payload)=>academicManagementRequest(save?'saveAttendanceRegisterClosure':'previewAttendanceRegisterClosure',{...scope,...payload}),
+      saved:closure=>{
+        const term=academicManagementData.terms.find(t=>t.TermId===TermId);
+        if (term) term.AttendanceRegisterClosure=closure;
+        closureChanged = true;
+      },
       isCurrent, load: signal => read({}, signal),
       hasDraft: date => {
         try { return Boolean(localStorage.getItem(academicAttendanceLocalDraftKey(attendanceForm, date))); }
@@ -20434,7 +20544,7 @@ function bindAcademicManagement() {
         panelEl.querySelector('[data-academic-attendance-register] [name=AttendanceDate]')?.focus();
       }
     };
-    const loadCalendar = () => import('./academic-attendance-days.js?v=term-calendar-sidebar');
+    const loadCalendar = () => import('./academic-attendance-days.js?v=attendance-register-closure');
     const menu = attendanceForm.closest('[data-academic-task-workspace="presence"]')?.querySelector('.academic-task-menu');
     if (menu) loadCalendar().then(({ bindAttendanceSidebar }) => {
       if (isCurrent()) bindAttendanceSidebar(menu, options, academicManagementData, JSON.stringify(scope), () => showAcademicManagementTask('presence','mark'));
@@ -20530,6 +20640,18 @@ function bindAcademicManagement() {
     });
   }));
   const scorebookForm = panelEl.querySelector('[data-academic-scorebook]');
+  const historyButton = scorebookForm?.querySelector('[data-academic-score-history]');
+  historyButton?.addEventListener('click', async () => {
+    try {
+      const {openScoreCorrectionHistory} = await import('./academic-audit-log.js?v=score-correction-history');
+      if (historyButton.isConnected) openScoreCorrectionHistory({
+        request: () => academicManagementRequest('getAcademicScoreCorrectionHistory', {
+          SheetId:historyButton.dataset.academicScoreHistory, SchoolSection:academicManagementFilters.section
+        }),
+        pupilName: ref => academicLabel(academicManagementData?.students, ref, ref)
+      });
+    } catch (error) { setStatus(document.getElementById('academicManagementStatus'), error.message, 'bad'); }
+  });
   bindAcademicSubjectUnlock(scorebookForm);
   bindAcademicSubjectLayouts(scorebookForm);
   scorebookForm?.querySelector('[data-academic-scorebook-classroom]')?.addEventListener('change', (event) => {
@@ -20574,7 +20696,10 @@ function bindAcademicManagement() {
     const component = event.target.closest('[data-academic-score-component]');
     if (component) component.dataset.stateExplicit = 'true';
     const input = component?.querySelector('[data-academic-score-value]');
-    if (event.target.value !== 'Numeric' && input) input.value = '';
+    if (event.target.value !== 'Numeric' && input) {
+      delete input.dataset.savedRawScore;
+      input.value = '';
+    }
     const enteringMark = event.target.value === 'Numeric' && input?.value === '';
     if (enteringMark) event.target.value = 'Missing';
     updateAcademicScorebookRow(event.target.closest('[data-academic-score-student]'));
@@ -20584,6 +20709,7 @@ function bindAcademicManagement() {
     const input = event.target;
     if (!input.matches('[data-academic-score-value]') || input.disabled) return;
     const component = input.closest('[data-academic-score-component]');
+    delete input.dataset.savedRawScore;
     if (component && !input.validity.badInput) {
       component.querySelector('[data-academic-score-state]').value = input.value === '' ? 'Missing' : 'Numeric';
       component.dataset.stateExplicit = 'true';
@@ -21421,12 +21547,14 @@ function bindAcademicManagement() {
     };
     renderAcademicManagement(academicManagementData || {});
   });
-  panelEl.querySelector('[data-academic-analysis-export]')?.addEventListener('click', () => {
-    if (!academicAnalysisSnapshot?.Rows?.length) return;
+  panelEl.querySelectorAll('[data-academic-analysis-export]').forEach(button => button.addEventListener('click', () => {
+    if (!academicAnalysisSnapshot) return;
+    const comparisons = button.dataset.academicAnalysisExport === 'comparisons';
     const sessionName = clean(academicFind(academicManagementData?.sessions || [], academicManagementFilters.sessionId)?.Name || 'session');
     const filePart = `${sessionName}-${academicAnalysisSnapshot.Period}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-    downloadCsvFile(`academic-results-analysis-${filePart || 'session'}.csv`, academicSessionAnalysisCsv(academicAnalysisSnapshot));
-  });
+    const content = comparisons ? academicComparisonCsv(academicAnalysisSnapshot) : academicSessionAnalysisCsv(academicAnalysisSnapshot);
+    downloadCsvFile(`academic-${comparisons ? 'comparisons' : 'results-analysis'}-${filePart || 'session'}.csv`, content);
+  }));
   panelEl.querySelector('[data-academic-analysis-open-outcomes]')?.addEventListener('click', () => {
     academicManagementView = 'outcomes';
     academicManagementTaskViews.outcomes = 'cumulative';
@@ -21560,12 +21688,69 @@ function bindAcademicManagement() {
   teacherEditForm?.elements.SessionId?.addEventListener('change', () => syncAcademicTeacherEditPeriod(teacherEditForm));
   const studentImportFile = studentImportForm?.querySelector('[data-academic-student-import-file]');
   const studentImportButton = studentImportForm?.querySelector('[data-academic-import-student-memberships]');
-  studentImportForm?.querySelector('[data-academic-download-student-import]')?.addEventListener('click', (event) => {
+  const csvParts = studentImportForm?.querySelector('[data-academic-class-csv-parts]');
+  const exportArmSelect = studentImportForm?.elements.ExportArmId;
+  function refreshExportArms() {
+    if (!exportArmSelect) return;
+    const classId = studentImportForm.elements.ExportClassId.value;
+    const {SessionId,TermId} = studentImportForm.elements;
+    const arms = academicProfileCsvArms(academicManagementData,SessionId.value,TermId.value).filter(arm => arm.ClassId === classId);
+    const allArms = studentImportForm.dataset.allArms === 'true';
+    exportArmSelect.innerHTML = academicSelectOptions(arms, (!allArms && arms.length === 1) ? arms[0].ArmId : '', arm => arm.Name || arm.Code, allArms ? 'All arms' : 'Choose arm');
+    exportArmSelect.disabled = !arms.length;
+  }
+  refreshExportArms();
+  studentImportForm?.addEventListener('change', event => {
+    if (['ExportClassId','SessionId','TermId'].includes(event.target.name)) refreshExportArms();
+    if (['SessionId','TermId','ExportClassId','ExportArmId'].includes(event.target.name)) csvParts?.replaceChildren();
+  });
+  studentImportForm?.querySelector('[data-academic-download-student-import]')?.addEventListener('click', async (event) => {
     const status = document.getElementById('academicManagementStatus');
     const sessionId = clean(studentImportForm.elements.SessionId.value);
     const termId = clean(studentImportForm.elements.TermId.value);
     if (!sessionId || !termId) {
       setStatus(status, 'Choose the academic session and term before downloading the student template.', 'bad');
+      return;
+    }
+    const classSelect = studentImportForm.elements.ExportClassId;
+    const classId = classSelect?.value;
+    csvParts.replaceChildren();
+    if ((!classId && studentImportForm.dataset.profilesOnly === 'true') ||
+        (classId && studentImportForm.dataset.allArms !== 'true' && !exportArmSelect?.value)) {
+      setStatus(status,'Choose your class and arm before downloading.','bad');
+      return;
+    }
+    if (classId) {
+      const button = event.currentTarget;
+      const branch = clean(selectedBranchId || currentUser?.branchId);
+      const section = academicManagementFilters.section;
+      const armId = exportArmSelect?.value || '';
+      const armLabel = armId ? exportArmSelect.selectedOptions[0].textContent : 'All arms';
+      const label = classSelect.selectedOptions[0].textContent + ' - ' + armLabel;
+      setButtonLoading(button,true,'Preparing CSV…','Download pre-filled CSV');
+      try {
+        const data = await academicManagementRequest('getClassProfileImportRows',{SchoolSection:section,SessionId:sessionId,TermId:termId,ClassId:classId,ArmId:armId});
+        if (!studentImportForm.isConnected || branch !== clean(selectedBranchId || currentUser?.branchId) || section !== academicManagementFilters.section
+          || classId !== classSelect.value || armId !== (exportArmSelect?.value || '') || sessionId !== studentImportForm.elements.SessionId.value || termId !== studentImportForm.elements.TermId.value) return;
+        const pupils = data.profileRows;
+        if (!pupils.length) { setStatus(status,'No active pupils are registered in ' + label + ' for the selected term.'); return; }
+        const columns = ['StudentRef','FirstName','Surname','MiddleName','ClassCode','ArmCode',...ACADEMIC_IMPORT_PROFILE_FIELDS,'ClassMembershipId'];
+        const name = [branch,section,label,academicLabel(academicManagementData.sessions,sessionId),academicLabel(academicManagementData.terms,termId)].join('-').replace(/[^a-z0-9-]+/gi,'-');
+        for (let start = 0; start < pupils.length; start += 1000) {
+          const end = Math.min(start + 1000,pupils.length);
+          const part = pupils.length > 1000 ? '-' + (start + 1) + '-' + end : '';
+          const download = () => downloadCsvFile('class-profiles-' + name + part + '.csv',
+            [columns,...pupils.slice(start,end).map(row => columns.map(key => row[key] ?? ''))].map(row => row.map(csvCell).join(',')).join('\r\n'));
+          if (!part) download();
+          else {
+            const link = document.createElement('button');
+            link.type = 'button'; link.textContent = 'Download pupils ' + (start+1) + '–' + end; link.onclick = download;
+            csvParts.append(link);
+          }
+        }
+        setStatus(status,pupils.length + ' pupils in ' + label + (pupils.length > 1000 ? '. Download each part below.' : '. Pre-filled CSV downloaded.'),'ok');
+      } catch (error) { setStatus(status,error.message || 'Could not load the class CSV.','bad'); }
+      finally { if (button.isConnected) setButtonLoading(button,false,'Preparing CSV…','Download pre-filled CSV'); }
       return;
     }
     const rows = academicStudentMembershipImportRows(academicManagementData || {}, sessionId, termId);
@@ -21575,7 +21760,7 @@ function bindAcademicManagement() {
     downloadCsvFile(`academic-student-memberships-${filePart}.csv`, academicStudentMembershipImportCsv(academicManagementData || {}, sessionId, termId));
     setStatus(status, rows.length
       ? `${rows.length} existing student${rows.length === 1 ? '' : 's'} added to the pre-filled CSV template.`
-      : 'Blank student migration template downloaded. Add admission numbers, first names, surnames and class codes before importing. Middle names and arm codes are optional.', 'ok');
+      : 'Blank student migration template downloaded. Enter first names, surnames and class codes. All other columns are optional.', 'ok');
     event.currentTarget.blur();
   });
   studentImportButton?.addEventListener('click', () => studentImportFile?.click());
@@ -21589,17 +21774,87 @@ function bindAcademicManagement() {
       const sessionId = clean(studentImportForm.elements.SessionId.value);
       const termId = clean(studentImportForm.elements.TermId.value);
       if (!sessionId || !termId) throw new Error('Choose the academic session and term for this import.');
-      const rows = parseCsv(await file.text());
-      if (!rows.length) throw new Error('The CSV has no data rows. Download the pre-filled template and try again.');
-      if (rows.length > 100) throw new Error('Import at most 100 student memberships at a time.');
-      const headers = new Set(Object.keys(rows[0] || {}));
-      const missing = ACADEMIC_STUDENT_IMPORT_REQUIRED_COLUMNS.filter((column) => !headers.has(column));
-      if (missing.length) throw new Error(`The CSV is missing required column${missing.length === 1 ? '' : 's'}: ${missing.join(', ')}.`);
-      setStatus(status, `Validating and importing ${rows.length} existing student membership${rows.length === 1 ? '' : 's'} online...`);
-      const data = await academicManagementRequest('bulkImportAcademicStudentMemberships', {
-        SchoolSection: academicManagementFilters.section, SessionId: sessionId, TermId: termId, Rows: rows
+      const profilesOnly = studentImportForm.dataset?.profilesOnly === 'true';
+      const classId = studentImportForm.elements.ExportClassId?.value;
+      const armId = studentImportForm.elements.ExportArmId?.value;
+      if (profilesOnly && (!classId || (!armId && studentImportForm.dataset.allArms !== 'true')))
+        throw new Error('Choose your class and arm before importing.');
+      if (file.size > 12 * 1024 * 1024) throw new Error('Choose a CSV file up to 12 MB.');
+      const contents = await file.text();
+      const rows = parseCsv(contents, true);
+      if (!rows.length || rows.length > 1000) throw new Error('Choose a CSV with 1 to 1,000 pupils.');
+      const missing = ACADEMIC_STUDENT_IMPORT_REQUIRED_COLUMNS.filter(column => !(column in rows[0]));
+      if (missing.length) throw new Error('Required columns missing: ' + missing.join(', '));
+      const refs = new Set(), noRefNames = new Set();
+      rows.forEach((row,index) => {
+        row.CsvRow = index + 2;
+        if (Object.hasOwn(row,'ClassMembershipId')) {
+          if (!clean(row.ClassMembershipId) || !clean(row.StudentRef)) throw new Error('Row ' + row.CsvRow + ': keep the original admission number and ClassMembershipId.');
+          // Reverse the spreadsheet-safe prefix added by csvCell when reading back our own export.
+          for (const key of Object.keys(row)) if (typeof row[key] === 'string' && /^'[=+@-]/.test(row[key])) row[key] = row[key].slice(1);
+        }
+        const blank = ACADEMIC_STUDENT_IMPORT_REQUIRED_COLUMNS.find(column => !clean(row[column]));
+        if (blank) throw new Error('Row ' + row.CsvRow + ': enter ' + blank + '.');
+        const ref = clean(row.StudentRef || row.AdmissionNo || row.AccountRef).toLowerCase();
+        const name = JSON.stringify(['ClassCode','FirstName','MiddleName','Surname'].map(key => clean(row[key]).toLowerCase()));
+        if (ref && refs.has(ref)) throw new Error('Row ' + row.CsvRow + ': duplicate admission number ' + ref + '.');
+        if (!ref && noRefNames.has(name)) throw new Error('Row ' + row.CsvRow + ': pupils with the same name in one class need separate admission numbers.');
+        if (ref) refs.add(ref); else noRefNames.add(name);
+        row.StudentRef = clean(row.StudentRef || row.AdmissionNo || row.AccountRef);
       });
-      renderAcademicManagement(data, data.message || 'Existing student memberships imported online.');
+      const scope = {BranchId:clean(selectedBranchId || currentUser?.branchId), SchoolSection:academicManagementFilters.section, SessionId:sessionId, TermId:termId};
+      if (profilesOnly) Object.assign(scope,{ClassId:classId,ArmId:armId});
+      if (!await window.DynamaxDialogs.confirm({title:profilesOnly ? 'Complete class profiles' : 'Import class memberships', message:profilesOnly
+        ? 'Fill missing profile details for ' + rows.length + ' pupils in the selected classroom?' : rows.length + ' pupils in this CSV. ' + noRefNames.size + ' admission numbers to generate. Save in batches of up to 20?', confirmText:'Import pupils'})) return;
+      // Explicit numbers must be reserved before allocating new ones in later batches.
+      rows.sort((left,right) => Number(!left.StudentRef) - Number(!right.StudentRef));
+      const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(rows)));
+      const ImportFileId = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2,'0')).join('');
+      let imported = 0, retained = 0, filled = 0;
+      const assigned = [], encoder = new TextEncoder();
+      for (let offset = 0; offset < rows.length;) {
+        let end = offset, size = 0;
+        while (end < rows.length && end - offset < 20) {
+          const bytes = encoder.encode(JSON.stringify(rows[end])).length;
+          if (bytes > 480000) throw new Error('Row ' + rows[end].CsvRow + ' exceeds the size of one pupil profile.');
+          if (size + bytes > 480000) break;
+          size += bytes;
+          end++;
+        }
+        if (!studentImportForm.isConnected || clean(selectedBranchId || currentUser?.branchId) !== scope.BranchId || academicManagementFilters.section !== scope.SchoolSection) throw new Error('The workspace changed. Reopen the original branch and period and select the same CSV to resume.');
+        setStatus(status, offset + ' of ' + rows.length + ' pupils confirmed. Saving next batch…');
+        try {
+          const batch = await academicManagementRequest('bulkImportAcademicStudentMemberships', {...scope, ImportFileId, Offset:offset, Rows:rows.slice(offset,end)});
+          imported += batch.importResult.Imported;
+          retained += batch.importResult.Skipped;
+          filled += batch.importResult.ProfilesFilled || 0;
+          assigned.push(...(batch.importResult.Generated || []));
+          offset = end;
+        } catch (error) {
+          throw new Error(offset + ' of ' + rows.length + ' pupils confirmed. ' + error.message + ' Select the same CSV to resume after a connection problem.');
+        }
+      }
+      const message = imported + ' memberships imported, ' + retained + ' retained, ' + filled + ' existing profiles completed or updated.';
+      setStatus(status, message, 'ok');
+      if (studentImportForm.isConnected) {
+        const data = await academicManagementRequest('bootstrap', {...scope,View:'students'});
+        renderAcademicManagement(data, message);
+        if (assigned.length) {
+          const form = panelEl.querySelector('[data-academic-student-membership-import]');
+          if (form) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = 'Download assigned admission numbers';
+            const byRow = new Map(rows.map(row => [row.CsvRow, row]));
+            button.onclick = () => downloadCsvFile('assigned-admission-numbers.csv',
+              [['CSV row','FirstName','Surname','ClassCode','StudentRef'], ...assigned.map(item => {
+                const row = byRow.get(Number(item.Row));
+                return [item.Row,row.FirstName,row.Surname,row.ClassCode,item.StudentRef];
+              })].map(row => row.map(csvCell).join(',')).join('\r\n'));
+            form.append(button);
+          }
+        }
+      }
     } catch (error) {
       setStatus(status, error.message || String(error), 'bad');
     } finally {
@@ -25499,7 +25754,7 @@ function bindStaffUserEvents() {
   });
 }
 
-function parseCsv(text) {
+function parseCsv(text, strict = false) {
   const rows = []; let row = []; let field = ''; let quoted = false;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
@@ -25514,6 +25769,7 @@ function parseCsv(text) {
   row.push(field); if (row.some((value) => clean(value))) rows.push(row);
   if (rows.length < 2) return [];
   const headers = rows[0].map((value) => clean(value).replace(/^\uFEFF/, ''));
+  if (strict && (quoted || headers.some(header => !header) || new Set(headers).size !== headers.length || rows.some(row => row.length !== headers.length))) throw new Error('Check the CSV headers, quoting and number of columns in each row.');
   return rows.slice(1).map((values) => Object.fromEntries(headers.map((header, index) => [header, clean(values[index])])));
 }
 

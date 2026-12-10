@@ -1022,6 +1022,10 @@ function profileFromForm() {
     ...senderProfile
   };
   if (settingsScopeField.value === 'branch') {
+    if (activeSettingsEdition === 'school') {
+      profile.ResultAddress = data.get('ResultAddress');
+      profile.ResultEmail = data.get('ResultEmail');
+    }
     profile.NameFormat = data.get('NameFormat');
     profile.PaystackSubaccountCode = data.get('PaystackSubaccountCode');
     if (activeSettingsEdition === 'school') profile.EntranceExamSubjects = data.get('EntranceExamSubjects');
@@ -1078,6 +1082,8 @@ function applyProfile(profile = {}, settingsAccess = null) {
   setField('schoolPhone', profile.SchoolPhone);
   setField('schoolSignatoryName', profile.SchoolSignatoryName);
   setField('schoolSignatoryTitle', profile.SchoolSignatoryTitle);
+  setField('branchResultAddress', profile.ResultAddress);
+  setField('branchResultEmail', profile.ResultEmail);
   setField('resultSignatoryName', profile.ResultSignatoryName);
   setField('resultSignatoryTitle', profile.ResultSignatoryTitle);
   setField('offerSignatoryName', profile.OfferSignatoryName);
@@ -1135,6 +1141,13 @@ function updateSettingsScopeUI(profile = {}) {
     if (activeSettingsAccess.branchId) settingsBranchField.value = activeSettingsAccess.branchId;
   }
   const branchMode = settingsScopeField.value === 'branch';
+  const signatureBox = document.getElementById('branchResultSignature');
+  signatureBox.hidden = !branchMode || activeSettingsEdition !== 'school';
+  const preview = document.getElementById('resultSignaturePreview');
+  preview.hidden = !profile.ResultSignaturePreview;
+  if (profile.ResultSignaturePreview) preview.src = profile.ResultSignaturePreview;
+  else preview.removeAttribute('src');
+  document.getElementById('resultSignatureFile').value = '';
   document.getElementById('branch-school-terminology').hidden = activeSettingsEdition !== 'school' || branchMode || scopeLocked;
   window.HomepageEditor.configure(profile, !branchMode && !scopeLocked && profile.OrganisationEdition === 'school',
     () => unlockedPassword);
@@ -1313,6 +1326,34 @@ function resizeLogo(file) {
     reader.readAsDataURL(file);
   });
 }
+
+async function changeResultSignature(remove) {
+  const branchId = settingsBranchField.value;
+  if (settingsScopeField.value !== 'branch' || !branchId) return;
+  try {
+    const file = document.getElementById('resultSignatureFile').files[0];
+    if (!remove && (!file || !['image/png','image/jpeg'].includes(file.type) || file.size > 262144)) throw new Error('Choose a PNG or JPEG signature up to 256 KB.');
+    const image = remove ? '' : await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('Could not read the signature file.'));
+      reader.readAsDataURL(file);
+    });
+    const response = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action:'saveResultSignature', password:unlockedPassword, SettingsScope:'branch', BranchId:branchId,
+        Image:image, Signer:document.getElementById('resultSignatoryName').value || document.getElementById('schoolSignatoryName').value})});
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.message || 'Could not save the branch signature.');
+    if (branchId !== settingsBranchField.value || settingsScopeField.value !== 'branch') return;
+    const preview = document.getElementById('resultSignaturePreview');
+    preview.hidden = !image;
+    if (image) preview.src = image; else preview.removeAttribute('src');
+    document.getElementById('resultSignatureFile').value = '';
+    setStatus(remove ? 'Branch result signature removed.' : 'Branch result signature saved.', 'ok');
+  } catch (error) { setStatus(error.message, 'bad'); }
+}
+document.getElementById('saveResultSignature').addEventListener('click', () => changeResultSignature(false));
+document.getElementById('removeResultSignature').addEventListener('click', () => changeResultSignature(true));
 
 setupForm.addEventListener('submit', async (event) => {
   event.preventDefault();

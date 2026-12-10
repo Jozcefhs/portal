@@ -79,6 +79,39 @@ try {
     await rail.locator('button[data-kind="partial"]').click();
     await page.waitForFunction(()=>window.day==='2026-12-03');
     assert.deepEqual(await page.evaluate(()=>[window.selectedTask,window.submits,...window.reads]),[['presence','mark'],0,'list','list','2026-12-03']);
+    await page.route('http://attendance.test/closure',route=>route.fulfill({body:'<main></main>',contentType:'text/html'}));
+    await page.goto('http://attendance.test/closure');
+    await page.evaluate(async()=>{
+      const {openAttendanceDays}=await import('/module.js');
+      let cutoff='';
+      openAttendanceDays({
+        classroom:'Grade 1 / A',rooms:[{id:'a',name:'Grade 1 / A',selected:true}],isCurrent:()=>true,hasDraft:()=>false,
+        load:async()=>({termStart:'2026-12-01',termEnd:'2026-12-11',asOf:'2026-12-09',cutoff,calendarConfigured:true,
+          pupilCount:1,days:[{date:'2026-12-04',marked:1}],upcoming:[],registerClosed:cutoff?['2026-12-07']:[],canManageClosure:true}),
+        closureRequest:async(save,payload)=>{
+          if(save){
+            if(payload.PreviewToken!=='reviewed'||!payload.Reason)throw Error('Invalid confirmation');
+            window.successfulRegisterActions=(window.successfulRegisterActions||0)+1;
+            return {closure:payload.Operation==='close'?payload.LastDay:''};
+          }
+          return {changed:true,token:'reviewed',summary:[{classroom:'Grade 1 / A',lastDay:payload.LastDay,missing:['2026-12-01'],
+            comparisons:[{student:'Pilot pupil',reference:'P1',status:'Published',before:75,after:100,attended:4,expected:4}]}]};
+        },saved:lastDay=>{cutoff=lastDay;}
+      });
+    });
+    for(const op of ['close','reopen']) {
+      await page.getByText('Close or reopen attendance register',{exact:true}).click();
+      await page.getByLabel('Action',{exact:true}).selectOption(op);
+      if(op==='close')await page.getByLabel('Last attendance day (inclusive)').fill('2026-12-04');
+      await page.getByRole('button',{name:'Preview attendance changes'}).click();
+      await page.getByRole('cell',{name:'100%',exact:true}).waitFor();
+      await page.getByRole('cell',{name:'75%',exact:true}).waitFor();
+      await page.getByText('Needs marking: 2026-12-01').waitFor();
+      await page.getByLabel('Reason',{exact:true}).fill('Term exams complete');
+      await page.getByRole('button',{name:op==='close'?'Confirm register closure':'Confirm reopening'}).click();
+      if(op==='close') await page.locator('.attendance-month-grid [data-kind=register-closed]').waitFor();
+    }
+    assert.equal(await page.evaluate(()=>window.successfulRegisterActions),2);
     await page.close();
     console.log('Passed attendance dialog and sidebar calendar, selecting a day, online retry and draft preservation at width',width);
   }

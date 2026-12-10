@@ -2,7 +2,7 @@ import { hasFullModuleAccess, modulePermissionRole } from './module-authority.js
 import { batchCommitDocuments, getDocument, getDocuments, queryCollectionPages, listCollection } from './firestore.js';
 import { commitWithReadChecks } from './firestore-checked-commit.js';
 import { handleCardRefundBatch } from './card-refund-batch.js';
-import { getAccountingChartRows } from './accounting-reference-cache.js';
+import { accountingSettingRows, getAccountingChartRows } from './accounting-reference-cache.js';
 import { validateRequisitionPosting } from './requisition-posting.js';
 import { assertRequisitionTransition, withApprovalRoute, requisitionPendingTransition, approvalFlowLabel, requisitionCapabilities, hasPrincipalApprovalGrant } from './requisition-workflow.js';
 import { assertFinanceRoleLimit } from './accounting-mutation-guards.js';
@@ -180,7 +180,7 @@ function balanceFor(vendor, previous = null) {
     ReservedCents: 0, PaidCents: 0, DirectSalesCents: 0, DirectChargeCents: 0, DirectChargePaidCents: 0 };
 }
 async function validateJournal(env, journal, edition, references = null) {
-  const [chart, periods] = references || await Promise.all([getAccountingChartRows(env, { fresh: true }), listCollection(env, 'accountingPeriods')]);
+  const [chart, periods] = references || await Promise.all([getAccountingChartRows(env, { fresh: true, branchId: journal.BranchId }), accountingSettingRows(env, 'accountingPeriods', journal.BranchId)]);
   journal.Lines = journal.Lines.map(line => ({ ...line, AccountCode: clean(line.AccountCode) }));
   validateRequisitionPosting(journal, chart, periods, edition);
   const debit = journal.Lines.reduce((sum, line) => sum + cents(line.Debit), 0);
@@ -332,7 +332,7 @@ async function bootstrap(env, user, scope) {
   const vendorIds = role(user) === 'Vendor User' ? [...ids] : null;
   const [balances, requests, settings, chart, suppliers] = await Promise.all([
     readVendorRows(env, VENDOR_COLLECTIONS.balances, scope, vendorIds), readVendorRequests(env, scope, vendorIds), settingsFor(env, scope),
-    (hasFullModuleAccess(user, 'vendorSettlements') || management.has(role(user))) ? getAccountingChartRows(env) : Promise.resolve([]),
+    (hasFullModuleAccess(user, 'vendorSettlements') || management.has(role(user))) ? getAccountingChartRows(env, { branchId: scope.BranchId }) : Promise.resolve([]),
     (hasFullModuleAccess(user, 'vendorSettlements') || management.has(role(user))) ? listBranchCollection(env, 'accountingVendors', scope.BranchId) : Promise.resolve([]) ]);
   return { ok: true, vendors: vendors.map(publicVendor), balances: balances.filter(row => visible(row, scope) && ids.has(row.VendorId)).map(row => ({ VendorId: row.VendorId,
     ...balanceView(row), DirectSales: amount(row.DirectSalesCents), DirectChargeDue: amount(row.DirectChargeCents - row.DirectChargePaidCents) })),
@@ -364,7 +364,7 @@ async function saveSettings(env, user, scope, body) {
     VendorReceivableAccount: id(body.VendorReceivableAccount ?? original?.VendorReceivableAccount ?? defaults.VendorReceivableAccount), BusinessTimezone: clean(body.BusinessTimezone || 'Africa/Lagos'),
     RuleHistory: history, UpdatedAt: timestamp, UpdatedBy: actor(user) };
   periodKey({ Cycle: 'Daily' }, timestamp, settings.BusinessTimezone);
-  const chart = accountingChartChoicesForEdition(await getAccountingChartRows(env, { fresh: true }), scope.OrganisationEdition);
+  const chart = accountingChartChoicesForEdition(await getAccountingChartRows(env, { fresh: true, branchId: scope.BranchId }), scope.OrganisationEdition);
   for (const [key, expected] of [['PayableAccount', 'Liability'], ['CommissionAccount', 'Revenue'], ['VendorReceivableAccount', 'Asset']]) {
     const account = chart.find(row => clean(row.Code || row.__id) === settings[key] && activeAccount(row));
     if (!account || account.Type !== expected || ['PayableAccount', 'CommissionAccount', 'VendorReceivableAccount'].filter(other => settings[other] === settings[key]).length !== 1)
@@ -581,7 +581,7 @@ async function decision(env, user, scope, body, options) {
   } else {
     transition = assertRequisitionTransition(request, user, next);
     if (hasPrincipalApprovalGrant(user)) {
-      assertFinanceRoleLimit(await listCollection(env, 'accountingApprovalLimits'), modulePermissionRole(user, 'vendorSettlements'), 'Vendor Payment Request', amount(request.AmountCents));
+      assertFinanceRoleLimit(await accountingSettingRows(env, 'accountingApprovalLimits', scope.BranchId), modulePermissionRole(user, 'vendorSettlements'), 'Vendor Payment Request', amount(request.AmountCents));
     }
     method = await authorize(env, user, body, options);
   }
@@ -635,7 +635,7 @@ async function pay(env, user, scope, body, options) {
   if (vendor.BankDetailsVersion !== request.BankDetailsVersion) fail('Vendor bank details changed after approval. Cancel the unpaid request and submit a new one for review.', 409);
   const previous = await scoped(env, VENDOR_COLLECTIONS.balances, request.VendorId, scope);
   if (balanceView(previous).NeedsReview || previous.ReservedCents < value) fail('The vendor balance or claim reservations require review before payment.', 409);
-  const account = id(body.PaymentAccount || '1020'), chart = await getAccountingChartRows(env, { fresh: true });
+  const account = id(body.PaymentAccount || '1020'), chart = await getAccountingChartRows(env, { fresh: true, branchId: scope.BranchId });
   const cash = chart.find(row => clean(row.Code || row.__id) === account && row.Active !== 'NO');
   if (!cash || cash.Type !== 'Asset' || !['1010', '1020', '1030'].includes(account)) fail('Choose an active cash, bank or clearing account.');
   const paymentId = `VPAY-${id(body.RequestId)}`, journal = { ...scope, JournalNo: `SYS-${paymentId}`, Date: date, Status: 'Posted',
@@ -773,7 +773,7 @@ async function historicalPreview(env, user, scope, body) {
     OffsetAccount: id(body.OffsetAccount), PayableAccount: settings.PayableAccount,
     EvidenceReference: clean(body.EvidenceReference), Notes: clean(body.Notes), Source: 'Reviewed historical opening' };
   if (!plan.EvidenceReference || !plan.Notes) fail('Give the reviewed statement evidence and an opening-balance explanation.');
-  const references = await Promise.all([getAccountingChartRows(env, { fresh: true }), listCollection(env, 'accountingPeriods')]);
+  const references = await Promise.all([getAccountingChartRows(env, { fresh: true, branchId: scope.BranchId }), accountingSettingRows(env, 'accountingPeriods', scope.BranchId)]);
   const chart = accountingChartChoicesForEdition(references[0], scope.OrganisationEdition);
   if (!chart.some(row => clean(row.Code || row.__id) === plan.PayableAccount && row.Type === 'Liability' && activeAccount(row)))
     fail(`Choose an active liability account for vendor payables in Organisation default. Saved account ${plan.PayableAccount || '(blank)'} is missing, inactive, the wrong type or unavailable in this edition. No opening was posted.`, 409);

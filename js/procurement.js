@@ -93,7 +93,7 @@
       busy = true;
       const controls = [...(form || root).querySelectorAll('button, input, select, textarea')].map(control => [control, control.disabled]);
       controls.forEach(([control]) => { control.disabled = true; });
-      if (progress) progress.textContent = action === 'previewitemimport' ? 'Checking every row against existing records…' : readOnlyAction ? 'Finding records…' : form?.dataset.savingMessage || 'Saving…';
+      if (progress) progress.textContent = action === 'previewitemimport' ? (form?.dataset.savingMessage || 'Checking every row against existing records…') : readOnlyAction ? 'Finding records…' : form?.dataset.savingMessage || 'Saving…';
       const controller = new AbortController();
       controllers.add(controller);
       const timer = setTimeout(() => controller.abort(), 45000);
@@ -609,7 +609,7 @@
       const mode = requestedTab === 'departments' ? 'department' : 'central';
       const scope = schoolSection || 'All';
       let importer;
-      try { importer = await (options.loadItemImport ? options.loadItemImport() : import('./procurement-item-import.js?v=opening-cost')); }
+      try { importer = await (options.loadItemImport ? options.loadItemImport() : import('./procurement-item-import.js?v=resumable-1000')); }
       catch { feedback('The CSV uploader could not be loaded. Refresh and try again.', true); return; }
       if (disposed || busy || tab !== requestedTab || !can('canManage') || scope !== (schoolSection || 'All')) return;
       const { PROCUREMENT_IMPORT_COLUMNS: columns, PROCUREMENT_IMPORT_LIMITS: limits, parseProcurementItemCsv, normalizeProcurementImportRow } = importer;
@@ -622,25 +622,31 @@
         <div class="procurement-actions procurement-full"><button type="button" class="secondary" data-proc-import-template>Download CSV template</button></div>
         <label class="procurement-full">Choose CSV file<input type="file" accept=".csv,text/csv" data-proc-import-file data-proc-import-source></label>
         <label class="procurement-full">CSV contents (paste or edit)<textarea rows="7" spellcheck="false" data-proc-import-csv data-proc-import-source aria-describedby="procurement-import-help"></textarea></label>
-        <p class="procurement-section-note procurement-full" id="procurement-import-help">Up to ${mode === 'central' ? limits.centralRows : limits.rows} items, ${Math.round(limits.bytes / 1024)} KB. Columns: ${esc(columns[mode].join(', '))}. ItemName and Unit are required. QuantityAvailable is the opening balance in the item’s stock unit; blank means 0. Use non-negative numbers with up to 3 decimal places. ${mode === 'department' ? 'Price is not required; an optional Price column from older files is still accepted (Inventory &amp; Sales inherits the central selling price when blank, or defaults to 0). Matching central items are reused; missing central catalogue entries are created at zero stock. Store departments require an ItemCode.' : 'OpeningUnitCost is the opening cost per stock unit. Blank costs keep existing values. SellingPrice is the price per stock unit, with up to two decimal places. Leave it blank to keep the saved price. Inventory &amp; Sales receives the central price when it confirms delivery. Choose “Update existing prices only” to reject unknown items.'} Vendor ownership and branch fields cannot be imported.</p>
+        <p class="procurement-section-note procurement-full" id="procurement-import-help">Up to ${limits.fileRows} items, ${Math.round(limits.bytes / 1024)} KB. Columns: ${esc(columns[mode].join(', '))}. ItemName and Unit are required. QuantityAvailable is the opening balance in the item’s stock unit; blank means 0. Use non-negative numbers with up to 3 decimal places. ${mode === 'department' ? 'Price is not required; an optional Price column from older files is still accepted (Inventory &amp; Sales inherits the central selling price when blank, or defaults to 0). Matching central items are reused; missing central catalogue entries are created at zero stock. Store departments require an ItemCode.' : 'OpeningUnitCost is the opening cost per stock unit. Blank costs keep existing values. SellingPrice is the price per stock unit, with up to two decimal places. Leave it blank to keep the saved price. Inventory &amp; Sales receives the central price when it confirms delivery. Choose “Update existing prices only” to reject unknown items.'} Vendor ownership and branch fields cannot be imported.</p>
         <div class="procurement-actions procurement-full"><button type="button" data-proc-import-preview>Preview and validate</button></div>
         <div class="procurement-full" data-proc-import-results aria-live="polite"></div>
         <label class="procurement-check procurement-full"><input type="checkbox" data-proc-import-confirm required disabled>I have reviewed the changes shown. Opening quantities apply only to new items.</label>`, async (_fields, currentForm) => {
         if (!prepared || !currentForm.querySelector('[data-proc-import-confirm]').checked) throw new Error('Preview the CSV and confirm the reviewed changes before importing.');
-        currentForm.dataset.savingMessage = `Saving ${prepared.count} validated item${prepared.count === 1 ? '' : 's'}…`;
-        const result = await call('importitems', prepared.payload, currentForm);
-        if (disposed || !currentForm.isConnected) return;
-        if (!result) {
-          if (currentForm.dataset.uncertain) {
-            currentForm.querySelectorAll('[data-proc-import-source]').forEach(control => { control.disabled = true; });
-            if (currentForm.elements.Department) currentForm.elements.Department.disabled = true;
-            currentForm.querySelector('[data-proc-import-preview]').disabled = true;
-            currentForm.querySelector('button[type="submit"]').textContent = 'Retry unchanged upload';
-          } else invalidate(false);
-          return;
+        while (prepared.next < prepared.batches.length) {
+          const batch = prepared.batches[prepared.next];
+          currentForm.dataset.savingMessage = 'Saving batch ' + (prepared.next + 1) + ' of ' + prepared.batches.length + '…';
+          const result = await call('importitems', batch, currentForm);
+          if (disposed || !currentForm.isConnected) return;
+          if (!result) {
+            const detail = progress.textContent;
+            if (currentForm.dataset.uncertain) {
+              currentForm.querySelectorAll('[data-proc-import-source]').forEach(control => { control.disabled = true; });
+              if (currentForm.elements.Department) currentForm.elements.Department.disabled = true;
+              preview.disabled = true;
+              submit.textContent = 'Resume import';
+            } else invalidate(false);
+            progress.textContent = detail + ' Confirmed batches are saved. Resume here or preview the same CSV again.';
+            return;
+          }
+          prepared.next++;
         }
         dialog?.close(); dialog?.remove(); dialog = null;
-        notice = result.message || 'Batch upload completed as previewed. Existing balances were preserved.';
+        notice = 'Import complete. ' + prepared.count + ' reviewed changes saved.';
         await reload();
       }, createLabel);
       if (!form) return;
@@ -696,10 +702,39 @@
             progress.textContent = 'Correct the listed rows, then preview again. Nothing has been saved.'; return;
           }
           const payload = { ImportMode: mode, Rows: rows, ...(form.elements.PricesOnly?.checked ? { PricesOnly: true } : {}), ...(mode === 'department' ? { Department: form.elements.Department.value, SchoolSection: scope } : {}) };
-          // Preview is a read-only API request. Keep confirmation disabled during it.
-          const result = await call('previewitemimport', payload, form);
-          if (disposed || !form.isConnected) return;
-          if (!result) { if (!progress.textContent) progress.textContent = 'The preview could not be checked. Nothing was uploaded; try Preview and validate again.'; return; }
+          const result = {rows:[], summary:{}}, batches = [], uniqueRows = [], seen = new Map();
+          const store = ['bookstore','uniformStore','organizationStore'].includes(payload.Department);
+          const destinationKeys = new Map();
+          for (const row of rows) {
+            const normalized = normalizeProcurementImportRow(row, mode).row;
+            const key = importer.procurementImportKey;
+            const id = JSON.stringify([key(normalized.ItemCode || normalized.ItemName), key(normalized.Unit)]);
+            const comparable = JSON.stringify({...normalized, RowNumber:0});
+            if (seen.has(id)) {
+              if (seen.get(id).value !== comparable) throw new Error('Row ' + row.RowNumber + ' conflicts with row ' + seen.get(id).row + '.');
+              result.rows.push({...row, status:'skip', message:'Duplicate of row ' + seen.get(id).row});
+              result.summary.skipped = (result.summary.skipped || 0) + 1;
+              continue;
+            }
+            if (mode === 'department') {
+              const destination = key(store ? row.ItemCode : row.ItemName);
+              if (destinationKeys.has(destination)) throw new Error('Rows ' + destinationKeys.get(destination) + ' and ' + row.RowNumber + ' target the same department item.');
+              destinationKeys.set(destination,row.RowNumber);
+            }
+            seen.set(id,{value:comparable,row:row.RowNumber});
+            uniqueRows.push(row);
+          }
+          const size = mode === 'central' ? 20 : 5;
+          for (let offset = 0; offset < uniqueRows.length; offset += size) {
+            const batch = {...payload, Rows:uniqueRows.slice(offset,offset + size)};
+            form.dataset.savingMessage = 'Checking items ' + (offset + 1) + '–' + (offset + batch.Rows.length) + ' of ' + uniqueRows.length + '…';
+            const checked = await call('previewitemimport', batch, form);
+            if (disposed || !form.isConnected || !checked) return;
+            result.rows.push(...checked.rows);
+            for (const [key,value] of Object.entries(checked.summary)) result.summary[key] = (result.summary[key] || 0) + value;
+            if (checked.canImport && checked.summary.ready > 0) batches.push({...batch, PreviewFingerprint:checked.PreviewFingerprint});
+          }
+          result.rows.sort((left,right) => left.RowNumber - right.RowNumber);
           const summary = result.summary || {};
           const byRow = new Map(rows.map(row => [Number(row.RowNumber), row]));
           const priceColumn = mode === 'central' ? 'SellingPrice' : 'Price';
@@ -709,8 +744,8 @@
             const raw = byRow.get(Number(row.RowNumber)) || {};
             return `<tr><td class="procurement-number">${esc(row.RowNumber)}</td><td><strong>${esc(row.ItemName)}</strong><small>${esc(row.ItemCode || 'No code')} · ${esc(row.Unit)}</small></td><td class="procurement-number">${number(raw.ReorderLevel)}</td><td class="procurement-number">${number(row.centralAction === 'price' ? 0 : row.QuantityAvailable ?? raw.QuantityAvailable)}</td>${showPrice ? `<td class="procurement-number">${row.centralAction === 'price' ? (row.PreviousSellingPrice == null ? 'Unset' : money(row.PreviousSellingPrice)) + ' → ' : ''}${clean(raw[priceColumn]) ? money(raw[priceColumn]) : '—'}</td>` : ''}${mode === 'central' ? '<td>' + (clean(raw.OpeningUnitCost) ? money(raw.OpeningUnitCost) : '—') + '</td>' : ''}<td><span class="procurement-state">${esc(row.status)}</span>${row.message ? `<small>${esc(row.message)}</small>` : ''}${(row.errors || []).map(error => `<small class="procurement-import-error">${esc(error)}</small>`).join('')}</td></tr>`;
           }, 'No item rows to import.');
-          if (result.canImport && Number(summary.ready) > 0 && !Number(summary.errors) && clean(result.PreviewFingerprint)) {
-            prepared = { count: summary.ready, payload: { ...payload, PreviewFingerprint: result.PreviewFingerprint } };
+          if (batches.length && !Number(summary.errors)) {
+            prepared = { count: summary.ready, batches, next:0 };
             confirm.disabled = false; submit.disabled = false;
             progress.textContent = 'Review the preview and tick the confirmation to apply the changes. Existing stock quantities will not change.';
           } else progress.textContent = Number(summary.errors) ? 'Correct all errors and preview again. Nothing has been saved.' : 'All rows already exist or were skipped. There are no new items to upload.';

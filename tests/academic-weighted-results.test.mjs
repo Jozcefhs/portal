@@ -68,6 +68,7 @@ test('mid-term saved scaled weights and custom names are honoured without applyi
 
 test('only server-authorised recorded CBT corrections bypass source-mode restrictions', () => {
   const previous = subject(), next = normalizeAcademicComponentScores([{ ComponentId: 'ca1', RawScore: 90 }], scheme, { existing: previous.ComponentScores, partial: true });
+  previous.CbtScoreSources = [{CellId:'ca1', SourceTestId:'ca1-test', AttemptId:'attempt'}];
   assert.throws(() => academicManualScoreCorrection(scheme, previous, next), { code: 'ACADEMIC_SCORE_SOURCE_FORBIDDEN' });
   assert.throws(() => academicManualScoreCorrection(scheme, previous, next, { ScoreEditingReactivated: true }), { code: 'ACADEMIC_SCORE_SOURCE_FORBIDDEN' });
   const unlock = { ScoreEditingReactivated: true, ScoreEditingReactivationReason: 'Verified marking correction', ScoreEditingReactivatedByUsername: 'principal' };
@@ -82,6 +83,8 @@ test('only server-authorised recorded CBT corrections bypass source-mode restric
 
 test('split objective CBT corrections retain theory marks and external CBT corrections are audited too', () => {
   const previous = subject(), unlock = { ScoreEditingReactivated: true, ScoreEditingReactivationReason: 'Approved correction' };
+  previous.CbtScoreSources = [{CellId:'ca2:objective', SourceTestId:'test', AttemptId:'attempt'},
+    {CellId:'exam',SourceType:'ExternalCBT',SyncId:'import'}];
   const next = normalizeAcademicComponentScores([{ ComponentId: 'ca2', Parts: [{ PartId: 'objective', RawScore: 45 }] },
     { ComponentId: 'exam', RawScore: 82 }], scheme, { existing: previous.ComponentScores, partial: true });
   for (const cell of ['ca2:objective', 'exam']) {

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { registerLastDay } from '../functions/lib/academic-school-calendar.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from './helpers/module-policy-vm.mjs';
@@ -31,7 +32,7 @@ const conflict = () => Object.assign(new Error('Concurrent update'), { status: 4
 
 function managementHarness(records = {}) {
   const context = {
-    ...management, ...scorebook, ...timetable, ...attendanceIdentity, ...cbtRetention, ...studentRoster, scopedCollectionPath, academicCarriedScoreSnapshot, academicResultWithWeightedComponents, academicResultWithSubjectLabels, TextEncoder, TextDecoder, crypto: webcrypto,
+    registerLastDay, ...management, ...scorebook, ...timetable, ...attendanceIdentity, ...cbtRetention, ...studentRoster, scopedCollectionPath, academicCarriedScoreSnapshot, academicResultWithWeightedComponents, academicResultWithSubjectLabels, TextEncoder, TextDecoder, crypto: webcrypto,
     getSchoolStructure: async () => ({ ActiveBranchId: 'main', Branches: [{ Id: 'main' }], Sections: ['primary', 'secondary'] }),
     enforceActorBranch: (_actor, branch) => branch, safeScopeId,
     queryCollection: async (_env, collection) => structuredClone(records[collection] || []),

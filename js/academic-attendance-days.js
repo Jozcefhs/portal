@@ -8,7 +8,11 @@ function renderTermCalendar(panel, data, selectDate, hasDraft) {
   let month = current < first ? first : current > last ? last : current;
   const marks = new Map(data.days.map(day => [day.date, day]));
   const upcoming = new Set(data.upcoming);
+  const closed = new Set(data.registerClosed || []);
   panel.innerHTML = '<h3>Term calendar</h3><div class="attendance-month-nav"><button type="button" aria-label="Previous month">‹</button><strong aria-live="polite"></strong><button type="button" aria-label="Next month">›</button></div><div class="attendance-month-grid"></div><p class="attendance-calendar-key"><span data-kind="synced">✓ Synced</span><span data-kind="needed">○ Needs marking</span><span data-kind="partial">◐ Partly marked</span><span data-kind="upcoming">· Upcoming</span></p>';
+  if (closed.size) {
+    const label=document.createElement('span');label.dataset.kind='register-closed';label.textContent='Register closed';panel.querySelector('.attendance-calendar-key').append(label);
+  }
   const [previous, next] = panel.querySelectorAll('button');
   const grid = panel.querySelector('.attendance-month-grid');
   function draw() {
@@ -24,7 +28,7 @@ function renderTermCalendar(panel, data, selectDate, hasDraft) {
       const key = date.toISOString().slice(0, 10);
       const day = marks.get(key);
       const kind = day && data.pupilCount ? (day.marked >= data.pupilCount ? 'synced' : day.marked ? 'partial' : 'needed')
-        : upcoming.has(key) ? 'upcoming' : 'closed';
+        : closed.has(key) ? 'register-closed' : upcoming.has(key) ? 'upcoming' : 'closed';
       const interactive = Boolean(day && data.pupilCount);
       const cell = document.createElement(interactive ? 'button' : 'span');
       if (interactive) {
@@ -32,7 +36,7 @@ function renderTermCalendar(panel, data, selectDate, hasDraft) {
         cell.onclick = () => selectDate(day, cell);
       }
       const info = interactive ? day.marked + ' of ' + data.pupilCount + ' marked online'
-        : kind === 'upcoming' ? 'Upcoming school day' : day ? 'No pupils on roster' : 'Outside school days';
+        : kind === 'register-closed' ? 'Register closed' : kind === 'upcoming' ? 'Upcoming school day' : day ? 'No pupils on roster' : 'Outside school days';
       cell.title = dateLabel.format(date) + ' · ' + info + (interactive && hasDraft(key) ? ' · Draft on this device' : '');
       cell.setAttribute('aria-label', cell.title);
       cell.dataset.kind = kind;
@@ -101,7 +105,74 @@ export function bindAttendanceSidebar(menu, options, workspace, scope, showRegis
   details.open = window.matchMedia('(min-width: 701px)').matches;
 }
 
-export function openAttendanceDays({ classroom, load, hasDraft, openDate, isCurrent }) {
+function registerControls(parent, options, data, refresh) {
+  if (!data.canManageClosure || !options.closureRequest) return;
+  const details = document.createElement('details');
+  details.className = 'attendance-register-controls';
+  details.innerHTML = '<summary>Close or reopen attendance register</summary><label>Action<select data-op aria-label="Action"><option value="close">Close attendance register</option><option value="reopen">Reopen attendance register</option><option value="review">Preview current attendance</option></select></label><label>Apply to<select data-scope aria-label="Apply to"><option value="rooms">Selected classes and arms</option><option value="all">All classes in this branch and section</option></select></label><fieldset><legend>Classrooms</legend></fieldset><label>Last attendance day (inclusive)<input type="date" data-date></label><label>Reason<input data-reason maxlength="500"></label><button type="button" data-preview>Preview attendance changes</button><p role="status"></p><div data-report></div><button type="button" data-save hidden></button>';
+  parent.append(details);
+  const el = key => details.querySelector('[data-'+key+']');
+  const action = el('op'), scope = el('scope'), date = el('date'), reason = el('reason');
+  const field = details.querySelector('fieldset'), report = el('report'), msg = details.querySelector('[role=status]');
+  date.min = data.termStart; date.max = data.termEnd < data.asOf ? data.termEnd : data.asOf;
+  date.value = data.cutoff || date.max;
+  for (const room of options.rooms) {
+    const label = document.createElement('label'), checkbox = document.createElement('input');
+    checkbox.type = 'checkbox'; checkbox.value = room.id; checkbox.checked = room.selected;
+    label.append(checkbox, document.createTextNode(room.name)); field.append(label);
+  }
+  let token = '';
+  const reset = () => {
+    token = ''; report.replaceChildren(); el('save').hidden = true; msg.textContent = '';
+    field.hidden = scope.value === 'all'; date.parentElement.hidden = action.value !== 'close';
+    reason.parentElement.hidden = action.value === 'review';
+  };
+  details.addEventListener('change',event=>{if(event.target !== reason)reset();});
+  reset();
+  async function run(save) {
+    const entire = scope.value === 'all', armIds = [...field.querySelectorAll('input:checked')].map(x=>x.value);
+    if (!entire && !armIds.length) {msg.textContent = 'Select at least one classroom.'; return;}
+    if (action.value === 'close' && (!date.value || !date.reportValidity())) return;
+    if (save && !reason.value.trim()) {msg.textContent = 'Enter a reason before confirming.';reason.focus();return;}
+    if (!options.isCurrent()) return;
+    details.inert = true;
+    msg.textContent = save ? 'Saving register…' : 'Comparing attendance…';
+    try {
+      const result = await options.closureRequest(save,{Operation:action.value, AllClassrooms:entire, ArmIds:armIds,
+        LastDay:date.value, Reason:reason.value.trim(), PreviewToken:token});
+      if (!options.isCurrent() || !details.isConnected) return;
+      if (save) {options.saved(result.closure); await refresh();return;}
+      token = result.token;
+      report.replaceChildren();
+      for (const room of result.summary) {
+        const section = document.createElement('details'), title = document.createElement('summary');
+        title.textContent = room.classroom + ' · ' + (room.lastDay ? 'Last day '+room.lastDay : 'Open') + ' · '+room.missing.length+' days need marking';
+        section.append(title); section.open = result.summary.length === 1;
+        if (room.missing.length) {
+          const missing=document.createElement('p'); missing.textContent='Needs marking: '+room.missing.join(', ');section.append(missing);
+        }
+        const table = document.createElement('table');
+        const header = table.createTHead().insertRow();
+        for(const name of ['Pupil','Report','Status','Saved attendance','Revised attendance','Days attended / expected']){
+          const th=document.createElement('th'); th.textContent=name; header.append(th);
+        }
+        const body=table.createTBody();
+        for(const row of room.comparisons) {
+          const tr=body.insertRow();
+          for(const value of [row.student===row.reference ? row.reference : row.student+' · '+row.reference,row.type||'—',row.status||'No result',row.before==null?'—':row.before+'%',row.after+'%',row.attended+' / '+row.expected]) tr.insertCell().textContent=value;
+        }
+        section.append(table);report.append(section);
+      }
+      msg.textContent = 'Saved results keep their current attendance until recalculated. Reopen reviewed or approved results first. Published results require withdrawal and reapproval.';
+      const saveButton=el('save'); saveButton.hidden = !result.changed; saveButton.textContent = action.value==='close'?'Confirm register closure':'Confirm reopening';
+    } catch (error) {token='';el('save').hidden=true;msg.textContent=error.message || 'Could not complete the register action.';}
+    finally {details.inert=false;}
+  }
+  el('preview').onclick=()=>run(false); el('save').onclick=()=>run(true);
+}
+
+export function openAttendanceDays(options) {
+  const {classroom,load,hasDraft,openDate,isCurrent}=options;
   const dialog = document.createElement('dialog');
   dialog.className = 'academic-test-review-dialog academic-attendance-days';
   dialog.setAttribute('aria-labelledby', 'attendance-days-title');
@@ -113,7 +184,7 @@ export function openAttendanceDays({ classroom, load, hasDraft, openDate, isCurr
   const body = dialog.querySelector('.attendance-days-body');
   const controller = new AbortController();
   dialog.querySelector('[data-close]').onclick = () => dialog.close();
-  dialog.addEventListener('close', () => { controller.abort(); dialog.remove(); }, { once:true });
+  dialog.addEventListener('close', () => { controller.abort(); dialog.remove(); options.afterClose?.(); }, { once:true });
   document.body.append(dialog);
   dialog.showModal();
 
@@ -153,7 +224,7 @@ export function openAttendanceDays({ classroom, load, hasDraft, openDate, isCurr
     }
     const needs = data.days.filter(day => day.marked < data.pupilCount);
     const synced = data.days.filter(day => day.marked >= data.pupilCount);
-    message.textContent = 'Daily marks are checked online against the current classroom roster.' +
+    message.textContent = (data.cutoff ? 'Register closed after '+data.cutoff+'. ' : '') + 'Daily marks are checked online against the current classroom roster.' +
       (data.calendarConfigured ? '' : ' This term uses the default Monday to Friday calendar.');
     for (const [label, group, showPending] of [['Needs marking', needs, true], ['Synced online', synced, false]]) {
       const control = button(filters, label + ' (' + group.length + ')', () => { pending = showPending; show(); filters.children[showPending ? 0 : 1].focus(); });
@@ -180,7 +251,11 @@ export function openAttendanceDays({ classroom, load, hasDraft, openDate, isCurr
     message.textContent = 'Checking the online register…';
     try {
       data = await load(controller.signal);
-      if (current()) { renderTermCalendar(dialog.querySelector('aside'), data, selectDate, hasDraft); show(); }
+      if (current()) {
+        dialog.querySelector('.attendance-register-controls')?.remove();
+        registerControls(dialog,options,data,refresh);
+        renderTermCalendar(dialog.querySelector('aside'), data, selectDate, hasDraft); show();
+      }
     } catch (error) {
       if (!current()) return;
       message.textContent = error.message || 'Could not check the online register.';

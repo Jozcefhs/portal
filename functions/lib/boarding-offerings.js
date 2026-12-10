@@ -1,6 +1,6 @@
 import { modulePermissionRole } from './module-authority.js';
 import { batchCommitDocuments, getDocument, listCollectionForReport, queryCollectionPages } from './firestore.js';
-import { getAccountingChartRows } from './accounting-reference-cache.js';
+import { accountingSettingRows, getAccountingChartRows } from './accounting-reference-cache.js';
 import { validateRequisitionPosting } from './requisition-posting.js';
 import { canonicalSchoolBranchId, schoolCollectionPaths, schoolSectionFor } from './school-scope.js';
 import { selectStudentBillingProfiles, studentBillingIdentity, studentProfileValue } from './student-billing-profile.js';
@@ -140,8 +140,8 @@ export function offeringAccountChoices(chart) {
   return { payable: active.filter(row => clean(row.Code) !== '2200' && lower(row.Type) === 'liability' && lower(row.Group) === 'payables'),
     payment: active.filter(row => lower(row.Type) === 'asset' && lower(row.Group) === 'cash and bank') };
 }
-async function references(env, io) {
-  const [chart, periods] = await Promise.all([io.chart(env, { fresh: true }), io.list(env, 'accountingPeriods')]);
+async function references(env, io, branchId) {
+  const [chart, periods] = await Promise.all([io.chart(env, { fresh: true, branchId }), accountingSettingRows(env, 'accountingPeriods', branchId, undefined, io.list)]);
   return { chart, periods, ...offeringAccountChoices(chart) };
 }
 function journal(service, id, value, date, user, paymentAccount = '') {
@@ -179,7 +179,7 @@ async function walletCheck(env, student, amountCents, pin, io) {
   return { account, balance, errors };
 }
 async function preview(env, user, scope, body, io) {
-  const input = planInput(body), [students, refs] = await Promise.all([selectedStudents(env, scope, body.Rows, io), references(env, io)]);
+  const input = planInput(body), [students, refs] = await Promise.all([selectedStudents(env, scope, body.Rows, io), references(env, io, scope.BranchId)]);
   if (!refs.payable.some(row => clean(row.Code) === input.PayableAccount)) fail('Choose an active Payables liability account for money owed to the church. Do not use a revenue account.');
   const byKey = new Map(students.map(row => [studentKey(row), row]));
   const pins = new Map(body.Rows.map(row => [clean(row.StudentKey), row.Pin]));
@@ -257,7 +257,7 @@ export async function handleBoardingOfferings(env, user, body, dependencies = {}
     // school-wide wallet scan in one Worker request; each posting batch always
     // reloads its wallets, restrictions and balances before the atomic debit.
     await verifyPreviews(env, user, scope, input, body.PreviewTokens);
-    const [students, refs] = await Promise.all([roster(env, scope, io), references(env, io)]);
+    const [students, refs] = await Promise.all([roster(env, scope, io), references(env, io, scope.BranchId)]);
     if (!refs.payable.some(row => clean(row.Code) === input.PayableAccount)) fail('Choose an active church payable account.');
     const byKey = new Map(students.map(row => [studentKey(row), row]));
     const rows = input.Rows.map(row => {
@@ -282,7 +282,7 @@ export async function handleBoardingOfferings(env, user, body, dependencies = {}
     if (offset < service.PostedCount) return { ok: true, replayed: true, Service: publicService(service), message: 'This batch was already recorded. No duplicate deductions were made.' };
     if (offset !== service.PostedCount) fail('Reload the service before posting the next batch.', 409);
     if (service.PostedCount === service.Rows.length) return { ok: true, Service: publicService(service), message: 'All offering deductions are already recorded.' };
-    const refs = await references(env, io);
+    const refs = await references(env, io, scope.BranchId);
     if (!refs.payable.some(row => clean(row.Code) === service.PayableAccount)) fail('The church payable account is no longer active. Ask Accounts to review it.', 409);
     const pins = new Map((Array.isArray(body.Rows) ? body.Rows : []).map(row => [clean(row.StudentKey), row.Pin]));
     const batch = service.Rows.slice(offset, offset + OFFERING_BATCH_SIZE), timestamp = new Date().toISOString();
@@ -324,7 +324,7 @@ export async function handleBoardingOfferings(env, user, body, dependencies = {}
     return { ok: true, replayed: true, Service: publicService(service), message: 'This remittance was already recorded. No bank transfer was initiated.' };
   }
   if (amountCents > service.CollectedCents - service.RemittedCents) fail('The remittance exceeds the collected, unremitted offering balance.');
-  const refs = await references(env, io);
+  const refs = await references(env, io, scope.BranchId);
   if (!refs.payment.some(row => clean(row.Code) === paymentAccount)) fail('Select an active cash or bank account for the remittance.');
   const j = journal(service, `SYS-REMIT-${operationId}`, amountCents, date, user, paymentAccount);
   validateJournal(j, refs);

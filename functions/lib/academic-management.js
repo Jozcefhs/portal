@@ -1,3 +1,4 @@
+import { loadResultLetterhead } from './academic-result-letterhead.js';
 import { hasFullModuleAccess, modulePermissionRole } from './module-authority.js';
 import { academicTradeRequired, academicCurriculumSettingId } from './academic-curriculum-settings.js';
 import { staffAccountVisibleInBranch } from './staff-branch-access.js';
@@ -16,14 +17,14 @@ import { buildAcademicClassScoreRegister } from './academic-class-score-register
 import { activeAcademicStudentRoster, academicRosterWithStudentStatuses } from './academic-student-status-roster.js';
 import { academicTeacherScoreClassrooms, loadAcademicClassroomScoreRegister } from './academic-classroom-score-register.js';
 import { commitAcademicOfferingSetup } from './academic-compulsory-subjects.js';
-import { loadAcademicAuditLog } from './academic-audit-log.js';
+import { loadAcademicAuditLog, scoreCorrectionHistory } from './academic-audit-log.js';
 import { loadAcademicReviewArmSummary } from './academic-review-arm-summary.js';
 import { academicDuplicateScoreResolution } from './academic-duplicate-score-resolution.js';
 import { loadAcademicResultsReadiness } from './academic-results-readiness.js';
 import { planAcademicResultBatch } from './academic-result-batch.js';
 import { commitAcademicResultBatch } from './academic-result-batch-commit.js';
 import { handleDiary } from './academic-diary.js';
-import { listActiveSubmissionDeadlines, SUBMISSION_TYPES, commitAcademicSubmission, submissionSettings, submissionPaymentAction, scorebookButtonCharge } from './academic-submissions.js';
+import { listActiveSubmissionDeadlines, SUBMISSION_TYPES, commitAcademicSubmission, submissionSettings, submissionPaymentAction, scorebookButtonCharge, scorePardonAction } from './academic-submissions.js';
 import { checkClassroomRemovals } from './academic-classroom-removal.js';
 import { appendAcademicPlacementGuards, academicPlacementGuardWrites } from './academic-placement-guards.js';
 import { studentProfileAuditWrite } from './student-profile-audit.js';
@@ -36,7 +37,7 @@ import { readBranchClassCatalogueRevision, branchClassCatalogueRevisionWrite, br
 import { assertStudentCanHaveActiveMembership, studentStatusChanged } from './student-academic-status.js';
 import { staffRecordMatchesEdition } from './records-desk.js';
 import { createNotification } from './notifications.js';
-import { classroomAttendanceDays, normalizeSchoolCalendar, schoolCalendarDayIsOpen, schoolCalendarSummary } from './academic-school-calendar.js';
+import { dailyAttendanceBasis, registerLastDay, schoolCalendarDate, classroomAttendanceDays, normalizeSchoolCalendar, schoolCalendarDayIsOpen, schoolCalendarSummary } from './academic-school-calendar.js';
 import {academicComponentReviews, academicComponentReviewTransition} from './academic-component-review.js';
 import {
   advanceAcademicTimetableGeneration, buildAcademicGenerationProblem,
@@ -87,6 +88,7 @@ import {
   validateAcademicScoreImport
 } from './academic-scorebook.js';
 import {
+  attendanceForStudent,
   ACADEMIC_TERM_RESULT_STATUSES,
   academicTermResultTransition,
   academicResultMembership,
@@ -496,12 +498,13 @@ export const ACADEMIC_RECORD_STATUSES = Object.freeze(['Active', 'Inactive', 'Ar
 export const ACADEMIC_MEMBERSHIP_STATUSES = Object.freeze(['Active', 'Inactive', 'Withdrawn', 'Archived']);
 export const ACADEMIC_SUBJECT_ROLES = Object.freeze(['Core', 'Trade', 'Optional']);
 export const ACADEMIC_SENIOR_CHOICE_ROLES = Object.freeze(['Trade', 'Optional']);
+const ACADEMIC_IMPORT_PROFILE_FIELDS = ['Gender', 'DateOfBirth', 'Nationality', 'StateOfOrigin', 'LGA', 'Religion', 'NIN', 'PreviousSchool', 'StudentType', 'BillingCategory', 'EnrollmentCategory', 'AcademicProgress', 'ParentName', 'ParentPhone', 'ParentEmail', 'FatherName', 'FatherPhone', 'FatherEmail', 'FatherOccupation', 'FatherOfficeAddress', 'MotherName', 'MotherPhone', 'MotherEmail', 'MotherOccupation', 'MotherOfficeAddress', 'GuardianName', 'GuardianPhone', 'GuardianEmail', 'LivingWith', 'ResidentialAddress', 'CityArea', 'StateOfResidence', 'BloodGroup', 'Genotype', 'MedicalCondition', 'EmergencyContactName', 'EmergencyContactPhone', 'ProfileCompletionStatus'];
 export const ACADEMIC_STUDENT_IMPORT_COLUMNS = Object.freeze([
   'StudentRef', 'FirstName', 'Surname', 'MiddleName', 'ClassCode', 'ArmCode', 'CoreSubjectCodes',
-  'TradeSubjectCodes', 'OptionalSubjectCodes', 'Reason'
+  'TradeSubjectCodes', 'OptionalSubjectCodes', 'Reason', ...ACADEMIC_IMPORT_PROFILE_FIELDS
 ]);
 export const ACADEMIC_STUDENT_IMPORT_REQUIRED_COLUMNS = Object.freeze([
-  'StudentRef', 'FirstName', 'Surname', 'ClassCode'
+  'FirstName', 'Surname', 'ClassCode'
 ]);
 export const ACADEMIC_STUDENT_MOVEMENT_TYPES = Object.freeze([
   'Allocation', 'Class Transfer', 'Arm Transfer', 'Department Change', 'Subject Change', 'Withdrawal', 'Reinstatement'
@@ -684,11 +687,17 @@ export function academicManagementCapabilities(user = {}) {
   const school = isSchoolEdition(user);
   const academicsDepartmentUser = !hasFullModuleAccess(user, 'academics') && isAcademicsDepartmentUser(user);
   const enabled = school && (allowed.has('academics') || academicsDepartmentUser);
+  const accountRole = lower(user.assignedRole || user.AssignedRole || user.role || user.Role || user.UserRole);
+  const profileAdmin = ['admin','super admin'].includes(accountRole) && allowed.has('students');
+  const assignedProfiles = accountRole === 'teacher' || isAcademicsDepartmentUser(user);
   return {
     enabled,
     fullAcademicAccess: enabled && clean(user.assignedRole || user.role || user.Role) === 'ICT' && user[ACADEMIC_WEB_ACTOR] === true,
     canManageStructure: enabled && STRUCTURE_MANAGERS.has(role),
     canManageAllocations: enabled && ALLOCATION_MANAGERS.has(role),
+    canDownloadClassProfiles: enabled && (assignedProfiles || profileAdmin || (ALLOCATION_MANAGERS.has(role) && allowed.has('students'))),
+    canDownloadAllArmProfiles: enabled && profileAdmin,
+    classProfilesAssignedOnly: enabled && assignedProfiles,
     canAllocateClassStudents: enabled && (ALLOCATION_MANAGERS.has(role)
       || (user[ACADEMIC_WEB_ACTOR] === true && (role === 'Teacher' || academicsDepartmentUser))),
     canConfigureClassStudentSubjects: enabled && (ALLOCATION_MANAGERS.has(role) || role === 'Teacher' || academicsDepartmentUser),
@@ -1265,6 +1274,7 @@ export function academicWorkspaceRecordFilters(key, branchId, scope = {}) {
   if (!fields.length) return null;
   return [{ field: 'BranchId', op: '==', value: branchId },
     ...fields.filter(field => clean(scope[field])).map(field => ({ field, op: '==', value: clean(scope[field]) })),
+    ...(key === 'studentAttendance' && scope.DailyTeacherArm ? [{field:'ArmId',op:'==',value:scope.DailyTeacherArm},{field:'Mode',op:'==',value:'Daily'}] : []),
     ...(['scoreSheets','studentScores'].includes(key) && clean(scope.SubjectId) ? [{field:'SubjectId',op:'==',value:clean(scope.SubjectId)}] : [])];
 }
 
@@ -1480,6 +1490,7 @@ export function importedAcademicStudentProfile(row, scope, schoolClass, arm, ses
     EnrollmentCategory: 'Returning',
     Status: 'Active',
     ProfileCompletionStatus: 'Needs completion',
+    ...academicImportProfileFields(row),
     ParentOnboardingStatus: 'PendingProfile',
     ImportedAt: timestamp,
     ImportedBy: actorName(user),
@@ -2070,7 +2081,7 @@ async function loadPeople(env, user, scope, options = {}) {
     includeStudents ? listSchoolCollection(env, 'students', {
       branchId: scope.branchId,
       schoolSectionAccess: scope.section || user.schoolSectionAccess || 'All'
-    }) : Promise.resolve([])
+    }, options.studentFields) : Promise.resolve([])
   ]);
   return {
     staff: staff.filter((row) => staffRecordMatchesEdition(row, { ...user, edition: 'school' })
@@ -2152,12 +2163,18 @@ function displayStaff(rows = []) {
   })).sort((a, b) => a.DisplayName.localeCompare(b.DisplayName));
 }
 
+function academicPupilName(row, reference) {
+  const parts = [row.FirstName || row.firstName, row.MiddleName || row.middleName, row.Surname || row.surname || row.LastName || row.lastName]
+    .map(clean).filter(Boolean).join(' ');
+  return [row.DisplayName, row.ApplicantName, row.StudentName, row.FullName, parts].map(clean)
+    .find(name => name && lower(name) !== lower(reference)) || reference;
+}
+
 function displayStudents(rows = [], classes = []) {
   return rows.map((row) => ({
     StudentRef: studentReference(row),
     Status: clean(row.Status || row.status), BranchId: clean(row.BranchId || 'main'),
-    StudentName: clean(row.DisplayName || row.ApplicantName || row.StudentName || row.FullName
-      || [row.FirstName, row.MiddleName, row.Surname || row.LastName].map(clean).filter(Boolean).join(' ') || studentReference(row)),
+    StudentName: academicPupilName(row,studentReference(row)),
     AcademicClassId: academicStudentClassId(row, classes),
     AcademicArmId: clean(row.AcademicArmId), AcademicDepartmentCode: clean(row.AcademicDepartmentCode),
     ClassName: clean(row.ClassName || row.ClassAdmitted), ClassAdmitted: clean(row.ClassAdmitted),
@@ -2176,19 +2193,6 @@ function displayStudents(rows = [], classes = []) {
     ),
     PassportPhotoScopePath: clean(row.__scopePath)
   })).filter((row) => row.StudentRef).sort((a, b) => a.StudentName.localeCompare(b.StudentName));
-}
-
-function publicAcademicReportProfile(profile = {}) {
-  return {
-    SchoolName: clean(profile.SchoolName || profile.OrganisationName || profile.OrganizationName),
-    SchoolAddress: clean(profile.SchoolAddress),
-    SchoolPhone: clean(profile.SchoolPhone),
-    SchoolEmail: clean(profile.SchoolEmail),
-    ResultSignatoryName: clean(profile.ResultSignatoryName || profile.SchoolSignatoryName),
-    ResultSignatoryTitle: clean(profile.ResultSignatoryTitle || profile.SchoolSignatoryTitle),
-    DocumentLogoUrl: '/api/document-logo',
-    DocumentStampUrl: '/api/document-stamp'
-  };
 }
 
 function sortAcademicState(state) {
@@ -2386,6 +2390,8 @@ export async function bootstrapAcademicManagement(env, user = {}, input = {}, sc
   const focusedStateKeys = teacherAllocationView || teacherDirect
     ? [...new Set([...readPlan.keys.filter(key => key !== 'studentMovements'), 'teacherAllocations', 'arms'])]
     : readPlan.keys;
+  const pageDailyRegister = focusedView === 'presence' && readPlan.requested && input.DailyRegisterPages === true
+    && permissions.canManageTimetables && !permissions.teacherView && scope.section && clean(input.SessionId) && clean(input.TermId);
   const includePeople = !registerOnly && !readPlan.deferred && !(readPlan.setup && focusedView === 'classrooms')
     && input.IncludePeople !== false && lower(input.IncludePeople) !== 'false';
   const peopleOptions = includePeople
@@ -2395,7 +2401,7 @@ export async function bootstrapAcademicManagement(env, user = {}, input = {}, sc
     : { staff: false, students: false };
   const includeReportProfile = !readPlan.deferred && ['results', 'outcomes'].includes(focusedView);
   const rosterPeople = peopleOptions.students && readPlan.requested && requestedClassId
-    && ['primary','secondary'].includes(scope.section) && !teacherDirect
+    && ['primary','secondary'].includes(scope.section) && !teacherDirect && !pageDailyRegister
     && !['students','classrooms'].includes(focusedView);
   // Resolve the active period before loading assignment/configuration records
   // when the first navigation has not yet selected its session and term.
@@ -2405,18 +2411,27 @@ export async function bootstrapAcademicManagement(env, user = {}, input = {}, sc
   if (setupPeriod) input = {...input, ...currentSelection(setupPeriod, input)};
   const remainingKeys = teacherSelectors ? focusedStateKeys.filter(key => !ACADEMIC_CLASS_TEACHER_STATE_KEYS.includes(key))
     : setupPeriod ? focusedStateKeys.filter(key => !['sessions', 'terms'].includes(key)) : focusedStateKeys;
+  // Daily marking and its reports do not use lesson schedules. Read daily history separately in bounded pages.
+  const readKeys = pageDailyRegister ? remainingKeys.filter(key =>
+    !['studentAttendance','timetableVersions','timetableEntries'].includes(key)) : remainingKeys;
   const [loadedState, people, reportProfile] = await Promise.all([
-    remainingKeys.length ? loadScopedAcademicState(env, scope, remainingKeys, readPlan.requested || readPlan.setup ? {
-      ...scoreReadScope, WorkspaceRead: true, ClassId: requestedClassId, IncludeCurriculumSettings: focusedView === 'readiness',
+    readKeys.length ? loadScopedAcademicState(env, scope, readKeys, readPlan.requested || readPlan.setup ? {
+      ...scoreReadScope, WorkspaceRead: true, ClassId: requestedClassId,
+      ...(focusedView === 'presence' && teacherWorkspace?.ArmId ? {DailyTeacherArm:teacherWorkspace.ArmId} : {}),
+      IncludeCurriculumSettings: focusedView === 'readiness',
       SessionId: clean(input.SessionId), TermId: clean(input.TermId),
       ...(teacherAllocationView ? { ClassroomRegisterTeacher: actorUsername(user) } : {})
     } : teacherRegisterOnly || teacherAllocationView ? { ClassroomRegisterTeacher: actorUsername(user), SessionId: input.SessionId, TermId: input.TermId } : scoreReadScope) : Promise.resolve({}),
     teacherDirect && !teacherAllocationView
       ? Promise.resolve({staff:peopleOptions.staff ? [{Username:actorUsername(user),DisplayName:actorName(user),
         Role:clean(user.role || user.Role),Department:clean(user.department || user.Department)}] : [],students:[]})
-      : loadPeople(env, user, scope, rosterPeople ? {...peopleOptions,students:false} : peopleOptions),
+      : loadPeople(env, user, scope, pageDailyRegister ? {...peopleOptions,studentFields:[
+        'AdmissionNo','StudentRef','AccountRef','BranchId','SchoolSection','Status','status','StudentName','DisplayName','FullName',
+        'ApplicantName','Surname','LastName','FirstName','MiddleName','AcademicClassId','AcademicArmId','ClassName','ClassAdmitted','ClassArm',
+        'WalletCardId','WalletCard','CardId'
+      ]} : rosterPeople ? {...peopleOptions,students:false} : peopleOptions),
     includeReportProfile
-      ? getDocument(env, 'settings', 'schoolProfile').catch(() => ({}))
+      ? loadResultLetterhead(env, scope.branchId)
       : Promise.resolve(null)
   ]);
   const rawState = teacherSelectors ? {...teacherSelectors, curriculumSettings: loadedState.curriculumSettings || teacherSelectors.curriculumSettings,
@@ -2443,6 +2458,10 @@ export async function bootstrapAcademicManagement(env, user = {}, input = {}, sc
     state.arms = state.arms.filter(row => row.ClassId === requestedClassId);
   }
   let students = people.students;
+  if (pageDailyRegister && requestedClassId) {
+    const refs = new Set(state.studentMemberships.map(row=>lower(row.StudentRef)));
+    students = students.filter(row=>refs.has(lower(studentReference(row))));
+  }
   const allocationPeriod = { ...currentSelection(state, input), BranchId: scope.branchId, SchoolSection: scope.section };
   const allocationClassrooms = teacherAllocationView ? academicStudentAllocationClassrooms(state, user, allocationPeriod) : [];
   const allocationCandidates = teacherAllocationView && !readPlan.deferred
@@ -2545,6 +2564,7 @@ export async function bootstrapAcademicManagement(env, user = {}, input = {}, sc
   return {
     ok: true,
     partialAcademicManagement: true,
+    ...(pageDailyRegister ? { dailyRegisterPages: {SchoolSection:scope.section,SessionId:input.SessionId,TermId:input.TermId,ClassId:requestedClassId} } : {}),
     loadedAcademicView: focusedView,
     workspaceDataDeferred: readPlan.deferred,
     classroomDetailsDeferred: focusedView === 'classrooms' && readPlan.setup === true,
@@ -2582,7 +2602,7 @@ export async function bootstrapAcademicManagement(env, user = {}, input = {}, sc
     ...(selection ? { selection } : {}),
     ...(includeAssessmentPolicy && ['scorebook', 'cbt'].includes(focusedView) ? { assessmentScheme } : {}),
     ...(focusedView === 'readiness' ? {resultsReadiness, migrationReadiness:null} : {}),
-    ...(reportProfile ? { reportProfile: publicAcademicReportProfile(reportProfile) } : {}),
+    ...(reportProfile ? { reportProfile } : {}),
     ...Object.fromEntries(Object.entries(state)
       .filter(([key]) => focusedStateKeys.includes(key))
       .map(([key, rows]) => [key, focusedView === 'readiness' && !['sessions','terms','classes'].includes(key) ? [] : rows.map(publicRecord)])),
@@ -2721,8 +2741,14 @@ export function normalizeAcademicStudentImportRows(value) {
     CoreSubjectCodes: importCodeList(row.CoreSubjectCodes || row.CoreSubjects),
     TradeSubjectCodes: importCodeList(row.TradeSubjectCodes || row.TradeSubjects),
     OptionalSubjectCodes: importCodeList(row.OptionalSubjectCodes || row.OptionalSubjects),
+    ...(Object.hasOwn(row,'ClassMembershipId') ? {ClassMembershipId:clean(row.ClassMembershipId)} : {}),
+    ...academicImportProfileFields(row),
     Reason: clean(row.Reason)
   }));
+}
+
+function academicImportProfileFields(row) {
+  return Object.fromEntries(ACADEMIC_IMPORT_PROFILE_FIELDS.filter(field => clean(row[field])).map(field => [field, clean(row[field])]));
 }
 
 function academicImportReference(rows, suppliedValue, keys, label, rowNumber) {
@@ -3989,9 +4015,79 @@ export async function bulkAllocateAcademicStudents(env, user = {}, input = {}) {
   return response;
 }
 
+async function classProfileAssignment(env, user, permissions, scope, input) {
+  if (!permissions.classProfilesAssignedOnly) return null;
+  const {SessionId,TermId,ClassId,ArmId} = input;
+  if (SessionId && TermId && ClassId && ArmId && actorUsername(user)) {
+    const state = await loadScopedAcademicState(env,scope,['teacherAllocations'], {
+      WorkspaceRead:true, ClassroomRegisterTeacher:actorUsername(user), SessionId,TermId,ClassId
+    });
+    const assignment = state.teacherAllocations.find(row => statusActive(row) && lower(row.AllocationRole) === 'form teacher'
+      && lower(row.BranchId || 'main') === lower(scope.branchId) && effectiveAcademicSection(row,scope) === scope.section
+      && lower(row.TeacherUsername) === actorUsername(user) && row.SessionId === SessionId && row.TermId === TermId
+      && row.ClassId === ClassId && row.ArmId === ArmId);
+    if (assignment) return assignment;
+  }
+  throw failure('Choose a class and arm assigned to you as its class teacher for this term.',403);
+}
+
+function savedImportProfileValue(pupil, key) {
+  const camel = key.charAt(0).toLowerCase() + key.slice(1);
+  return clean(pupil?.[key]) || clean(pupil?.[camel]) || (key === 'Surname' ? clean(pupil?.LastName || pupil?.lastName) : '');
+}
+
+export async function getClassProfileImportRows(env, user, input) {
+  const permissions = requireCapability(user, 'canDownloadClassProfiles');
+  const scope = await academicScope(env, user, input, { requireSection:true });
+  const {SessionId, TermId, ClassId} = input;
+  if (![SessionId, TermId, ClassId].every(value => clean(value))) throw failure('Choose a session, term and class.');
+  if (!clean(input.ArmId) && !permissions.canDownloadAllArmProfiles) throw failure('Choose one arm. Only an administrator can download all arms.',403);
+  await classProfileAssignment(env,user,permissions,scope,input);
+  const state = await loadScopedAcademicState(env, scope, ['sessions','terms','classes','arms','studentMemberships'],
+    {WorkspaceRead:true, SessionId, TermId, ClassId});
+  const classroom = assertReference(findById(state.classes, ClassId), 'Choose an active class.');
+  const session = assertReference(findById(state.sessions, SessionId), 'Choose an active session.');
+  const term = assertReference(findById(state.terms, TermId), 'Choose an active term.');
+  if (term.SessionId !== session.SessionId) throw failure('The term does not belong to this session.');
+  const armId = clean(input.ArmId);
+  if (armId) {
+    const arm = assertReference(findById(state.arms, armId), 'Choose an active arm in this class.');
+    if (arm.ClassId !== ClassId) throw failure('Choose an arm belonging to the selected class.');
+  }
+  const members = state.studentMemberships.filter(member => member.SessionId === SessionId && member.TermId === TermId
+    && member.ClassId === ClassId && (!armId || member.ArmId === armId) && statusActive(member));
+  const wanted = new Set(members.map(member => lower(member.StudentRef)));
+  if (wanted.has('') || wanted.size !== members.length) throw failure('Review missing or duplicate admission numbers in this class register.',409);
+  if (!members.length) return {ok:true, profileRows:[]};
+  const fields = ['FirstName','Surname','MiddleName', ...ACADEMIC_IMPORT_PROFILE_FIELDS];
+  const camel = key => key.charAt(0).toLowerCase() + key.slice(1);
+  const selected = [...new Set(['AdmissionNo','AccountRef','ApplicationReference','BranchId','SchoolSection','ClassName','ClassAdmitted',
+    'LastName','lastName','Status','ActiveRosterExcluded', ...fields, ...fields.map(camel)])];
+  const people = await loadPeople(env,user,scope,{staff:false,studentFields:selected});
+  const profiles = new Map();
+  for (const pupil of people.students) {
+    const ref = lower(studentReference(pupil));
+    if (!wanted.has(ref)) continue;
+    if (profiles.has(ref)) throw failure('Multiple profiles match admission number ' + studentReference(pupil) + '. Review the pupil register.',409);
+    profiles.set(ref,pupil);
+  }
+  const profileRows = members.flatMap(member => {
+    const pupil = profiles.get(lower(member.StudentRef));
+    if (pupil && !statusActive(pupil)) return [];
+    const arm = member.ArmId ? findById(state.arms,member.ArmId) : null;
+    if (member.ArmId && (!arm || arm.ClassId !== ClassId)) throw failure('Review the saved arm for ' + member.StudentRef + '.',409);
+    const details = Object.fromEntries(fields.map(key => [key,savedImportProfileValue(pupil,key)]));
+    return [{...details, StudentRef:member.StudentRef, ClassCode:classroom.Code || classroom.Name,
+      ArmCode:arm?.Code || arm?.Name || '', ClassMembershipId:member.MembershipId || recordId(member)}];
+  }).sort((a,b) => a.Surname.localeCompare(b.Surname) || a.FirstName.localeCompare(b.FirstName) || a.StudentRef.localeCompare(b.StudentRef));
+  return {ok:true, profileRows};
+}
+
 export async function bulkImportAcademicStudentMemberships(env, user = {}, input = {}) {
   requireWritableSubscription(user);
-  requireCapability(user, 'canManageAllocations');
+  const permissions = requireCapability(user);
+  const profilesOnly = permissions.classProfilesAssignedOnly || !permissions.canManageAllocations;
+  if (profilesOnly) requireCapability(user, 'canDownloadClassProfiles');
   const scope = await academicScope(env, user, input, { requireSection: true });
   const rows = normalizeAcademicStudentImportRows(input.Rows || input.StudentMemberships || input.Students);
   if (!rows.length) throw failure('The student membership CSV has no data rows.');
@@ -3999,10 +4095,32 @@ export async function bulkImportAcademicStudentMemberships(env, user = {}, input
   const sessionId = clean(input.SessionId);
   const termId = clean(input.TermId);
   if (!sessionId || !termId) throw failure('Choose the academic session and term for this import.');
+  const assignment = await classProfileAssignment(env,user,permissions,scope,input);
+  if (profilesOnly && (!clean(input.ClassId) || rows.some(row => !row.StudentRef || !row.ClassMembershipId)))
+    throw failure('Use the prefilled CSV for your selected classroom and keep each admission number and membership ID.',403);
+  const isBatch = input.ImportFileId !== undefined;
+  const offset = Number(input.Offset || 0);
+  let receiptPath, receiptId, fingerprint;
+  if (isBatch) {
+    if (!/^[a-f0-9]{64}$/.test(input.ImportFileId) || !Number.isInteger(offset) || offset < 0 || offset + rows.length > 1000 || rows.length > 20)
+      throw failure('Invalid CSV batch. Choose up to 1,000 pupils and send up to 20 at a time.');
+    receiptPath = scopedCollectionPath('studentCsvImportBatches', scope.branchId, scope.section);
+    receiptId = await generationDigest(profilesOnly
+      ? ['class-profile',actorUsername(user),sessionId,termId,input.ClassId,clean(input.ArmId),input.ImportFileId,offset]
+      : [sessionId, termId, input.ImportFileId, offset]);
+    fingerprint = await generationDigest(rows);
+    const receipt = await getDocument(env, receiptPath, receiptId);
+    if (receipt) {
+      if (receipt.Fingerprint !== fingerprint) throw failure('This batch was already saved with different rows.', 409);
+      return {ok:true, importResult:receipt.Result, replayed:true};
+    }
+  }
   const [state, people, nameProfile] = await Promise.all([
-    loadScopedAcademicState(env, scope, ACADEMIC_STUDENT_STATE_KEYS),
+    loadScopedAcademicState(env, scope, profilesOnly ? ['sessions','terms','classes','arms','studentMemberships']
+      : ACADEMIC_STUDENT_STATE_KEYS.filter(key => key !== 'studentMovements'),
+      profilesOnly ? {WorkspaceRead:true,SessionId:sessionId,TermId:termId,ClassId:input.ClassId} : {}),
     loadPeople(env, user, scope, { staff: false }),
-    loadOrganizationNameProfile(env, scope.branchId)
+    loadOrganizationNameProfile(env, scope.branchId, rows.some(row => !row.StudentRef))
   ]);
   const session = assertReference(findById(state.sessions, sessionId), 'The selected session is not active.');
   const term = assertReference(findById(state.terms, termId), 'The selected term is not active.');
@@ -4014,14 +4132,43 @@ export async function bulkImportAcademicStudentMemberships(env, user = {}, input
   const createdProfiles = [];
   const restoredProfiles = [];
   const seenStudents = new Set();
+  const filledProfiles = [];
+  const generated = [];
+  const reservedRefs = new Set([...people.students.map(studentReference), ...rows.map(row => row.StudentRef),
+    ...state.studentMemberships.map(row => row.StudentRef)].filter(Boolean).map(lower));
+  let nextSerial = 0, prefix = '', sequenceId = '', sequence = null;
+  if (rows.some(row => !row.StudentRef)) {
+    if (!isBatch) throw failure('Choose the CSV again to generate admission numbers safely.');
+    prefix = (clean(nameProfile.SchoolCode).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'ORG') + '/' + (clean(session.Name).match(/20(\d{2})/)?.[1] || String(new Date().getFullYear()).slice(-2)) + '/';
+    sequenceId = 'student-import-series-' + await generationDigest(prefix);
+    sequence = await getDocument(env, 'settings', sequenceId);
+    if (sequence) nextSerial = Number(sequence.LastIssued);
+    if (!Number.isSafeInteger(nextSerial) || nextSerial < 0) throw failure('The saved admission number sequence needs review.');
+    if (!sequence) {
+      // Two sections may use the same prefix. Seed the shared series once using only pupil identifiers.
+      const identities = await listSchoolCollection(env, 'students', null, ['AdmissionNo','AccountRef']);
+      for (const pupil of identities) reservedRefs.add(lower(studentReference(pupil)));
+    }
+    for (const ref of reservedRefs) {
+      if (!ref.startsWith(lower(prefix))) continue;
+      const suffix = ref.slice(prefix.length);
+      if (/^\d{1,12}$/.test(suffix)) nextSerial = Math.max(nextSerial, Number(suffix));
+    }
+  }
 
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index];
-    const rowNumber = index + 2;
+    const rowNumber = Number(input.Rows?.[index]?.CsvRow) || offset + index + 2;
     try {
-      if (!row.StudentRef) throw failure(`Row ${rowNumber}: enter the student admission or account reference.`);
+
       if (!row.FirstName) throw failure(`Row ${rowNumber}: enter FirstName.`, 400, 'ACADEMIC_IMPORT_FIRST_NAME_REQUIRED');
       if (!row.Surname) throw failure(`Row ${rowNumber}: enter Surname.`, 400, 'ACADEMIC_IMPORT_SURNAME_REQUIRED');
+      const needsNumber = !row.StudentRef;
+      if (needsNumber) {
+        const ref = prefix + String(++nextSerial).padStart(6, '0');
+        row.StudentRef = ref;
+        generated.push({Row:rowNumber, StudentRef:ref});
+      }
       const studentKey = lower(row.StudentRef);
       if (seenStudents.has(studentKey)) throw failure(`Row ${rowNumber}: ${row.StudentRef} appears more than once in this import.`);
       seenStudents.add(studentKey);
@@ -4045,6 +4192,50 @@ export async function bulkImportAcademicStudentMemberships(env, user = {}, input
         BranchId: scope.branchId, SchoolSection: scope.section, SessionId: sessionId, TermId: termId, StudentRef: row.StudentRef
       });
       let student = people.students.find((candidate) => lower(studentReference(candidate)) === studentKey);
+      if (profilesOnly && (!existing || !student || !statusActive(existing) || !statusActive(student)
+          || existing.ClassId !== input.ClassId || schoolClass.ClassId !== input.ClassId
+          || (input.ArmId && (existing.ArmId !== input.ArmId || arm?.ArmId !== input.ArmId))
+          || (existing.MembershipId || recordId(existing)) !== row.ClassMembershipId)) {
+        throw failure('This pupil is outside the selected register or their membership has changed. Download a fresh CSV.',403);
+      }
+      if (needsNumber && people.students.some(person =>
+        lower(person.FirstName) === lower(row.FirstName) && lower(person.Surname) === lower(row.Surname)
+        && lower(person.MiddleName) === lower(row.MiddleName) && academicStudentMatchesClass(person, schoolClass))) {
+        throw failure('A pupil with this name is already in this class. Supply an admission number to identify the pupil.');
+      }
+      const details = academicImportProfileFields(row);
+      const fill = student ? Object.fromEntries(Object.entries(details).filter(([key,value]) =>
+        !savedImportProfileValue(student,key) || (key === 'ProfileCompletionStatus' && value === 'Complete' && savedImportProfileValue(student,key) === 'Needs completion'))) : {};
+      const fromRegister = Object.hasOwn(row,'ClassMembershipId');
+      if (fromRegister) {
+        if (!row.ClassMembershipId || !existing || (existing.MembershipId || recordId(existing)) !== row.ClassMembershipId)
+          throw failure('This row no longer matches its saved class membership. Download the class CSV again.',409);
+        if (student) {
+          for (const key of ['FirstName','MiddleName','Surname']) {
+            if (!savedImportProfileValue(student,key) && clean(row[key])) fill[key] = row[key];
+          }
+          if (['FirstName','MiddleName','Surname'].some(key => Object.hasOwn(fill,key))) {
+            fill.DisplayName = formatPersonName({...student,...fill}, nameProfile);
+            fill.ApplicantName = fill.DisplayName;
+          }
+        }
+      }
+      const check = fromRegister && student ? fill : row;
+      for (const field of ACADEMIC_IMPORT_PROFILE_FIELDS) {
+        if ((check[field] || '').length > 2000) throw failure(field + ' exceeds 2,000 characters.');
+        if (check[field] && field.endsWith('Email') && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(check[field])) throw failure('Check ' + field + '.');
+      }
+      if (check.DateOfBirth && (!/^\d{4}-\d{2}-\d{2}$/.test(check.DateOfBirth) || !Number.isFinite(Date.parse(check.DateOfBirth)) || new Date(check.DateOfBirth).toISOString().slice(0, 10) !== check.DateOfBirth)) throw failure('Use YYYY-MM-DD for DateOfBirth.');
+      if (check.ProfileCompletionStatus && !['Complete','Needs completion'].includes(check.ProfileCompletionStatus)) throw failure('Use Complete or Needs completion for ProfileCompletionStatus.');
+      if (Object.keys(fill).length) {
+        if (!student.__updateTime || !student.__scopePath) throw failure('Reload the pupil profile before filling in missing details.',409);
+        if ((lower(student.FirstName) && lower(student.FirstName) !== lower(row.FirstName)) ||
+            (lower(student.Surname) && lower(student.Surname) !== lower(row.Surname))) throw failure('The admission number and saved pupil name disagree.');
+        const audit = studentProfileAuditWrite(student, {...student, ...fill}, user);
+        if (audit) writes.push(audit);
+        Object.assign(student, fill);
+        filledProfiles.push(row.StudentRef);
+      }
       if (existing) {
         const existingClass = findById(state.classes, existing.ClassId);
         const existingArm = findById(state.arms, existing.ArmId);
@@ -4074,6 +4265,12 @@ export async function bulkImportAcademicStudentMemberships(env, user = {}, input
         }
         if (student) {
           assertStudentCanHaveActiveMembership(student, existing);
+          if (profilesOnly && Object.keys(fill).length) writes.push({
+            collectionPath:ACADEMIC_MANAGEMENT_COLLECTIONS.studentMemberships, documentId:recordId(existing),
+            data:{Status:existing.Status || 'Active'}, updateMask:['Status'], ...writePrecondition(existing,existing.__updateTime)
+          });
+          if (Object.keys(fill).length) writes.push({collectionPath:student.__scopePath, documentId:student.__id,
+            data:fill, updateMask:Object.keys(fill), updateTime:student.__updateTime});
           skipped.push(row.StudentRef);
           continue;
         }
@@ -4177,14 +4374,27 @@ export async function bulkImportAcademicStudentMemberships(env, user = {}, input
     }
   }
 
-  if (imported.length || createdProfiles.length) {
+  const result = { Requested:rows.length, Imported:imported.length, ProfilesCreated:createdProfiles.length,
+    ProfilesRestored:restoredProfiles.length, Skipped:skipped.length, ProfilesFilled:filledProfiles.length, Generated:generated };
+  if (generated.length) writes.push({collectionPath:'settings', documentId:sequenceId,
+    ...(sequence ? {updateTime:sequence.__updateTime} : {exists:false}), data:{Prefix:prefix, LastIssued:nextSerial}});
+  if (assignment && filledProfiles.length) writes.push({
+    collectionPath:ACADEMIC_MANAGEMENT_COLLECTIONS.teacherAllocations, documentId:recordId(assignment),
+    data:{Status:assignment.Status || 'Active'}, updateMask:['Status'], ...writePrecondition(assignment,assignment.__updateTime)
+  });
+  if (isBatch) writes.push({collectionPath:receiptPath, documentId:receiptId, exists:false,
+    data:{Fingerprint:fingerprint, Result:result, CreatedAt:nowIso(), CreatedBy:actorUsername(user)}, restoreJsonTypes:true});
+  if (imported.length || createdProfiles.length || filledProfiles.length) {
     appendAcademicPlacementGuards(writes, state, scope);
     writes.push(auditWrite(user, 'BULK IMPORT', 'studentmembership', {
       BranchId: scope.branchId, SchoolSection: scope.section,
       SessionId: sessionId, TermId: termId, MembershipId: `import-${Date.now()}`
     }, `${imported.length} student membership(s) imported; ${createdProfiles.length} incomplete student profile(s) created${restoredProfiles.length ? ` (${restoredProfiles.length} restored from existing memberships)` : ''}; ${skipped.length} existing membership(s) retained.`));
+  }
+  if (writes.length) {
     await commitAcademicBatch(env, writes, 'A selected student changed while the CSV was being imported. Reload and try again.');
   }
+  if (isBatch) return {ok:true, importResult:result};
   const response = await bootstrapAcademicManagement(env, user, {
     ...input, BranchId: scope.branchId, SchoolSection: scope.section, View: 'students'
   });
@@ -6023,6 +6233,9 @@ export async function saveAcademicStudentAttendance(env, user = {}, input = {}) 
   const arm = assertReference(findById(state.arms, input.ArmId), 'Choose an active classroom arm.');
   if (arm.ClassId !== schoolClass.ClassId) throw failure('The selected arm does not belong to this class.');
   const mode = oneOf(input.Mode, ACADEMIC_ATTENDANCE_MODES, 'Daily');
+  const cutoff = registerLastDay(term, arm.ArmId);
+  if (mode === 'Daily' && cutoff && attendanceDate > cutoff) throw failure(`The daily register closed on ${cutoff}. Choose an earlier day or ask an administrator to reopen it.`, 409);
+  if (mode === 'Daily' && cutoff && !calendar && !schoolCalendarDayIsOpen(null, attendanceDate)) throw failure('This date falls outside the school week.', 409);
   const authorityInput = { ...input, Mode: mode, SessionId: session.SessionId, TermId: term.TermId, ClassId: schoolClass.ClassId, ArmId: arm.ArmId };
   if (!academicAttendanceAuthority(user, state, authorityInput, permissions)) {
     throw failure('Only an allocated form, assistant or subject teacher may mark this register.', 403, 'ACADEMIC_ATTENDANCE_FORBIDDEN');
@@ -6135,6 +6348,10 @@ export async function decideAcademicAttendanceCorrection(env, user = {}, input =
   if (!reason) throw failure('Enter the decision reason.');
   const existing = findById(state.studentAttendance, correction.AttendanceId);
   if (!existing) throw failure('The original attendance record was not found.', 409);
+  const lastDay = registerLastDay(findById(state.terms || [], existing.TermId), existing.ArmId);
+  if (decision === 'Approved' && existing.Mode === 'Daily' && lastDay && existing.AttendanceDate > lastDay) {
+    throw failure('Reopen the daily register before approving a correction after its last day.', 409);
+  }
   if (decision === 'Approved' && !attendanceCorrectionMatches(correction, existing)) {
     throw failure('This correction refers to a different attendance day or register. Reject it and mark the intended day separately; the original history is unchanged.', 409, 'ACADEMIC_ATTENDANCE_REGISTER_MISMATCH');
   }
@@ -6473,7 +6690,7 @@ export async function getAcademicScorebookContext(env, user = {}, input = {}) {
     ACADEMIC_SCOREBOOK_STATE_KEYS.filter(key => !['scoreImports', 'scoreSyncBatches'].includes(key)));
   const activeScheme = context.activeScheme;
   const componentReviews = context.existing ? await academicComponentReviews(context.existing, context.roster, context.state.studentScores) : [];
-  const snapshot = academicScorebookSnapshot(context);
+  const snapshot = academicScorebookSnapshot(context, await academicSheetCbtReceipts(env, context));
   // Include the verified display summary in this already-requested snapshot.
   // It is response-only: no extra reads or stored marks are changed.
   if (snapshot.sheet) snapshot.sheet.TestReviewStatus = componentReviews.map(({ComponentId,Name,Status,Stale,CompleteCount,RosterCount}) => ({ComponentId,Name,Status,Stale,CompleteCount,RosterCount}));
@@ -6508,14 +6725,51 @@ export async function getAcademicScorebookContext(env, user = {}, input = {}) {
   };
 }
 
-export function academicScorebookSnapshot(context) {
+async function academicSheetCbtReceipts(env, context) {
+  const scores = context.state.studentScores.filter(row => row.SheetId === context.SheetId);
+  if (!context.existing || !scores.length) return [];
+  const sheetIds = [...new Set([context.SheetId, ...scores.map(row => row.OriginalClassOnlySheetId).filter(Boolean)])];
+  const receipts = [];
+  for (let offset = 0; offset < sheetIds.length; offset += 10) {
+    receipts.push(...await queryCollectionPages(env, ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSyncBatches, {
+      filters: [{field:'SheetId', op:'in', value:sheetIds.slice(offset, offset + 10)}],
+      select: ['SheetId','Status','SourceType','SourceTestId','AssessmentComponentId','AssessmentPartId','AffectedScoreIds']
+    }));
+  }
+  return receipts;
+}
+
+export function academicConfirmedCbtCells(score, receipts = []) {
+  const confirmed = new Set();
+  if (!score) return confirmed;
+  for (const source of score.CbtScoreSources || []) {
+    if (source.CellId && ((source.AttemptId && source.SourceTestId) || (source.SourceType === 'ExternalCBT' && source.SyncId))) {
+      confirmed.add(source.CellId);
+    }
+  }
+  for (const receipt of receipts) {
+    if (!score.ScoreId || !receipt.SheetId || (receipt.SheetId !== score.SheetId && receipt.SheetId !== score.OriginalClassOnlySheetId)
+        || !['BuiltInCBT','ExternalCBT'].includes(receipt.SourceType)
+        || !['Committed','Partially committed'].includes(receipt.Status) || !receipt.AffectedScoreIds?.includes(score.ScoreId)) continue;
+    const component = score.ComponentScores?.find(cell => cell.ComponentId === receipt.AssessmentComponentId);
+    if (!component || (score.LayoutCbtGuards?.length && archivedCbtConflict(score, {Id:component.ComponentId, Name:component.ComponentName}, receipt))) continue;
+    const part = receipt.AssessmentPartId || (component.Parts?.length ? 'objective' : '');
+    if (part && !component.Parts?.some(cell => cell.PartId === part)) continue;
+    confirmed.add(part ? component.ComponentId + ':' + part : component.ComponentId);
+  }
+  return confirmed;
+}
+
+export function academicScorebookSnapshot(context, receipts = []) {
   // Return only the authorised sheet, not the branch-wide state loaded to
   // validate it. This refreshes stale clients after another CBT server uploads.
   return {
     SheetId: context.SheetId,
     sheet: context.existing ? publicRecord(context.existing) : null,
     scores: context.existing
-      ? context.state.studentScores.filter(row => row.SheetId === context.SheetId).map(publicRecord)
+      ? context.state.studentScores.filter(row => row.SheetId === context.SheetId).map(row => ({
+        ...publicRecord(row), ConfirmedCbtCellIds: [...academicConfirmedCbtCells(row, receipts)]
+      }))
       : []
   };
 }
@@ -6642,19 +6896,21 @@ function academicChangedComponentScores(previousScores = [], nextScores = []) {
   });
 }
 
-function academicCbtEntryKind(score, cellId, saved, source, historical) {
+function academicCbtEntryKind(score, cellId, saved, source, historical, confirmed) {
   const correction = (score?.ManualScoreCorrections || []).find(row => row.CellId === cellId);
-  if (correction?.Kind === 'PaperEntry') return 'paper';
   const recorded = ACADEMIC_RECORDED_SCORE_STATES.has(clean(saved?.State));
+  if (recorded && confirmed.has(cellId)) return 'recorded';
+  if (correction?.Kind === 'PaperEntry') return 'paper';
   const cbtSource = mode => ['built-in-cbt', 'external-cbt'].includes(lower(mode));
-  if (cbtSource(source) || correction || (score?.CbtScoreSources || []).some(row => row.CellId === cellId)
+  if (cbtSource(source) || correction
       || (recorded && (cbtSource(historical) || cbtSource(saved.SourceMode) || /^(Built-in|External) CBT batch /i.test(saved.Note || '')))) {
-    return recorded ? 'recorded' : 'blank';
+    return 'paper';
   }
   return '';
 }
 
-export function academicManualScoreCorrection(scheme, previous, nextScores, sheet = {}, correctionRequest = null, channel = 'manual') {
+export function academicManualScoreCorrection(scheme, previous, nextScores, sheet = {}, correctionRequest = null, channel = 'manual', receipts = []) {
+  const confirmed = academicConfirmedCbtCells(previous, receipts);
   const previousScores = normalizeAcademicComponentScores(previous?.ComponentScores || [], scheme);
   const original = new Map(academicScoreCells(previous?.ComponentScores).map(cell => [cell.CellId, cell]));
   const before = new Map(academicScoreCells(previousScores).map(cell => [cell.CellId, { ...cell, SourceMode: original.get(cell.CellId)?.SourceMode }]));
@@ -6671,7 +6927,8 @@ export function academicManualScoreCorrection(scheme, previous, nextScores, shee
         ? historical?.ScoreParts?.find(row => row.Id === cell.PartId)?.SourceMode
           || (historical?.SourceMode === 'any' ? 'any' : cell.PartId === 'objective' ? 'built-in-cbt' : 'manual')
         : historical.SourceMode) : '';
-      const kind = academicCbtEntryKind(previous, cellId, old, source, historicalSource);
+      const restrictedPaper = channel === 'manual' && sheet.ScoreEditingReactivated && !['any','manual'].includes(source);
+      const kind = academicCbtEntryKind(previous, cellId, old, source, historicalSource, confirmed) || (restrictedPaper ? 'paper' : '');
       const targeted = correctionRequest?.CellId === cellId && kind === 'recorded';
       if (correctionRequest && !targeted) throw failure('Select one recorded CBT mark for correction.');
       if (!kind) return true;
@@ -6714,6 +6971,7 @@ export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
   }
   if (!suppliedRows.length) throw failure('Enter at least one student score before saving.');
   if (suppliedRows.length > 200) throw failure('Save at most 200 student scores at a time.');
+  const receipts = await academicSheetCbtReceipts(env, context);
   const rosterRefs = new Set(roster.map((row) => lower(row.StudentRef)));
   const seen = new Set();
   const timestamp = nowIso();
@@ -6734,8 +6992,10 @@ export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
     if (lockedChanges.length) {
       throw failure('One or more saved score cells are locked. Ask an Admin or Management user to reactivate this subject and arm before editing them.', 409, 'ACADEMIC_SCORE_CELL_LOCKED');
     }
-    const corrections = academicManualScoreCorrection(scheme, previous, normalizedScores, existing || {}, correctionRequest)
+    const corrections = academicManualScoreCorrection(scheme, previous, normalizedScores, existing || {}, correctionRequest, 'manual', receipts)
       .map(correction => ({ ...correction, CorrectedAt: timestamp, CorrectedBy: actorName(user), CorrectedByUsername: actorUsername(user),
+        ReactivatedBy: existing.ScoreEditingReactivatedBy, ReactivatedByUsername: existing.ScoreEditingReactivatedByUsername,
+        ReactivatedAt: existing.ScoreEditingReactivatedAt, ReactivationReason: existing.ScoreEditingReactivationReason,
         ...(correctionRequest ? { AuthorisedAt: timestamp, AuthorisedBy: actorUsername(user) } : {}) }));
     if (correctionRequest && corrections.length !== 1) {
       throw failure('A correction must change exactly the selected recorded CBT mark.');
@@ -7487,6 +7747,7 @@ async function calculateAcademicResultsForType(env, user = {}, input = {}, resul
     NotTaughtReason: midTerm ? input.NotTaughtReason : '',
     SchoolCalendar: state.schoolCalendars.find((row) => row.SessionId === session.SessionId && row.TermId === term.TermId) || null,
     TermDates: { StartDate: term.StartDate, EndDate: term.EndDate },
+    RegisterLastDay: registerLastDay(term, arm.ArmId),
     AttendanceMode: 'Daily',
     ExistingResults: existingResults,
     PreservedResults: preservedResults.filter(row => memberships.some(member => lower(member.StudentRef) === lower(row.StudentRef))),
@@ -8439,7 +8700,7 @@ export async function importAcademicScores(env, user = {}, input = {}) {
     if (lockedChanges.length) {
       throw failure('The spreadsheet would replace saved score cells. Ask an Admin or Management user to reactivate this subject and arm before importing corrections.', 409, 'ACADEMIC_SCORE_CELL_LOCKED');
     }
-    academicManualScoreCorrection(scheme, previous, row.Calculated.ComponentScores, existing || {}, null, 'spreadsheet');
+    academicManualScoreCorrection(scheme, previous, row.Calculated.ComponentScores, existing || {}, null, 'spreadsheet', state.scoreSyncBatches);
     PreviousScores.push({ ScoreId, Existed: Boolean(previous), Data: previous ? withoutMetadata(previous) : null });
     return {
       previous,
@@ -9044,6 +9305,9 @@ async function syncAcademicCbtScoresAttempt(env, user = {}, input = {}) {
       if (sourceType === 'BuiltInCBT') cbtSources = academicCbtScoreSources(
         previous, component, row, input, signingKeyId, SyncId, state.scoreSyncBatches
       );
+      else if (!previous?.CbtScoreSources?.some(source => source.CellId === correctedCellId && source.AttemptId && source.SourceTestId))
+        cbtSources = [...(previous?.CbtScoreSources || []).filter(source => source.CellId !== correctedCellId),
+        {CellId:correctedCellId, SourceType:sourceType, SyncId, SourceTestId:clean(input.SourceTestId)}];
       if (conversion) cbtSources = cbtSources.map(source => source.CellId !== component.Id ? source : {
         ...source, OriginalRawScore: row.OriginalRawScore, ScoreConversion: conversion,
         OriginalBatchDigest: expectedDigest
@@ -10432,7 +10696,7 @@ export async function prepareLocalCbtIdentityPackage(env, user = {}, input = {})
     const reference = studentReference(student);
     const identity = {
       StudentRef: reference,
-      DisplayName: clean(student.DisplayName || student.ApplicantName || student.StudentName) || reference,
+      DisplayName: academicPupilName(student,reference),
       Password: null,
       Face: null
     };
@@ -10673,6 +10937,126 @@ export async function revokeAcademicResultClearance(env, user = {}, input = {}) 
   return { ...response, message: `Result clearance revoked for ${record.StudentRef}.` };
 }
 
+async function manageAttendanceRegisterClosure(env, user, input, save) {
+  const {scope,state,term,session} = await academicOperationalContext(env, user, input, 'canManageTimetables', {
+    view:'attendance', stateKeys:['sessions','terms','classes','arms','schoolCalendars']
+  });
+  const all = input.AllClassrooms === true;
+  const requested = new Set(Array.isArray(input.ArmIds) ? input.ArmIds : []);
+  if (!['close','reopen','review'].includes(input.Operation)) throw failure('Choose close, reopen or review.');
+  const available = state.arms.filter(statusActive);
+  const rooms = available.filter(room => all || requested.has(room.ArmId)).sort((a,b) => a.ArmId.localeCompare(b.ArmId));
+  if (!rooms.length || (!all && rooms.length !== requested.size)) throw failure('Choose classrooms in this branch and school section.');
+  const today = new Date(Date.now() + 3600000).toISOString().slice(0,10);
+  const close = input.Operation === 'close', review = input.Operation === 'review';
+  const proposed = close ? schoolCalendarDate(input.LastDay, 'last attendance day') : '';
+  if (close && (proposed < term.StartDate || proposed > term.EndDate || proposed > today)) throw failure('Choose a last attendance day within the term and on or before today.');
+  const previous = term.AttendanceRegisterClosure || {};
+  const next = all ? {LastDay:proposed, Rooms:{}} : {LastDay:previous.LastDay || '', Rooms:{...previous.Rooms}};
+  if (!all) for (const room of rooms) {
+    if (next.LastDay === proposed) delete next.Rooms[room.ArmId];
+    else next.Rooms[room.ArmId] = proposed;
+  }
+  const nextTerm = review ? term : {...term, AttendanceRegisterClosure:next};
+  const changed = !review && (all ? (previous.LastDay || '') !== proposed || Object.keys(previous.Rooms || {}).length > 0
+    : rooms.some(room => registerLastDay(term,room.ArmId) !== proposed));
+  const calendar = state.schoolCalendars.find(row => row.TermId === term.TermId && row.SessionId === session.SessionId);
+  const filters = Object.entries({BranchId:scope.branchId,SessionId:session.SessionId,TermId:term.TermId,
+    ...(!all && rooms.length === 1 ? {ArmId:rooms[0].ArmId} : {})}).map(([field,value]) => ({field,op:'==',value}));
+  const readTime = nowIso();
+  const roomClasses = new Map(rooms.map(room => [room.ArmId,room.ClassId]));
+  const read = async (key, fields, extra = []) => scopedAcademicRows(await queryCollectionPages(env, ACADEMIC_MANAGEMENT_COLLECTIONS[key], {
+    filters:[...filters,...extra], readTime, pageSize:1000, maxRows:500000,
+    select:['BranchId','SchoolSection','SessionId','TermId','ClassId','ArmId','StudentRef',...fields]
+  }),scope).filter(row => roomClasses.has(row.ArmId) && roomClasses.get(row.ArmId) === row.ClassId);
+  const [members, marks, results] = await Promise.all([
+    read('studentMemberships',['Status','StudentName']),
+    read('studentAttendance',['Status','AttendanceDate'],[{field:'Mode',op:'==',value:'Daily'}]),
+    read('termResults',['ResultType','Status','StudentName','Attendance.AttendancePercentage'])
+  ]);
+  const activeMembers = members.filter(statusActive);
+  let roster;
+  if (rooms.length === 1) {
+    roster = await academicOperationalStudentRoster(env,scope,state,activeMembers);
+  } else {
+    // A section-wide preview reads the profile directory once instead of querying each ten pupils.
+    const fields = ['AdmissionNo','StudentRef','AccountRef','Status','status','BranchId','SchoolSection'];
+    const directory = await queryCollectionPages(env,scopedCollectionPath('students',scope.branchId,scope.section),{
+      select:fields,readTime,pageSize:1000,maxRows:50000
+    });
+    const profiles = directory.filter(row=>lower(row.BranchId || scope.branchId)===lower(scope.branchId)
+      && lower(row.SchoolSection || scope.section)===lower(scope.section));
+    const cache = new Map(profiles.map(row=>[`${scope.branchId}|${scope.section}|${lower(studentReference(row))}`,row]));
+    roster = await academicOperationalStudentRoster(env,scope,state,activeMembers,cache);
+  }
+  const group = (rows, key) => {
+    const map = new Map();
+    for (const row of rows) {const id = key(row); if (!map.has(id)) map.set(id,[]); map.get(id).push(row);}
+    return map;
+  };
+  const byRoom = rows => group(rows,row=>row.ArmId);
+  const roomMarks = byRoom(marks), roomRosters = byRoom(roster), roomResults = byRoom(results);
+  const summary = rooms.map(room => {
+    const id = room.ArmId, lastDay = registerLastDay(nextTerm,id);
+    const rosterRows = roomRosters.get(id) || [], attendance = roomMarks.get(id) || [];
+    const days = classroomAttendanceDays(nextTerm,calendar,rosterRows,attendance,today,id);
+    const basis = dailyAttendanceBasis(term,calendar,lastDay,today);
+    const byStudent = group(attendance.filter(row=>basis.includes(row.AttendanceDate)),row=>lower(row.StudentRef));
+    const reports = group(roomResults.get(id) || [],row=>lower(row.StudentRef));
+    const pupils = new Map([...rosterRows,...(roomResults.get(id)||[])].map(row=>[lower(row.StudentRef),row]));
+    const comparisons = [];
+    for (const [ref,pupil] of pupils) {
+      const revised = attendanceForStudent(byStudent.get(ref)||[],ref,{Mode:'Daily',SchoolDaysOpen:basis.openDays});
+      for (const report of reports.get(ref) || [null]) comparisons.push({
+        student:pupil.StudentName || pupil.StudentRef, reference:pupil.StudentRef, type:report ? report.ResultType || 'End of Term' : '',
+        status:report?.Status || '', before:report?.Attendance?.AttendancePercentage ?? null,
+        after:revised.AttendancePercentage, attended:revised.Attended, expected:basis.openDays ?? revised.Total
+      });
+    }
+    return {classroom:[findById(state.classes,room.ClassId)?.Name,room.Name].filter(Boolean).join(' / '),
+      armId:id, lastDay, missing:days.days.filter(day=>day.marked < days.pupilCount).map(day=>day.date),
+      comparisons};
+  });
+  const token = await generationDigest([scope.branchId,scope.section,term.TermId,term.__updateTime,input.Operation,proposed,all,summary]);
+  if (!save) return {ok:true, summary, token, changed};
+  if (!changed || token !== input.PreviewToken) throw failure('The preview has changed. Preview the attendance changes again before saving.',409);
+  const reason = clean(input.Reason);
+  if (!reason || reason.length > 500) throw failure('Enter a reason of up to 500 characters.');
+  const details = {RecordId:term.TermId,BranchId:scope.branchId,SchoolSection:scope.section,SessionId:session.SessionId,TermId:term.TermId};
+  await commitAcademicBatch(env,[
+    {collectionPath:ACADEMIC_MANAGEMENT_COLLECTIONS.terms, documentId:recordId(term), updateTime:term.__updateTime,
+      updateMask:['AttendanceRegisterClosure'],data:{AttendanceRegisterClosure:next},restoreJsonTypes:true},
+    auditWrite(user,close ? 'CLOSE ATTENDANCE REGISTER' : 'REOPEN ATTENDANCE REGISTER','term',details,
+      [all ? 'All classrooms' : rooms.map(room=>room.Name).join(', '),proposed,reason].filter(Boolean).join(' · '),'',
+      {fields:['AttendanceRegisterClosure'],before:{AttendanceRegisterClosure:previous},after:{AttendanceRegisterClosure:next}})
+  ],'The register changed. Preview it again before saving.');
+  return {ok:true, closure:next};
+}
+
+
+async function getDailyRegisterPage(env, user, input) {
+  const permissions = requireCapability(user, 'canManageTimetables');
+  if (permissions.teacherView) throw failure('This register requires branch attendance access.',403);
+  const scope = await academicScope(env,user,input,{requireSection:true});
+  const {SessionId,TermId,ClassId} = input;
+  if (!clean(SessionId) || !clean(TermId)) throw failure('Select a session and term.');
+  const collection = ACADEMIC_MANAGEMENT_COLLECTIONS.studentAttendance;
+  const after = clean(input.After);
+  if (after.includes('/') || after.length > 1500) throw failure('Invalid register page.');
+  const readTime = input.ReadTime || nowIso();
+  if (!Number.isFinite(Date.parse(readTime)) || Math.abs(Date.now()-Date.parse(readTime)) > 900000)
+    throw failure('The register read expired. Load the records again.',409);
+  const limit = 700;
+  const rows = await queryCollection(env, collection, {
+    filters:Object.entries({BranchId:scope.branchId,SessionId,TermId,Mode:'Daily',...(ClassId ? {ClassId} : {})})
+      .map(([field,value])=>({field,op:'==',value})),
+    limit, readTime, orderBy:[{field:'__name__'}],
+    ...(after ? {startAfterName:`projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${collection}/${after}`} : {})
+  });
+  return {ok:true,records:scopedAcademicRows(rows,scope).map(publicRecord),readTime,
+    next:rows.length===limit ? rows.at(-1).__id : ''};
+}
+
 async function getClassAttendanceDays(env, user, input) {
   const permissions = requireCapability(user, 'canMarkAttendance');
   const scope = await academicScope(env, user, input, { requireSection: true });
@@ -10711,7 +11095,7 @@ async function getClassAttendanceDays(env, user, input) {
   const calendar = state.schoolCalendars.find(row => row.SessionId === SessionId && row.TermId === TermId);
   const roster = await academicOperationalStudentRoster(env, scope, state, scopedAcademicRows(memberships, scope).filter(statusActive));
   const todayWAT = new Date(Date.parse(readTime) + 3600000).toISOString().slice(0, 10);
-  return { ok:true, ...classroomAttendanceDays(term, calendar, roster, scopedAcademicRows(saved, scope), todayWAT) };
+  return { ok:true, canManageClosure:permissions.canManageTimetables === true, ...classroomAttendanceDays(term, calendar, roster, scopedAcademicRows(saved, scope), todayWAT, ArmId) };
 }
 
 async function getIndividualPresence(env, user, input, directory) {
@@ -10765,6 +11149,10 @@ async function getIndividualPresence(env, user, input, directory) {
 
 export async function handleAcademicManagementAction(env, user = {}, input = {}) {
   const action = lower(input.action || input.Action).replace(/[^a-z]/g, '');
+  if (['previewattendanceregisterclosure','saveattendanceregisterclosure'].includes(action)) {
+    return manageAttendanceRegisterClosure(env, user, input, action === 'saveattendanceregisterclosure');
+  }
+  if (action === 'getdailyregisterpage') return getDailyRegisterPage(env,user,input);
   if (action === 'getclassattendancedays') return getClassAttendanceDays(env, user, input);
   if (['getpresencepupils','getpupilpresence'].includes(action)) {
     return getIndividualPresence(env, user, input, action === 'getpresencepupils');
@@ -10782,6 +11170,22 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
     const scope = await academicScope(env, user, input, { requireSection: true });
     return loadAcademicReviewArmSummary(env, { ...scope, legacySection: effectiveAcademicSection({}, scope) }, input);
   }
+  if (action === 'getacademicscorecorrectionhistory') {
+    requireCapability(user, 'canReviewScores');
+    const scope = await academicScope(env, user, input, { requireSection: true });
+    const id = clean(input.SheetId);
+    if (!id || /[/\\]/.test(id)) throw failure('Choose a score sheet.');
+    const sheet = await getDocument(env, ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSheets, id, {select:['BranchId','SchoolSection','AssessmentComponents']});
+    if (!sheet || sheet.BranchId !== scope.branchId || effectiveAcademicSection(sheet, scope) !== scope.section) {
+      throw failure('Score sheet unavailable in this branch and section.', 404);
+    }
+    const events = await queryCollectionPages(env, ACADEMIC_MANAGEMENT_COLLECTIONS.audit, {
+      filters:[{field:'RecordId', op:'==', value:id}],
+      select:['BranchId','SchoolSection','RecordType','Action','Actor','ActorUsername','ActorRole','Details','Timestamp','ScoreCorrections']
+    });
+    const visible = scopedAcademicRows(events, scope).filter(row => row.BranchId === scope.branchId && row.RecordType === 'scoreSheet');
+    return {ok:true, corrections:scoreCorrectionHistory(visible, sheet.AssessmentComponents)};
+  }
   if (action === 'getacademicauditlog') {
     requireCapability(user, 'canReviewScores');
     const scope = await academicScope(env, user, input, { requireSection: true });
@@ -10792,8 +11196,8 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
     const { createPortalCbtService } = await import('./portal-cbt.js');
     return createPortalCbtService(env, user)[input.Operation]({ ...input, Audience: 'applicant' });
   }
-  if (['getacademicsubmissionsettings', 'saveacademicsubmissionsettings', 'listacademicsubmissions', 'deductacademicsubmission','pardonacademicsubmission','completerelievedsubmission','payacademicsubmission', 'verifyacademicsubmission'].includes(action)) {
-    const writing = ['saveacademicsubmissionsettings','deductacademicsubmission','pardonacademicsubmission','completerelievedsubmission', 'payacademicsubmission'].includes(action);
+  if (['getacademicscorepardonchoices','grantacademicscorepardon','getacademicsubmissionstatus','getacademicsubmissiondescription','getacademicsubmissionsettings', 'saveacademicsubmissionsettings', 'listacademicsubmissions', 'deductacademicsubmission','pardonacademicsubmission','completerelievedsubmission','payacademicsubmission', 'verifyacademicsubmission'].includes(action)) {
+    const writing = ['grantacademicscorepardon','saveacademicsubmissionsettings','deductacademicsubmission','pardonacademicsubmission','completerelievedsubmission', 'payacademicsubmission'].includes(action);
     if (writing) requireWritableSubscription(user);
     const permissions = requireCapability(user, 'canEnterScores');
     const scope = await academicScope(env, user, input, { requireSection: true });
@@ -10801,7 +11205,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
       return scorebookButtonCharge(env, scope, user, input);
     }
     const keys = ['sessions', 'terms',
-      ...(action === 'getacademicsubmissionsettings' && input.IncludeChoices === true ? ['classes', 'subjects'] : [])];
+      ...(['getacademicscorepardonchoices','grantacademicscorepardon','listacademicsubmissions','getacademicsubmissiondescription'].includes(action) ? ['classes','arms','subjects'] : action === 'getacademicsubmissionsettings' && input.IncludeChoices === true ? ['classes', 'subjects'] : [])];
     const state = submissionCalendarState(await loadAcademicState(env, scope.branchId, keys), scope);
     const session = findById(state.sessions, input.SessionId), term = findById(state.terms, input.TermId);
     if ((!session || !term || term.SessionId !== session.SessionId) && action === 'getacademicsubmissionsettings'
@@ -10815,6 +11219,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
       assertReference(term, 'Choose an active academic term.');
     }
     const context = { permissions, scope, state, session, term };
+    if (['getacademicscorepardonchoices','grantacademicscorepardon'].includes(action)) return scorePardonAction(env,context,user,input,writing);
     if (action.endsWith('settings')) return submissionSettings(env, context, user, input, action === 'saveacademicsubmissionsettings');
     return submissionPaymentAction(env, context, user, input, action);
   }
@@ -10854,6 +11259,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
   if (['bulkassignacademicsubjectteacher', 'bulkassignsubjectteacher'].includes(action)) return bulkAssignAcademicSubjectTeacher(env, user, input);
   if (['updateacademicsubjectteacherallocation', 'updatesubjectteacherallocation'].includes(action)) return updateAcademicSubjectTeacherAllocation(env, user, input);
   if (['bulkallocateacademicstudents', 'bulkallocatestudents'].includes(action)) return bulkAllocateAcademicStudents(env, user, input);
+  if (action === 'getclassprofileimportrows') return getClassProfileImportRows(env,user,input);
   if (['bulkimportacademicstudentmemberships', 'importacademicstudentmemberships'].includes(action)) return bulkImportAcademicStudentMemberships(env, user, input);
   if (['bulkassignacademicarmstudentsubjects', 'bulkassignarmstudentsubjects'].includes(action)) return bulkAssignAcademicArmStudentSubjects(env, user, input);
   if (action === 'batchapproveacademicsubjectchanges') return batchApproveAcademicSubjectChanges(env, user, input);

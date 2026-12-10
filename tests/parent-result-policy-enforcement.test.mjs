@@ -144,7 +144,8 @@ test('the selected branch supplies the current academic session and term before 
 
 function focusedFixture(){
   const f=fixture(),reads=[];
-  for(const name of ['accountKeys','parentAcademicReportProfile','loadParentAcademicResultActivity'])vm.runInContext(extract(name),f.sandbox);
+  f.sandbox.loadResultLetterhead = async (_env, branch) => {assert.equal(branch,"west");return {DocumentLogoUrl:"/api/document-logo"};};
+  for(const name of ['accountKeys','loadParentAcademicResultActivity'])vm.runInContext(extract(name),f.sandbox);
   Object.assign(f.sandbox,{
     getDocument:async(_env,collection,id)=>{reads.push({collection,id});return f.args.resultRows.find(row=>row.ResultId===id);},
     queryRowsForReferences:async(_env,collection,_fields,keys,options)=>{

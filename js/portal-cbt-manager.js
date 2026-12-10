@@ -111,12 +111,18 @@
     status('Examinations loaded.');
   }
   function renderTestList() {
-    $('testList').innerHTML = `${state.source ? `<h2>Answers / print: ${escape(state.source.Title)}</h2><p>Open a remote test below, choose a submitted student’s Answers / print, then Preview / print answers.</p><p>Tests taken on a local CBT server keep their detailed answers there. Uploaded score totals do not include those answers. On that server, use Local CBT Server → Mark / Review. The Preview / print answers button requires an updated desktop installer.</p>` : ''}<table><thead><tr><th>Examination</th><th>Period</th><th>Window (WAT)</th><th>Status</th><th>Access</th><th></th></tr></thead><tbody>${state.tests.map(test => `<tr><td>${escape(test.Title)}</td><td>${escape(test.AcademicSession)} · ${escape(test.Term)}</td><td>${escape(time(test.StartsAt))}<br>${escape(time(test.EndsAt))}</td><td>${escape(test.Status)}</td><td>${test.AccessMode === 'eligible-students' ? 'All eligible students' : test.CandidateCount}</td><td><button data-open="${test.TestId}" type="button">Open register</button></td></tr>`).join('') || `<tr><td colspan="6">${state.source ? 'No remote attempts are available for this uploaded test. For a test taken on the school network, review it on the original local CBT server.' : 'No examinations in this branch and section. Use an uploaded CBT test or create an examination.'}</td></tr>`}</tbody></table>`;
+    const words = $('examSearch').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const visible = state.tests.filter(test => {
+      const text = [test.Title, test.Academic?.SubjectName, test.Academic?.ClassName, test.AcademicSession, test.Term, test.Status]
+        .filter(Boolean).join(' ').toLowerCase();
+      return words.every(word => text.includes(word));
+    });
+    $('testList').innerHTML = `${state.source ? `<h2>Answers / print: ${escape(state.source.Title)}</h2><p>Open a remote test below, choose a submitted student’s Answers / print, then Preview / print answers.</p><p>Tests taken on a local CBT server keep their detailed answers there. Uploaded score totals do not include those answers. On that server, use Local CBT Server → Mark / Review. The Preview / print answers button requires an updated desktop installer.</p>` : ''}<table><thead><tr><th>Examination</th><th>Period</th><th>Window (WAT)</th><th>Status</th><th>Access</th><th></th></tr></thead><tbody>${visible.map(test => `<tr><td>${escape(test.Title)}</td><td>${escape(test.AcademicSession)} · ${escape(test.Term)}</td><td>${escape(time(test.StartsAt))}<br>${escape(time(test.EndsAt))}</td><td>${escape(test.Status)}</td><td>${test.AccessMode === 'eligible-students' ? 'All eligible students' : test.CandidateCount}</td><td><button data-open="${test.TestId}" type="button">Open register</button></td></tr>`).join('') || `<tr><td colspan="6">${words.length && state.tests.length ? 'No examinations match your search.' : state.source ? 'No remote attempts are available for this uploaded test. For a test taken on the school network, review it on the original local CBT server.' : 'No examinations in this branch and section. Use an uploaded CBT test or create an examination.'}</td></tr>`}</tbody></table>`;
     $('testList').querySelectorAll('[data-open]').forEach(button => { button.onclick = () => run(() => openRegister(button.dataset.open)); });
     for (const [index, button] of $('testList').querySelectorAll('[data-open]').entries()) {
       const copy = document.createElement('button'); copy.type = 'button'; copy.dataset.copyTest = button.dataset.open;
       copy.textContent = 'Copy test link'; button.after(copy);
-      const test = state.tests[index];
+      const test = visible[index];
       if (['Draft', 'Scheduled'].includes(test.Status) && !sourceTest) addTestActions(button.parentElement, test, false);
     }
     wireCopyLinks($('testList'));
@@ -640,6 +646,7 @@
       const result = await api('approve', { TestId: id, CandidateId: candidate, Revision: data.candidate.Revision, Marks }); await details(id); status(result.message);
     }); $('resultReview').scrollIntoView({ behavior: 'smooth' });
   }
+  $('examSearch').oninput = () => { if (state.tests) renderTestList(); };
   $('loadTests').onclick = () => run(load); $('newTest').onclick = () => run(() => editor()); $('addQuestion').onclick = () => question();
   $('useUploaded').onclick = () => run(uploadedPicker);
   $('loadUploaded').onclick = () => run(() => loadUploaded()); $('refreshUploaded').onclick = () => run(async () => { await uploadedPicker(true); await loadUploaded(true); });
@@ -696,7 +703,7 @@
   for (const id of ['audience', 'section', 'examBranch']) $(id).onchange = () => run(async () => {
     const reopen = !$('uploadedPicker').hidden && $('audience').value === 'student';
     if (id === 'examBranch') { branch = $('examBranch').value; setSection(); }
-    sourceTest = ''; uploadedOptions = null; uploadedCache.clear(); rememberLocation();
+    sourceTest = ''; state = {}; $('examSearch').value = ''; uploadedOptions = null; uploadedCache.clear(); rememberLocation();
     $('testEditor').hidden = $('uploadedPicker').hidden = $('remoteSchedule').hidden = true;
     $('testList').replaceChildren(); $('uploadedList').replaceChildren();
     await load();

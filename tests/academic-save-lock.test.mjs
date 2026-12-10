@@ -33,6 +33,7 @@ function fixture({split=false,midterm={Enabled:true,ComponentIds:['ca1']}}={}) {
     commits.push(structuredClone(writes));return {};
   };
   const ctx=vm.createContext({...scorebook,...review,safeScopeId,crypto,TextEncoder,structuredClone,console,
+    queryCollectionPages:async(_env,collection,{filters})=>rows(collection).filter(row=>filters[0].value.includes(row.SheetId)),
     batchCommitDocuments:batch,commitAcademicSubmission:async(env,_context,_user,input,_kind,writes)=>{submissions.push(structuredClone(input));return batch(env,writes);}});
   vm.runInContext(source.replace(/^import[\s\S]*?;\r?\n/gm,'').replace(/^export /gm,''),ctx);
   const teacher=ctx.academicWebActor({username:'teacher',role:'Teacher',edition:'school',branchId:'garden',allowedSections:['academics']});
@@ -54,6 +55,19 @@ function fixture({split=false,midterm={Enabled:true,ComponentIds:['ca1']}}={}) {
 }
 const cell=(ComponentId,RawScore)=>({ComponentId,State:'Numeric',RawScore});
 const plain=v=>JSON.parse(JSON.stringify(v));
+
+test('after reactivation a teacher can change a paper mark while a legacy CBT receipt protects the other pupil', async()=>{
+  const f=fixture();
+  await f.save([['one',[cell('ca1',0)]],['two',[cell('ca1',0)]]]);
+  await f.lock();
+  f.put(collections.scoreSheets,'sheet',{...f.sheet(),ScoreEditingReactivated:true,ScoreEditingReactivationReason:'Paper scripts reviewed'});
+  f.put(collections.scoreSyncBatches,'accepted',{SheetId:'sheet',Status:'Committed',SourceType:'ExternalCBT',
+    AssessmentComponentId:'ca1',AffectedScoreIds:[f.score('one').ScoreId]});
+  await f.save([['two',[cell('ca1',65)]]]);
+  await assert.rejects(f.save([['one',[cell('ca1',65)]]]),{code:'ACADEMIC_SCORE_SOURCE_FORBIDDEN'});
+  assert.equal(f.score('one').ComponentScores[0].RawScore,0);
+  assert.equal(f.score('two').ComponentScores[0].RawScore,65);
+});
 
 test('web save remains editable; all submission routes require locks; midterm leaves missing classmates pending',async()=>{
   const f=fixture(),other=f.rows(collections.studentScores)[0];

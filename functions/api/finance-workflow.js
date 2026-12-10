@@ -1,7 +1,7 @@
 import { modulePermissionRole } from '../lib/module-authority.js';
 import { financeRequestPage, FINANCE_QUEUES } from '../lib/finance-request-queue.js';
 import { batchUpsertDocuments, deleteDocument, findOneByField, getDocument, listCollection, queryCollection, queryCollectionPages, requireFirestoreEnv, upsertDocument } from '../lib/firestore.js';
-import { getAccountingChartRows } from '../lib/accounting-reference-cache.js';
+import { accountingSettingRows, getAccountingChartRows } from '../lib/accounting-reference-cache.js';
 import { assertFinanceRoleLimit } from '../lib/accounting-mutation-guards.js';
 import {
   clearStaffApprovalProofCookie,
@@ -676,8 +676,8 @@ async function submitBill(env, user, body) {
   return { ok: true, message: 'Supplier bill submitted for approval.', bill: payload };
 }
 
-async function approvalLimitAllows(env, user, transactionType, value) {
-  assertFinanceRoleLimit(await listCollection(env, 'accountingApprovalLimits'), modulePermissionRole(user, 'financeRequests'), transactionType, value);
+async function approvalLimitAllows(env, user, transactionType, value, branchId) {
+  assertFinanceRoleLimit(await accountingSettingRows(env, 'accountingApprovalLimits', branchId), modulePermissionRole(user, 'financeRequests'), transactionType, value);
   if (modulePermissionRole(user, 'financeRequests') === 'Super Admin') return true;
   if (!user.approvalEnabled) return false;
   const maximum = amount(user.approvalMaxAmount);
@@ -726,7 +726,7 @@ async function advanceRequisition(env, user, body, request) {
   const requestedStatus = requestedRequisitionStatus(body.decision || body.status);
   const transition = assertRequisitionTransition(existing, user, requestedStatus);
   if (hasPrincipalApprovalGrant(user)) {
-    assertFinanceRoleLimit(await listCollection(env, 'accountingApprovalLimits'), modulePermissionRole(user, 'financeRequests'), 'Expense', amount(existing.Amount));
+    assertFinanceRoleLimit(await accountingSettingRows(env, 'accountingApprovalLimits', existing.BranchId || 'main'), modulePermissionRole(user, 'financeRequests'), 'Expense', amount(existing.Amount));
   }
   if (transition.event === 'Posted') {
     if (!clean(body.recordVersion) || clean(body.recordVersion) !== clean(existing.__updateTime)) {
@@ -899,7 +899,7 @@ async function reviewRecord(env, user, body, request) {
     err.status = 409;
     throw err;
   }
-  if (decision === 'Approved' && !(await approvalLimitAllows(env, user, isBill ? 'Supplier Bill' : 'Expense', amount(existing.Amount)))) {
+  if (decision === 'Approved' && !(await approvalLimitAllows(env, user, isBill ? 'Supplier Bill' : 'Expense', amount(existing.Amount), existing.BranchId || 'main'))) {
     const err = new Error(`${user.role} approval limit is insufficient for this amount.`);
     err.status = 403;
     throw err;
@@ -1102,7 +1102,7 @@ function postedJournalPayload(journal, user) {
 
 async function validateImprestPosting(env, journal) {
   const [periods, chart] = await Promise.all([
-    listCollection(env, 'accountingPeriods'), getAccountingChartRows(env, { fresh: true })
+    accountingSettingRows(env, 'accountingPeriods', journal.BranchId), getAccountingChartRows(env, { fresh: true, branchId: journal.BranchId })
   ]);
   validateRequisitionPosting(journal, chart, periods, resolveOrganizationConfig({ env }).Edition);
   const debit = amount(journal.Lines.reduce((sum, line) => sum + amount(line.Debit), 0));
@@ -1231,7 +1231,7 @@ async function reviewImprest(env, user, body, request) {
       err.status = 400;
       throw err;
     }
-    if (!(await approvalLimitAllows(env, user, 'Imprest', approvedAmount))) {
+    if (!(await approvalLimitAllows(env, user, 'Imprest', approvedAmount, existing.BranchId || 'main'))) {
       const err = new Error(`${user.role} approval limit is insufficient for this imprest.`);
       err.status = 403;
       throw err;

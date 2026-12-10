@@ -11,7 +11,7 @@ export const SUBMISSION_TYPES = Object.freeze({ cbt: 'CBT test upload', scheme: 
 export const SUBMISSION_COLLECTIONS = Object.freeze({ settings: 'academicSubmissionSettings', pending: 'academicPendingSubmissions', receipts: 'academicSubmissionReceipts', history: 'academicSubmissionSettingsHistory' });
 const fields = ['BranchId', 'SchoolSection', 'SessionId', 'TermId'];
 const selectorFields = ['ClassId', 'SubjectId', 'Week', 'AssessmentComponentId'];
-const summaryFields = ['Reference', ...fields, 'Context', 'RecordType', 'Description', 'Actor', 'AmountKobo', 'Currency', 'Deadline', 'Status', 'CreatedAt', 'PaidAt', 'SubmittedAt', 'PaymentMethod', 'WaivedAt', 'Message'];
+const summaryFields = ['Reference', ...fields, 'Context', 'DisplayContext', 'AdvancePardon', 'RecordType', 'Description', 'Actor', 'AmountKobo', 'Currency', 'Deadline', 'Status', 'CreatedAt', 'PaidAt', 'SubmittedAt', 'PaymentMethod', 'WaivedAt', 'Message'];
 const scopeOf = context => ({ BranchId: context.scope.branchId, SchoolSection: context.scope.section,
   SessionId: context.session.SessionId, TermId: context.term.TermId });
 const canonical = value => Array.isArray(value) ? value.map(canonical)
@@ -77,10 +77,68 @@ export async function listActiveSubmissionDeadlines(env, scope, state, user, io 
 const ruleKey = rule => JSON.stringify([rule.RecordType,...selectorFields.map(key=>clean(rule[key]))]);
 function relieved(row, settings) {
   if (row.PaidAt || row.Status !== 'Awaiting payment' || !row.Rule) return row;
+  const pardon=(settings?.GroupPardons || []).find(item=>item.Key===ruleKey(row.Rule) && (Date.parse(row.CreatedAt)<=Date.parse(item.At) || (item.PolicyRevision && row.PolicyRevision===item.PolicyRevision)));
+  if (pardon) return {...row,Status:'Waived',WaivedAt:pardon.At,WaivedBy:pardon.By,Message:pardon.Reason};
   const extension = (settings?.Extensions || []).find(item=>item.Key === ruleKey(row.Rule)
     && Date.parse(row.Deadline) < Date.parse(item.Deadline) && Date.parse(row.CreatedAt) <= Date.parse(item.Deadline));
   return extension ? {...row,Status:'Deadline extended',Message:extension.Reason} : row;
 }
+const sheetCollection = 'academicScoreSheets';
+const inPeriod = (row, scope) => row && fields.every(key => row[key] === scope[key]);
+const advanceStatus = 'Pardoned in advance';
+const advanceRef = async (scope, username, sheet) => 'ACS-' + await submissionHash([
+  'advance-full-term', ...fields.map(key => scope[key]), username, sheet.SheetId, sheet.SubmittedAt || ''
+]);
+function sheetLabel(state, row) {
+  const name = (list, key) => state?.[list]?.find(item => item[key] === row[key])?.Name;
+  return [name('classes','ClassId'),name('arms','ArmId'),name('subjects','SubjectId')].filter(Boolean).join(' / ');
+}
+function submissionLabel(context, type, input) {
+  const period = type === 'scorebook' ? (input.ComponentId ? String(input.ComponentId).replace(/^midterm:.*/, 'Mid-term').toUpperCase() : 'Full-term sheet') : '';
+  const room = sheetLabel(context.state, input) || [context.schoolClass?.Name,context.arm?.Name,context.subject?.Name].filter(Boolean).join(' / ');
+  return [room, period, input.Week && 'Week '+input.Week].filter(Boolean).join(' · ');
+}
+export async function scorePardonAction(env, context, user, input, save, io = ioDefault) {
+  if (!context.permissions.canReviewScores) throw fail('Reviewer access required.',403);
+  const scope = scopeOf(context), scopeKey = await submissionHash(fields.map(key=>scope[key]));
+  const settings = await io.getDocument(env,SUBMISSION_COLLECTIONS.settings,scopeKey);
+  if (!save) {
+    const rows = await io.queryCollectionPages(env,sheetCollection,{
+      filters:fields.map(field=>({field,op:'==',value:scope[field]})),
+      select:['SheetId','TeacherUsername','ClassId','ArmId','SubjectId','Status',...fields]
+    });
+    const choices = rows.filter(row => inPeriod(row,scope) && row.Status === 'Draft' && row.TeacherUsername)
+      .flatMap(row => {
+        const rule = applicableSubmissionRule(settings,'scorebook',row,Infinity);
+        return rule ? [{SheetId:row.SheetId,Teacher:actor({username:row.TeacherUsername}),Label:sheetLabel(context.state,row),AmountKobo:rule.AmountKobo}] : [];
+      });
+    return {ok:true,choices};
+  }
+  const reason = clean(input.Reason), teacher = clean(input.Teacher).toLowerCase(), id = clean(input.SheetId);
+  if (!reason || reason.length > 500 || !teacher || !id || /[/\\]/.test(id)) throw fail('Select a teacher and sheet, and enter a reason of up to 500 characters.');
+  const sheet = await io.getDocument(env,sheetCollection,id);
+  if (!inPeriod(sheet,scope) || sheet.SheetId !== id || actor({username:sheet.TeacherUsername}) !== teacher || sheet.Status !== 'Draft') {
+    throw fail('That draft sheet is no longer available for this teacher. Reopen the selection.',409);
+  }
+  const rule = applicableSubmissionRule(settings,'scorebook',sheet,Infinity);
+  if (!rule || rule.AmountKobo !== input.AmountKobo) throw fail('The surcharge changed. Reopen the selection to review the amount.',409);
+  const reference = await advanceRef(scope,teacher,sheet);
+  const marker = await io.getDocument(env,SUBMISSION_COLLECTIONS.pending,reference);
+  if (marker?.Status === advanceStatus) return {ok:true,message:'This teacher and sheet already have a pardon.'};
+  const reserved = await reservationReference(env,scope,{username:teacher},'scorebook',sheet,[[sheetCollection,id,sheet.__updateTime]]);
+  if (marker?.ReservedReference || await io.getDocument(env,SUBMISSION_COLLECTIONS.pending,reserved)) {
+    throw fail('This teacher already tried to submit this sheet. Use Pardon on their entry in the payment register.',409);
+  }
+  const at = new Date().toISOString();
+  const row = {...scope,ScopeKey:scopeKey,ActorScopeKey:scopeKey+':'+teacher,EnvironmentId:clean(env.FIREBASE_PROJECT_ID),
+    Actor:teacher,Reference:reference,RecordType:'scorebook',Description:SUBMISSION_TYPES.scorebook,
+    SheetId:id,Context:{ClassId:sheet.ClassId,ArmId:sheet.ArmId,SubjectId:sheet.SubjectId},
+    DisplayContext:submissionLabel(context,'scorebook',sheet),AdvancePardon:true,Status:advanceStatus,
+    WaivedAt:at,WaivedBy:actor(user),Message:reason,CreatedAt:at,AmountKobo:rule.AmountKobo,Currency:'NGN',Deadline:rule.Deadline};
+  await io.batchCommitDocuments(env,[{collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:reference,exists:false,data:row}]);
+  return {ok:true,message:'Pardon saved. The teacher can submit this full-term sheet without payment.'};
+}
+
 export async function scorebookButtonCharge(env, branchScope, user, input, io = ioDefault) {
   const scope = { BranchId: branchScope.branchId, SchoolSection: branchScope.section,
     SessionId: clean(input.SessionId), TermId: clean(input.TermId) };
@@ -91,10 +149,15 @@ export async function scorebookButtonCharge(env, branchScope, user, input, io = 
   const settings = await io.getDocument(env, SUBMISSION_COLLECTIONS.settings, id);
   const rule = applicableSubmissionRule(settings, 'scorebook', input);
   if (!rule) return { ok: true, chargeKobo: 0 };
+  const sheet = await io.getDocument(env,sheetCollection,input.SheetId,{select:[...fields,'SheetId','SubmittedAt','TeacherUsername']});
+  if (inPeriod(sheet,scope) && sheet.SheetId && actor({username:sheet.TeacherUsername}) === actor(user)) {
+    const advance = await io.getDocument(env,SUBMISSION_COLLECTIONS.pending,await advanceRef(scope,actor(user),sheet),{select:['Status']});
+    if (advance?.Status === advanceStatus) return {ok:true,chargeKobo:0};
+  }
   const reference = await reservationReference(env, scope, user, 'scorebook', input,
     [['academicScoreSheets', input.SheetId, input.RevisionToken]]);
   const pending = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, reference,
-    { select: ['Status', 'PaidAt', 'Rule', 'Deadline', 'CreatedAt', 'AmountKobo'] });
+    { select: ['Status', 'PaidAt', 'Rule', 'PolicyRevision', 'Deadline', 'CreatedAt', 'AmountKobo'] });
   const waived = pending && ['Waived', 'Deadline extended'].includes(relieved(pending, settings).Status);
   return { ok: true, chargeKobo: waived ? 0 : pending?.AmountKobo ?? rule.AmountKobo };
 }
@@ -115,9 +178,26 @@ export async function submissionSettings(env, context, user, input, save = false
       ...(input.IncludeChoices === true ? { classes: choices('classes', 'ClassId'), subjects: choices('subjects', 'SubjectId') } : {}) };
   }
   if (!canManage) throw fail('Only authorised Academic Management reviewers can configure submission deadlines.', 403);
-  if (input.Enabled === true && !/^sk_(live|test)_/.test(clean(env.PAYSTACK_SECRET_KEY))) throw fail('Connect the school Paystack account before enabling surcharges.', 409);
+  if (!input.PardonRule && input.Enabled === true && !/^sk_(live|test)_/.test(clean(env.PAYSTACK_SECRET_KEY))) throw fail('Connect the school Paystack account before enabling surcharges.', 409);
   if (previous && (!input.RevisionToken || input.RevisionToken !== previous.__updateTime)) throw fail('These settings changed. Reload before saving.', 409);
   let extensions = previous?.Extensions || [];
+  const waiverWrites=[];
+  let groupPardons=previous?.GroupPardons || [];
+  if (input.PardonRule) {
+    const rule=previous?.Rules?.find(row=>row.RuleId===input.PardonRule);
+    const reason=clean(input.Reason);
+    if (!previous?.Enabled || !rule?.Enabled || rule.RecordType!=='scorebook' || !reason || reason.length>500) throw fail('Choose an active scorebook rule and enter a reason.');
+    const at=new Date().toISOString(), key=ruleKey(rule), by=actor(user);
+    const entries=await io.queryCollectionPages(env,SUBMISSION_COLLECTIONS.pending,{
+      filters:[{field:'ScopeKey',op:'==',value:id}],select:[...fields,'Reference','Status','Rule','PaidAt','RecordType']
+    });
+    for (const row of entries.filter(r=>inPeriod(r,scope) && r.Status==='Awaiting payment' && !r.PaidAt && r.Rule && ruleKey(r.Rule)===key)) {
+      const data={Status:'Waived',WaivedAt:at,WaivedBy:by,Message:reason};
+      waiverWrites.push({collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:row.Reference,updateTime:row.__updateTime,data,updateMask:Object.keys(data)});
+    }
+    groupPardons=[...groupPardons.filter(row=>row.Key!==key),{Key:key,At:at,By:by,Reason:reason,PolicyRevision:previous.__updateTime}];
+    input={...input,Enabled:previous.Enabled,Rules:previous.Rules.map(row=>row===rule?{...row,Enabled:false}:row)};
+  }
   if (input.PostponeRule) {
     const old = previous?.Rules.find(rule=>rule.RuleId === input.PostponeRule);
     const deadline = Date.parse(input.NewDeadline);
@@ -127,14 +207,14 @@ export async function submissionSettings(env, context, user, input, save = false
     input = {...input,Enabled:true,Rules:previous.Rules.map(rule=>rule===old ? {...rule,Deadline:new Date(deadline).toISOString()} : rule)};
     extensions = [...extensions.filter(item=>item.Key !== ruleKey(old)),{Key:ruleKey(old),Deadline:new Date(deadline).toISOString(),Reason:reason}];
   }
-  const next = { Extensions:extensions, ...scope, Enabled: input.Enabled === true, Rules: normalizeSubmissionRules(input.Rules),
+  const next = { GroupPardons:groupPardons,Extensions:extensions, ...scope, Enabled: input.Enabled === true, Rules: normalizeSubmissionRules(input.Rules),
     UpdatedBy: actor(user), UpdatedAt: new Date().toISOString() };
-  await io.batchCommitDocuments(env, [
+  await io.batchCommitDocuments(env, [...waiverWrites,
     { collectionPath: SUBMISSION_COLLECTIONS.settings, documentId: id, data: next, ...(previous ? { updateTime: previous.__updateTime } : { exists: false }) },
     { collectionPath: SUBMISSION_COLLECTIONS.history, documentId: crypto.randomUUID(), exists: false,
       data: { ...scope, Actor: actor(user), At: next.UpdatedAt, Previous: plain(previous), Current: next } }
-  ]);
-  return submissionSettings(env, context, user, input, false, io);
+  ],{allowLargeAtomicBatch:waiverWrites.length>498});
+  return {...await submissionSettings(env, context, user, input, false, io),waivedCount:waiverWrites.length};
 }
 export function submissionSummary(row) {
   return Object.fromEntries(summaryFields.map(key => [key, row[key] ?? '']));
@@ -153,7 +233,18 @@ export async function commitAcademicSubmission(env, context, user, input, type, 
   const scope = scopeOf(context), id = await submissionHash(fields.map(key => scope[key]));
   const settings = await io.getDocument(env, SUBMISSION_COLLECTIONS.settings, id);
   const rule = applicableSubmissionRule(settings, type, input);
-  if ((!rule && !settings?.Extensions?.length) || !writes.length) return io.batchCommitDocuments(env, writes, { allowLargeAtomicBatch: type === 'attendance' });
+  const sheet = context.existing;
+  const fullSheet = type === 'scorebook' && !input.ComponentId && sheet?.SheetId && inPeriod(sheet,scope)
+    && actor({username:sheet.TeacherUsername}) === actor(user)
+    && writes.some(w=>w.collectionPath === sheetCollection && w.documentId === sheet.SheetId && w.data?.Status === 'Submitted');
+  const advanceId = fullSheet ? await advanceRef(scope,actor(user),sheet) : '';
+  const advance = advanceId ? await io.getDocument(env,SUBMISSION_COLLECTIONS.pending,advanceId) : null;
+  if (advance?.Status === advanceStatus) {
+    await io.batchCommitDocuments(env,[...writes,{collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:advanceId,
+      updateTime:advance.__updateTime,data:{...plain(advance),Status:'Submitted',Relief:advanceStatus,SubmittedAt:new Date().toISOString()}}]);
+    return;
+  }
+  if ((!rule && !settings?.Extensions?.length && !settings?.GroupPardons?.length) || !writes.length) return io.batchCommitDocuments(env, writes, { allowLargeAtomicBatch: type === 'attendance' });
   // Attendance carries a membership revision guard per student so a transfer
   // cannot race the register. Keep one atomic save, including those guards.
   if (rule && (writes.length > (type === 'attendance' ? 997 : 497) || writes.some(write => !write.updateTime && write.exists !== false))) throw fail('This submission cannot be reserved safely. Ask Academic Management to review it.', 409);
@@ -173,11 +264,14 @@ export async function commitAcademicSubmission(env, context, user, input, type, 
   if (!rule) return io.batchCommitDocuments(env,writes,{allowLargeAtomicBatch:type==='attendance'});
   if (!pending) {
     pending = { ...scope, EnvironmentId: clean(env.FIREBASE_PROJECT_ID), ScopeKey: id, ActorScopeKey: `${id}:${actor(user)}`, Reference: reference, Actor: actor(user), RecordType: type,
-      Description: SUBMISSION_TYPES[type], AmountKobo: rule.AmountKobo, Currency: 'NGN', Deadline: rule.Deadline,
-      Rule: rule, Status: 'Awaiting payment', CreatedAt: new Date().toISOString(), Writes: writes,
+      Description: SUBMISSION_TYPES[type], DisplayContext:submissionLabel(context,type,input), AmountKobo: rule.AmountKobo, Currency: 'NGN', Deadline: rule.Deadline,
+      Rule: rule, PolicyRevision:settings.__updateTime || '', Status: 'Awaiting payment', CreatedAt: new Date().toISOString(), Writes: writes,
       Context: {...Object.fromEntries([...selectorFields, 'ArmId'].map(key => [key, clean(input[key])])), ...(componentId ? {ComponentId:componentId} : {})} };
     if (new TextEncoder().encode(JSON.stringify(pending)).length > 500000) throw fail('This submission is too large to reserve for payment. No charge was created.', 413);
-    try { await io.batchCommitDocuments(env, [{ collectionPath: SUBMISSION_COLLECTIONS.pending, documentId: reference, data: pending, exists: false }]); }
+    const reservation = [{collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:reference,data:pending,exists:false}];
+    if (advanceId) reservation.push({collectionPath:SUBMISSION_COLLECTIONS.pending,documentId:advanceId,
+      ...(advance ? {updateTime:advance.__updateTime} : {exists:false}),data:{ReservedReference:reference}});
+    try { await io.batchCommitDocuments(env, reservation); }
     catch (error) {
       const existing = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, reference);
       if (!existing) throw error;
@@ -250,6 +344,7 @@ async function activeAccount(env, pending, io) {
   return account;
 }
 export async function initializeSubmissionPayment(env, pending, io = ioDefault) {
+  if (pending.AdvancePardon) throw fail('This sheet has an advance pardon. Submit it from the scorebook.',409);
   if (pending.Status === 'Submitted') return { ok: true, submission: submissionSummary(pending) };
   if (pending.PaidAt) throw fail('Payment has already been received. Do not pay again; Academic Management must review the reserved submission.', 409);
   if (pending.CheckoutUrl) return { ok: true, submission: submissionSummary(pending), checkoutUrl: pending.CheckoutUrl };
@@ -269,6 +364,7 @@ export async function verifySubmissionPayment(env, reference, io = ioDefault) {
   const pending = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, reference);
   if (!pending) throw fail('Submission not found.', 404);
   if (pending.EnvironmentId !== clean(env.FIREBASE_PROJECT_ID)) throw fail('This payment belongs to a different school deployment.', 403);
+  if (pending.AdvancePardon || (pending.Status === 'Waived' && !pending.CheckoutUrl && !pending.PaidAt)) return {ok:true,submission:submissionSummary(pending)};
   if (pending.Status === 'Submitted' && (!pending.Relief || pending.PaidAt)) return { ok: true, submission: submissionSummary(pending) };
   const payment = await paystack(env, `/transaction/verify/${encodeURIComponent(reference)}`, null, io);
   if (payment.status !== 'success') return { ok: true, submission: submissionSummary(pending), message: 'Payment has not succeeded yet. Your record has not been submitted.' };
@@ -315,13 +411,13 @@ export async function submissionPaymentAction(env, context, user, input, action,
     if (cursor && !/^ACS-[a-f0-9]{64}$/.test(cursor)) throw fail('Invalid submission-register cursor.');
     const rows = await io.queryCollection(env, SUBMISSION_COLLECTIONS.pending, {
       filters: [{ field: context.permissions.canReviewScores ? 'ScopeKey' : 'ActorScopeKey', op: '==', value: context.permissions.canReviewScores ? key : `${key}:${actor(user)}` }],
-      select: [...summaryFields,'Rule'], orderBy: [{ field: '__name__' }], limit: 100,
+      select: [...summaryFields,'Rule','PolicyRevision'], orderBy: [{ field: '__name__' }], limit: 100,
       ...(cursor ? { startAfterName: `projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/${SUBMISSION_COLLECTIONS.pending}/${cursor}` } : {}) });
     const settings = await io.getDocument(env,SUBMISSION_COLLECTIONS.settings,key);
     const visible = rows.filter(row => fields.every(key => row[key] === scope[key])
       && (context.permissions.canReviewScores || row.Actor === actor(user)));
     const submissions = await Promise.all(visible.map(async row => {
-      const summary = {...submissionSummary(relieved(row,settings)),CanComplete:row.Actor===actor(user)};
+      const summary = {...submissionSummary(relieved(row,settings)),DisplayContext:row.DisplayContext || submissionLabel(context,row.RecordType,row.Context || {}),CanComplete:row.Actor===actor(user)};
       if (row.PaymentMethod === 'Salary deduction') {
         const deduction = await io.getDocument(env,'academicSalaryDeductions',row.Reference);
         summary.PayrollStatus = deduction?.Status || '';
@@ -333,6 +429,12 @@ export async function submissionPaymentAction(env, context, user, input, action,
   }
   const pending = await io.getDocument(env, SUBMISSION_COLLECTIONS.pending, clean(input.Reference));
   if (!pending || !fields.every(key => pending[key] === scope[key]) || (pending.Actor !== actor(user) && !context.permissions.canReviewScores)) throw fail('This submission is not available to your account in this school scope.', 403);
+  if (action === 'getacademicsubmissiondescription') return {ok:true,displayContext:submissionLabel(context,pending.RecordType,pending.Context || {})};
+  if (action === 'getacademicsubmissionstatus') {
+    const effective=relieved(pending,await io.getDocument(env,SUBMISSION_COLLECTIONS.settings,pending.ScopeKey));
+    return {ok:true,submission:{...submissionSummary(effective),CanComplete:pending.Actor===actor(user)}};
+  }
+  if (pending.AdvancePardon) throw fail('This sheet has an advance pardon. Submit it from the scorebook.',409);
   if (action === 'deductacademicsubmission') {
     if (pending.Actor !== actor(user)) throw fail('Only the submitting teacher can authorise a salary deduction.',403);
     if (input.AmountKobo !== pending.AmountKobo || !Number.isSafeInteger(input.AmountKobo) || input.AmountKobo <= 0)
@@ -394,6 +496,9 @@ export async function submissionPaymentAction(env, context, user, input, action,
     return {ok:true,submission:submissionSummary(waived)};
   }
   const effective = relieved(pending,await io.getDocument(env,SUBMISSION_COLLECTIONS.settings,pending.ScopeKey));
+  if (action === 'verifyacademicsubmission' && ['Waived','Deadline extended'].includes(effective.Status) && !effective.PaidAt) {
+    return {ok:true,submission:{...submissionSummary(effective),CanComplete:pending.Actor === actor(user)}};
+  }
   if (action === 'completerelievedsubmission') {
     if (pending.Actor !== actor(user)) throw fail('Only the submitting teacher can complete this record.',403);
     if (pending.Status === 'Submitted') return {ok:true,submission:submissionSummary(pending)};

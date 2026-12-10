@@ -90,6 +90,7 @@ test('paged overview skips entire invoice/payment scans and withholds incomplete
       withStaffEmployment: async (_env, rows) => rows, employmentPayrollProfile: row => row,
       accountingEditionForRequest: () => edition, accountingRequestBranch: () => 'main', accountingRowsForBranch,
       requireAccountingRole: () => {}, DEPARTMENT_ACCOUNTING_ROLES: [],
+      accountingSettingRows: async (_env, name, branch) => { assert.equal(branch, 'main'); calls.push(name); return []; },
       isDepartmentAccountingUser: () => false, listCollection: async (_env, collection) => { calls.push(collection); return []; },
       loadBranchFinanceRows: async (_env, collection, branchId) => { assert.equal(branchId, 'main'); calls.push(collection); return []; },
       listCollectionForReport: async (_env, collection) => { throw new Error(`Unbounded ${collection}`); },

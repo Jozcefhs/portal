@@ -24,7 +24,7 @@ function fixture(initial=request) {
   let row=structuredClone(initial); const commits=[]; let limits=[]; let authorizations=0;
   const ctx = { ...workflow, clean, lower, amount:Number, same:(a,b)=>lower(a)===lower(b),
     userDepartment:u=>u.department||'', canEditRequisitions:()=>false, canManageApprovalSettings:()=>false, assertFinanceRoleLimit,
-    getDocument:async()=>structuredClone(row), findOneByField:async()=>null, listCollection:async()=>limits,
+    getDocument:async()=>structuredClone(row), findOneByField:async()=>null, accountingSettingRows:async()=>limits,
     safeId:clean, nowIso:()=> '2026-10-17T11:00:00Z', actor:u=>u.displayName,
     requireDecisionAuthorization:async()=>{authorizations++;return 'Password';}, buildEndorsement:async()=>null,
     removeFirestoreMetadata:row=>row, documentVersion:row=>row.__updateTime,

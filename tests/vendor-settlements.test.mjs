@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { accountingSettingRows } from '../functions/lib/accounting-reference-cache.js';
+import { saleCostWrites } from '../functions/lib/store-cost.js';
 import assert from 'node:assert/strict';
 import vm from './helpers/module-policy-vm.mjs';
 import { readFile } from 'node:fs/promises';
@@ -186,6 +188,7 @@ function fixture(initial = [], options = {}) {
   };
   const functions = vm.runInNewContext(`${source}\n({ handleVendorSettlementAction, prepareVendorSale, snapshotVendorCart, rows })`, {
     ...rules, ...readDeps,
+    accountingSettingRows: (env, c, b) => accountingSettingRows(env, c, b, undefined, (_env, path) => list(path)),
     readVendorRows: (env,c,scope,ids) => readVendorRows(env,c,scope,ids,readDeps),
     readVendorRequests: (env,scope,ids,period) => readVendorRequests(env,scope,ids,period,readDeps),
     readVendorInventory: (env,c,branch,ids) => readVendorInventory(env,c,branch,ids,readDeps),
@@ -550,7 +553,8 @@ for (const edition of ['school','faith','organization']) {
     assert.equal(f.list('ledger').length,0); assert.equal(f.list('commerceSales').length,0);
     assert.deepEqual(f.get('accountingJournals','OLD'),before.find(([key]) => key === 'accountingJournals/OLD')[1]);
     assert.equal((await f.run('recordOpening',{...body,approvalPassword:'test-confirmation'},actor)).replayed,true);
-    assert.equal(f.commits.length,1); assert.ok(f.chartReads.every(params => params?.fresh || params === undefined));
+    assert.equal(f.commits.length,1); assert.ok(f.chartReads.every(params => params?.branchId === editionScope.BranchId));
+    assert.ok(f.chartReads.slice(1).every(params => params.fresh));
   });
   test(`${edition} historical preview rejects missing, wrong-type or inactive payable before any posting`, async () => {
     for (const replacement of [null,{Type:'Asset'},...['NO','false',false,0,'inactive','disabled'].map(Active => ({Active}))]) {
@@ -803,7 +807,7 @@ function commerceFixture(edition = 'school', section = 'tuckShop', options = {})
   const access = vm.runInNewContext(`${accessSource}\n({linkedSalesVendors,restrictVendorInventory,restrictVendorInventoryRows,assertVendorSaleReplay,vendorCustomerScope,isVendorSeller})`,{
     ...rules,queryCollectionPages:async (_env,c,opts) => f.list(c).filter(row => opts.filters.every(q => row[q.field] === q.value))});
   const policy = vm.runInNewContext(`${policySource}\n({withVendorStorePolicy})`,{...rules,getDocuments:async(_env,c,ids)=>ids.map(id=>structuredClone(f.get(c,id)||null))});
-  const context = {...f.functions,...access,...policy,inventoryQuantityNumber,procurementMovementBalance,crypto:webcrypto,Date,console,URL,URLSearchParams,
+  const context = {saleCostWrites, ...f.functions,...access,...policy,inventoryQuantityNumber,procurementMovementBalance,crypto:webcrypto,Date,console,URL,URLSearchParams,
     batchUpsertDocuments:f.commit,getDocument:async (_env,c,id) => { commerceReads.point.push({collection:c,id}); return structuredClone(f.get(c,id) || null); },listCollection:async (_env,c) => f.list(c),
     upsertDocument:async (_env,c,id,row) => f.put(c,id,row),patchDocumentFields:async (_env,c,id,row) => f.put(c,id,{...f.get(c,id),...row}),
     createDocumentIfAbsent:async (_env,c,id,row) => { const previous = f.get(c,id); if (!previous) f.put(c,id,row); return {created:!previous,document:previous || f.get(c,id)}; },

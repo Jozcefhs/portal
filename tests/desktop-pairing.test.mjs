@@ -130,9 +130,7 @@ test('branch-bound devices fail closed for unverified global and bare-ID actions
   [
     'updateApplicationStatus', 'deleteApplication', 'importStudents', 'promoteStudents',
     'getStoreOverview', 'getFormSales', 'recordSale',
-    'generateSchoolFeeInvoices', 'getAccountingOverview',
-    'saveAccountingPeriod', 'saveAccountingApprovalLimit', 'saveAccountingCloseChecklist',
-    'syncAccountingRevenue', 'savePayrollTaxProfile', 'exportBackup',
+    'generateSchoolFeeInvoices', 'savePayrollTaxProfile', 'exportBackup',
     'saveOrganisationStructure', 'saveOrganizationModulePreferences'
   ].forEach((action) => {
     assert.throws(
@@ -145,7 +143,9 @@ test('branch-bound devices fail closed for unverified global and bare-ID actions
     );
   });
 
-  for (const action of ['enrollStudent', 'getClinicRecords', 'saveClinicRecord',
+  for (const action of ['getAccountingOverview', 'getAccountingFinancePage', 'getAccountingJournalPage',
+    'syncAccountingRevenue', 'getOnlineCollections', 'saveChartAccount', 'saveAccountingPeriod',
+    'saveAccountingApprovalLimit', 'saveAccountingCloseChecklist', 'enrollStudent', 'getClinicRecords', 'saveClinicRecord',
     'getClinicInventory', 'saveClinicInventoryItem', 'deleteClinicInventoryItem', 'recordClinicStockMovement',
     'getKitchenInventory', 'saveKitchenInventoryItem', 'deleteKitchenInventoryItem', 'recordKitchenStockMovement']) {
     assert.equal(enforceDesktopDeviceActionScope(branchDevice, action, { Action: action }).Action, action);

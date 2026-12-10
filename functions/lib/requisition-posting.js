@@ -1,5 +1,5 @@
 import { batchUpsertDocuments, listCollection } from './firestore.js';
-import { getAccountingChartRows } from './accounting-reference-cache.js';
+import { accountingSettingRows, getAccountingChartRows } from './accounting-reference-cache.js';
 import { accountingChartForEdition } from './accounting-edition-scope.js';
 import { resolveOrganizationConfig } from './organization-config.js';
 import { assertRequisitionTransition } from './requisition-workflow.js';
@@ -88,7 +88,7 @@ export function validateRequisitionPosting(journal, chart, periods, edition) {
 export async function postApprovedRequisition(env, existing, user, options = {}, endorsements = []) {
   const result = buildRequisitionPosting(existing, user, options);
   const [chart, periods] = await Promise.all([
-    getAccountingChartRows(env, { fresh: true }), listCollection(env, 'accountingPeriods')
+    getAccountingChartRows(env, { fresh: true, branchId: result.journal.BranchId }), accountingSettingRows(env, 'accountingPeriods', result.journal.BranchId)
   ]);
   validateRequisitionPosting(result.journal, chart, periods, resolveOrganizationConfig({ env }).Edition);
   try {

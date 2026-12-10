@@ -96,11 +96,13 @@ for (const role of ['Form Teacher','Assistant Teacher']) test(`${role} allocates
   assert.ok(h.reads.every(r => r.filters.SessionId === 'session' && r.filters.TermId === 'term'));
 });
 
-test('new capability does not grant transfers, imports, generic writes, archiving or desktop access', async () => {
+test('class teacher profile imports do not grant new pupil placement, transfers, generic writes, archiving or desktop allocation', async () => {
   const h = harness(), p = h.context.academicManagementCapabilities(h.actor);
   assert.equal(p.canAllocateClassStudents, true);
   for (const key of ['canManageAllocations','canManageStructure','canArchive','canDelete']) assert.equal(p[key], false);
-  for (const fn of ['bulkImportAcademicStudentMemberships','manageAcademicStudentMembership','saveAcademicManagementRecord']) {
+  await assert.rejects(h.context.bulkImportAcademicStudentMemberships({}, h.actor, {...target,
+    Rows:[{FirstName:'New',Surname:'Pupil',ClassCode:'class',ArmCode:'arm'}]}),{status:403});
+  for (const fn of ['manageAcademicStudentMembership','saveAcademicManagementRecord']) {
     await assert.rejects(h.context[fn]({}, h.actor, { ...target, RecordType: 'studentmembership' }), { status: 403 });
   }
   await assert.rejects(h.context.archiveAcademicManagementRecord({}, h.actor, { ...target, RecordType: 'arm' }), { status: 403 });
@@ -162,11 +164,11 @@ function declaration(name) {
 }
 export function allocationUiFixture(role = 'Assistant Teacher') {
   const h = harness(role), data = copy(h.state);
-  data.permissions = { canAllocateClassStudents: true, canManageAllocations: false, teacherView: true };
+  data.permissions = management.academicManagementCapabilities(management.academicWebActor(teacher));
   data.allocationPeriod = { ...scope, ...period };
   data.allocationCandidates = [{ StudentRef: 'P1', StudentName: 'Test Pupil', AcademicClassId: 'class', SchoolSection: 'primary' }];
   data.students = [];
-  const c = vm.createContext({ clean: value => String(value ?? '').trim(), escapeHtml: value => String(value ?? ''),
+  const c = vm.createContext({ currentUser:teacher, clean: value => String(value ?? '').trim(), escapeHtml: value => String(value ?? ''),
     academicManagementFilters: { section: 'primary', sessionId: 'session', termId: 'term' }, academicStudentAllocationDraft: {}, academicManagementData: data,
     academicLearnerTerms: () => ({ singular: 'pupil', plural: 'pupils', Singular: 'Pupil', Plural: 'Pupils' }),
     academicSchoolStageLabel: () => 'Primary', academicArmSubjectRegister: () => '', academicArchivedMembershipWorkspace: () => '',
@@ -175,18 +177,28 @@ export function allocationUiFixture(role = 'Assistant Teacher') {
     updateAcademicCheckboxCount: () => {}, filterAcademicStudentCandidateOptions: () => {}
   });
   const names = ['academicCheckboxChoices','academicCheckboxField','academicCheckboxInputs','updateAcademicCheckboxCount','filterAcademicStudentCandidateOptions','academicRecordId','academicIsActive','academicFind','academicLabel','academicSelectOptions','academicStudentBelongsToClass',
-    'academicStudentAllocationCandidates','academicStudentPlacementClassrooms','academicCurrentMembershipRegisterRows','academicStudentWorkspace','syncAcademicStudentPlacementForm'];
+    'academicStudentAllocationCandidates','academicStudentPlacementClassrooms','academicCurrentMembershipRegisterRows','academicProfileCsvArms','academicStudentWorkspace','syncAcademicStudentPlacementForm'];
   vm.runInContext(names.map(declaration).join('\n'), c);
   return { html: c.academicStudentWorkspace(data, data), scripts: names.map(declaration).join('\n'), context: c, data };
 }
 
-test('teacher form renders Allocate only, with the assigned classroom and eligible pupil', () => {
+test('assistant teacher form renders Allocate only, with the assigned classroom and eligible pupil', () => {
   const f = allocationUiFixture();
   assert.match(f.html, /bulkAllocateAcademicStudents/);
   assert.doesNotMatch(f.html, /moveAcademicStudentMembership|student-membership-import|value="other-arm"|value="other-class"/);
   assert.match(f.html, /value="arm" selected/);
   assert.equal(f.context.academicStudentAllocationCandidates('session','term','class').candidates.length, 1);
   assert.equal(f.context.academicStudentAllocationCandidates('session','other-term','class').candidates.length, 0);
+});
+
+test('assigned form teacher sees the prefilled download and upload controls for their classroom', () => {
+  const f = allocationUiFixture('Form Teacher');
+  const form = f.html.match(/<form[^>]*data-academic-student-membership-import[^>]*>[\s\S]*?<\/form>/)[0];
+  assert.match(form,/data-profiles-only="true" data-all-arms="false"/);
+  assert.match(form,/data-academic-download-student-import/);
+  assert.match(form,/data-academic-import-student-memberships/);
+  assert.match(form,/value="class" selected/);
+  assert.doesNotMatch(form,/All arms|value="other-class"|Pupils awaiting class assignment/);
 });
 
 for (const section of ['primary','secondary']) test(`classroom assignment checks the complete scope for ${section}`, () => {

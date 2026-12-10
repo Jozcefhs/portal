@@ -68,3 +68,38 @@ export function mountAcademicAuditLog(root, {scopeKey, request, isCurrent = () =
   }
   render();
 }
+
+export async function openScoreCorrectionHistory({request, pupilName}) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'score-layout-review';
+  dialog.setAttribute('aria-labelledby','score-history-title');
+  dialog.innerHTML = `<header><h2 id="score-history-title">Score correction history</h2><button type="button">Close</button></header>
+    <label>Find pupil, admission number or assessment <input type="search"></label>
+    <p role="status">Loading recorded corrections…</p>
+    <div class="layout-comparison"><table><thead><tr><th>Pupil</th><th>Assessment</th><th>Earlier mark</th><th>New mark</th>
+    <th>Editing reactivated by</th><th>Correction authorised by</th><th>Mark changed by</th><th>Correction reason</th>
+    </tr></thead><tbody></tbody></table></div>`;
+  dialog.querySelector('button').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => dialog.remove(), {once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+  const status = dialog.querySelector('[role=status]'), search = dialog.querySelector('input');
+  const person = (name, at) => [escape(name || 'Unrecorded'), at && escape(time(at))].filter(Boolean).join('<br>');
+  try {
+    const {corrections} = await request();
+    if (!dialog.open) return;
+    const rows = corrections.map(c => ({...c, name:pupilName(c.studentRef)}));
+    function render() {
+      const query = search.value.trim().toLowerCase();
+      const matches = rows.filter(c => [c.name,c.studentRef,c.assessment].join(' ').toLowerCase().includes(query));
+      status.textContent = !rows.length ? 'No detailed correction entries were recorded for this sheet.' :
+        `${matches.length} of ${rows.length} recorded corrections shown.`;
+      dialog.querySelector('tbody').innerHTML = matches.map(c => `<tr><td>${escape(c.name)}${c.name !== c.studentRef ? '<br>'+escape(c.studentRef) : ''}</td>
+        <td>${escape(c.assessment)}</td><td>${escape(c.before)}</td><td>${escape(c.after)}</td>
+        <td>${person(c.reactivatedBy,c.reactivatedAt)}${c.reactivationReason ? '<br>'+escape(c.reactivationReason) : ''}</td>
+        <td>${person(c.authorisedBy,c.authorisedAt)}</td><td>${person(c.changedBy,c.changedAt)}</td><td>${escape(c.reason || 'Unrecorded')}</td></tr>`).join('');
+    }
+    search.addEventListener('input',render);
+    render();
+  } catch (error) { status.textContent = error.message || 'Could not load the correction history.'; }
+}

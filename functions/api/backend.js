@@ -22,7 +22,7 @@ import { schoolFeeCreditScope, schoolFeeCreditSummaryId, readSchoolFeeCreditHist
   listSchoolFeeCreditCandidates } from '../lib/school-fee-credit-scope.js';
 import { runSchoolFeeCreditSchedule } from '../lib/school-fee-credit-scheduler.js';
 import { financeMoney, financeDate, financeData, financeWrite, financeFailure, financeOperationId, journalFinancialSignature, assertFinanceRoleLimit } from '../lib/accounting-mutation-guards.js';
-import { getAccountingChartRows, invalidateAccountingChartRows, primeAccountingChartRows } from '../lib/accounting-reference-cache.js';
+import { accountingSettingPath, accountingSettingRows, getAccountingChartRows, invalidateAccountingChartRows, primeAccountingChartRows } from '../lib/accounting-reference-cache.js';
 import { continueRevenueSync, revenueSyncWrite, revenueSyncReader } from '../lib/accounting-revenue-sync.js';
 import { mergeSchoolBranchMetadata, saveBranchSchoolSection } from '../lib/branch-school-presentation.js';
 import { canonicalSchoolBranchId, deleteSchoolDocument, getSchoolDocumentById, getSchoolDocumentsById, getSchoolStructure, invalidateSchoolStructureCache, listSchoolCollection, normalizeSchoolStructure, querySchoolCollection, safeScopeId, scopedCollectionPath, schoolCollectionPaths, schoolSectionFor, upsertSchoolDocument } from '../lib/school-scope.js';
@@ -1057,7 +1057,9 @@ const BRANCH_BOUND_DEVICE_ACTIONS = new Set([
   'getAccountsOverview', 'getAccountSnapshot', 'getHistoricalPaymentTemplateAccounts', 'importHistoricalPayments', 'recordManualPayment',
   'getWalletCardAccount', 'saveWalletCard', 'recordWalletPurchase', 'schoolFeeInvoiceCredit',
   'getTuckShopCatalog', 'searchTuckShopCustomers', 'recordTuckShopStaffSale',
-  'getAccountingRequisitionDocument',
+  'getAccountingRequisitionDocument', 'getAccountingOverview', 'getAccountingJournalPage', 'getAccountingFinancePage',
+  'getOnlineCollections', 'syncAccountingRevenue', 'saveChartAccount', 'saveAccountingPeriod',
+  'saveAccountingApprovalLimit', 'saveAccountingCloseChecklist',
   'saveAccountingJournal', 'saveAccountingExpense', 'saveAccountingBudget',
   'submitAccountingImprest', 'reviewAccountingImprest', 'issueAccountingImprest',
   'submitAccountingImprestRetirement', 'verifyAccountingImprestRetirement',
@@ -3700,7 +3702,7 @@ export async function reconcileStudentBilling(env, student, token, actor) {
   let managedCredit = await readManagedSchoolFeeCreditSummary(env, creditIdentity, {}, { summaries: data.accountSummaries });
   const linkedReferences = accountRefsFrom(student).filter((ref) => !sameText(ref, accountRef));
   const today = nowIso().slice(0, 10);
-  if (!plan.creditReviewOnly && await accountingPeriodIsClosed(env, today)) { const error = new Error('The posting date belongs to a closed accounting period.'); error.status = 409; throw error; }
+  if (!plan.creditReviewOnly && await accountingPeriodIsClosed(env, today, plan.profile.BranchId)) { const error = new Error('The posting date belongs to a closed accounting period.'); error.status = 409; throw error; }
   // Trace existing receipts and allocations before extending billing. This
   // established routine refuses inconsistent legacy credit instead of inventing it.
   // A charge-only posting must not repair journals or allocate credit against
@@ -3898,9 +3900,9 @@ export async function reverseBoardingWearCharge(env, student, token, actor, appr
   const plan = await boardingWearReversalPlan(student, data);
   if (!plan.ready || plan.previewToken !== token) { const error = new Error(plan.reason || 'Financial records changed after preview. Review again.'); error.status = 409; throw error; }
   const date = nowIso().slice(0, 10);
-  if (await accountingPeriodIsClosed(env, date)) { const error = new Error('The reversal posting period is closed.'); error.status = 409; throw error; }
+  if (await accountingPeriodIsClosed(env, date, student.BranchId)) { const error = new Error('The reversal posting period is closed.'); error.status = 409; throw error; }
   for (const journal of plan.baselineJournals) {
-    if (await accountingPeriodIsClosed(env, journal.Date)) { const error = new Error('A missing original journal belongs to a closed period; finance review is required.'); error.status = 409; throw error; }
+    if (await accountingPeriodIsClosed(env, journal.Date, journal.BranchId)) { const error = new Error('A missing original journal belongs to a closed period; finance review is required.'); error.status = 409; throw error; }
   }
   const invoice = data.invoices.find((row) => sameText(row.InvoiceId || row.invoiceId || row.__id, plan.invoiceId));
   const reversalId = `BOW-REV-${safeDocumentId(plan.invoiceId)}`;
@@ -5522,7 +5524,7 @@ async function createSchoolPaymentReclassificationIfAbsent(env, journal, financi
     }
     return false;
   }
-  if (await accountingPeriodIsClosed(env, journal.Date)) {
+  if (await accountingPeriodIsClosed(env, journal.Date, journal.BranchId)) {
     const err = new Error(`Reclassification ${journal.JournalNo} falls in a closed accounting period; finance review is required.`);
     err.status = 409;
     throw err;
@@ -5582,7 +5584,7 @@ async function writePaymentAccountingJournal(env, payment, hasMatchingInvoice, f
     }
     return prior;
   }
-  if (!prior && await accountingPeriodIsClosed(env, journal.Date)) {
+  if (!prior && await accountingPeriodIsClosed(env, journal.Date, journal.BranchId)) {
     const err = new Error('The payment date belongs to a closed accounting period; finance review is required.');
     err.status = 409;
     throw err;
@@ -5738,7 +5740,7 @@ async function upsertSystemJournalIfChanged(env, journal, financialScope = null)
     err.status = 409;
     throw err;
   }
-  if (!prior && await accountingPeriodIsClosed(env, journal.Date)) {
+  if (!prior && await accountingPeriodIsClosed(env, journal.Date, journal.BranchId)) {
     const err = new Error(`System journal ${journal.JournalNo} belongs to a closed period; finance review is required.`);
     err.status = 409;
     throw err;
@@ -5890,7 +5892,7 @@ export async function syncSchoolAccountCreditJournals(env, accountRef, linkedRef
     ...baselineJournals
   ]) {
     const prior = await readScopedFinancialDocument(env, 'accountingJournals', safeDocumentId(journal.JournalNo), financialScope, 'Reconciliation journal', { accountRequired: false });
-    if (!prior && await accountingPeriodIsClosed(env, journal.Date)) {
+    if (!prior && await accountingPeriodIsClosed(env, journal.Date, journal.BranchId)) {
       return { repaired: 0, unreconciledLegacyActions: [], unreconciledAllocation: {
         receivedSchoolCredit, appliedToSchoolInvoices, withdrawnCredit,
         journalNo: journal.JournalNo, reason: 'Missing journal belongs to a closed accounting period.'
@@ -6074,7 +6076,7 @@ async function applyDueSchoolFeeCreditsForAccount(env, accountRef, linkedReferen
   }
   const allocation = calculateDueSchoolFeeCreditAllocations(invoices, ledger, today);
   if (allocation.allocations.length) {
-    if (await accountingPeriodIsClosed(env, today)) {
+    if (await accountingPeriodIsClosed(env, today, financialScope?.branchId || allocation.allocations[0]?.invoice?.BranchId)) {
       const err = new Error('The credit-allocation date belongs to a closed accounting period; finance review is required.');
       err.status = 409;
       throw err;
@@ -6313,7 +6315,7 @@ export async function recordManualPayment(env, body, { reviewWalletDuplicates = 
     message: 'This payment already has an audited correction. Its original receipt and correction remain unchanged.' };
   let duplicate = Boolean(payment);
   let paymentDocumentId = safeDocumentId(existingPayment?.__id || reference);
-  if (!payment && await accountingPeriodIsClosed(env, clean(body.PaidAt || body.paidAt) || nowIso())) {
+  if (!payment && await accountingPeriodIsClosed(env, clean(body.PaidAt || body.paidAt) || nowIso(), paymentScope?.branchId || body.BranchId)) {
     const err = new Error('The payment date belongs to a closed accounting period; record an approved current-period adjustment instead.');
     err.status = 409;
     throw err;
@@ -6510,7 +6512,7 @@ export async function recordManualPayment(env, body, { reviewWalletDuplicates = 
         .map((allocation) => buildSchoolInvoiceCreditPaymentJournal(allocation.invoice, payment, allocation.AppliedCredit))
         .filter(Boolean)
       : [];
-    if (schoolCreditJournals.length && await accountingPeriodIsClosed(env, payment.PaidAt || payment.PaymentDate || payment.Date || nowIso())) {
+    if (schoolCreditJournals.length && await accountingPeriodIsClosed(env, payment.PaidAt || payment.PaymentDate || payment.Date || nowIso(), payment.BranchId)) {
       const err = new Error('The payment allocation belongs to a closed accounting period; finance review is required.');
       err.status = 409;
       throw err;
@@ -7575,7 +7577,7 @@ export async function schoolFeeInvoiceCredit(env, body, db = {
     throw financeFailure('The amount exceeds the available school-fee credit or the unpaid invoice balance.', 409);
   }
   const now = nowIso(), today = now.slice(0, 10);
-  if (await db.accountingPeriodIsClosed(env, today)) throw financeFailure('The allocation date belongs to a closed accounting period.', 409);
+  if (await db.accountingPeriodIsClosed(env, today, scope.branchId)) throw financeFailure('The allocation date belongs to a closed accounting period.', 409);
   if (!managed) {
     const check = await db.syncSchoolAccountCreditJournals(env, scope.accountRef,
       scope.references.filter(ref => ref !== scope.accountRef), { ...history.scope, strictReads: true });
@@ -7831,7 +7833,7 @@ async function recordCreditAction(env, body) {
   }
 
   const date = nowIso();
-  if (await accountingPeriodIsClosed(env, date)) {
+  if (await accountingPeriodIsClosed(env, date, account.BranchId)) {
     const err = new Error('This accounting period is closed.');
     err.status = 409;
     throw err;
@@ -7849,7 +7851,7 @@ async function recordCreditAction(env, body) {
   const offsetAccount = clean(body.OffsetAccountCode || body.offsetAccountCode);
   if (['refund to parent', 'refund', 'manual credit adjustment', 'manual_credit', 'credit_adjustment',
     'manual debit adjustment', 'debit_adjustment'].includes(action)) {
-    const chart = await getAccountingChartRows(env);
+    const chart = await getAccountingChartRows(env, { branchId: account.BranchId });
     const wanted = ['refund to parent', 'refund'].includes(action) ? paymentAccount : offsetAccount;
     const selected = chart.find((row) => sameText(row.Code || row.__id, wanted) && yesNo(row.Active || 'YES') === 'YES');
     if (!selected || (['refund to parent', 'refund'].includes(action) &&
@@ -8637,10 +8639,10 @@ async function seedAccountingChart(env) {
   return additions.length;
 }
 
-async function accountingPeriodIsClosed(env, dateText) {
+async function accountingPeriodIsClosed(env, dateText, branchId = 'main') {
   const date = clean(dateText).slice(0, 10);
   if (!date) return false;
-  const periods = await listCollection(env, 'accountingPeriods');
+  const periods = await accountingSettingRows(env, 'accountingPeriods', branchId);
   return periods.some((row) => {
     const status = lower(row.Status || row.status);
     return status === 'closed' && date >= clean(row.StartDate || row.startDate) && date <= clean(row.EndDate || row.endDate);
@@ -8784,11 +8786,11 @@ export async function saveAccountingJournal(env, body, system = false, options =
     }
     return options.prepareOnly ? { payload: existing, existing } : existing;
   }
-  if (lower(status) === 'posted' && await accountingPeriodIsClosed(env, date)) throw financeFailure('This accounting period is closed.', 409);
-  let chartRows = await getAccountingChartRows(env);
+  if (lower(status) === 'posted' && await accountingPeriodIsClosed(env, date, branchId)) throw financeFailure('This accounting period is closed.', 409);
+  let chartRows = await getAccountingChartRows(env, { branchId });
   if (!chartRows.length) {
     await seedAccountingChart(env);
-    chartRows = await getAccountingChartRows(env);
+    chartRows = await getAccountingChartRows(env, { branchId });
   }
   const edition = accountingEditionForRequest(env, body);
   const activeCodes = new Set(accountingChartForEdition(chartRows, edition)
@@ -9285,14 +9287,15 @@ async function saveChartAccount(env, body) {
     err.status = 400;
     throw err;
   }
-  const existing = await getDocumentByIdOrField(env, 'chartOfAccounts', code, 'Code') || {};
+  const branchId = accountingRequestBranch(body);
+  const existing = (await getAccountingChartRows(env, { branchId, fresh: true })).find(row => clean(row.Code || row.__id) === code) || {};
   const payload = {
     ...existing, Code: code, Name: clean(body.Name || body.name), Type: clean(body.Type || body.type),
     Group: clean(body.Group || body.group), NormalBalance: clean(body.NormalBalance || body.normalBalance) || 'Debit',
     Active: yesNo(body.Active ?? body.active ?? 'YES') || 'YES', System: clean(existing.System || 'NO'),
     CreatedAt: existing.CreatedAt || nowIso(), UpdatedAt: nowIso()
   };
-  await upsertDocument(env, 'chartOfAccounts', safeDocumentId(code), payload);
+  await upsertDocument(env, accountingSettingPath('chartOfAccounts', branchId), safeDocumentId(code), payload);
   invalidateAccountingChartRows();
   await writeAccountingAudit(env, existing.Code ? 'UPDATE' : 'CREATE', 'Chart Account', code, body, payload.Name);
   return { ok: true, message: 'Chart of account saved.', account: payload };
@@ -9607,7 +9610,7 @@ function accountingImprestOpenClaimId(record = {}) {
 }
 
 async function requireDesktopImprestApproval(env, body, value) {
-  assertFinanceRoleLimit(await listCollection(env, 'accountingApprovalLimits'), clean(body.UserRole), 'Imprest', value);
+  assertFinanceRoleLimit(await accountingSettingRows(env, 'accountingApprovalLimits', accountingWriteBranch(body)), clean(body.UserRole), 'Imprest', value);
   if (clean(body.UserRole) === 'Super Admin') return;
   const user = await getDocumentByIdOrField(env, 'staffUsers', body.UserUsername, 'Username');
   if (!user || yesNo(user.ApprovalEnabled ?? 'NO') !== 'YES' ||
@@ -9737,7 +9740,7 @@ async function reviewAccountingImprest(env, body) {
       err.status = 400;
       throw err;
     }
-    await requireDesktopImprestApproval(env, body, approved);
+    await requireDesktopImprestApproval(env, { ...body, BranchId: record.BranchId || 'main' }, approved);
   }
   const timestamp = nowIso();
   const payload = {
@@ -9961,7 +9964,8 @@ export function reconciliationDifference(statement, book, outstandingDeposits = 
 }
 
 async function saveAccountingPeriod(env, body) {
-  requireAccountingRole(body, ['Super Admin']);
+  const branchId = accountingRequestBranch(body);
+  requireAccountingRole(body, branchId === 'all' ? ['Super Admin'] : ['Super Admin', 'Accounts Officer']);
   const id = clean(body.PeriodId || body.periodId) || `${safeDocumentId(body.StartDate)}-${safeDocumentId(body.EndDate)}`;
   const payload = {
     PeriodId: id, Name: clean(body.Name || body.name), StartDate: clean(body.StartDate || body.startDate),
@@ -9973,14 +9977,14 @@ async function saveAccountingPeriod(env, body) {
     const err = new Error('A valid period start and end date are required.'); err.status = 400; throw err;
   }
   if (lower(payload.Status) === 'closed') {
-    const checklist = (await listCollection(env, 'accountingCloseChecklist')).filter((row) => sameText(row.PeriodId, id));
+    const checklist = (await accountingSettingRows(env, 'accountingCloseChecklist', branchId)).filter((row) => sameText(row.PeriodId, id));
     const incomplete = checklist.filter((row) => yesNo(row.Required ?? 'YES') === 'YES' && lower(row.Status) !== 'completed');
     if (!checklist.length || incomplete.length) {
       const err = new Error(`Complete the month-end checklist before closing this period (${incomplete.length || 'all'} item(s) remaining).`);
       err.status = 409; throw err;
     }
-    const banks = await listCollection(env, 'accountingBanks');
-    const reconciliations = (await listCollection(env, 'accountingReconciliations')).filter((row) => clean(row.StatementDate) >= payload.StartDate && clean(row.StatementDate) <= payload.EndDate);
+    const banks = await loadBranchFinanceRows(env, 'accountingBanks', branchId);
+    const reconciliations = (await loadBranchFinanceRows(env, 'accountingReconciliations', branchId)).filter((row) => clean(row.StatementDate) >= payload.StartDate && clean(row.StatementDate) <= payload.EndDate);
     const activeBanks = banks.filter((row) => yesNo(row.Active ?? 'YES') === 'YES');
     const allBanksReconciled = activeBanks.every((bank) => reconciliations.some((row) => sameText(row.BankId, bank.BankId) && lower(row.Status) === 'completed' && Math.abs(asMoneyNumber(row.Difference)) <= 0.005));
     if (activeBanks.length && !allBanksReconciled) {
@@ -9988,8 +9992,8 @@ async function saveAccountingPeriod(env, body) {
       err.status = 409; throw err;
     }
   }
-  await upsertDocument(env, 'accountingPeriods', safeDocumentId(id), payload);
-  await seedAccountingCloseChecklist(env, id);
+  await upsertDocument(env, accountingSettingPath('accountingPeriods', branchId), safeDocumentId(id), payload);
+  await seedAccountingCloseChecklist(env, id, branchId);
   await writeAccountingAudit(env, 'SAVE', 'Accounting Period', id, body, payload.Status);
   return { ok: true, message: `Accounting period saved as ${payload.Status}.`, period: payload };
 }
@@ -10023,7 +10027,7 @@ async function seedAccountingApprovalLimits(env) {
 
 async function requireAccountingApprovalLimit(env, body, transactionType, amount) {
   const role = clean(body.UserRole || body.userRole);
-  assertFinanceRoleLimit(await listCollection(env, 'accountingApprovalLimits'), role, transactionType, amount);
+  assertFinanceRoleLimit(await accountingSettingRows(env, 'accountingApprovalLimits', accountingWriteBranch(body)), role, transactionType, amount);
   if (role === 'Super Admin') return;
   const username = clean(body.UserUsername || body.userUsername);
   const users = await listCollection(env, 'staffUsers');
@@ -10038,25 +10042,26 @@ async function requireAccountingApprovalLimit(env, body, transactionType, amount
 }
 
 async function saveAccountingApprovalLimit(env, body) {
-  requireAccountingRole(body, ['Super Admin']);
+  const branchId = accountingRequestBranch(body);
+  requireAccountingRole(body, branchId === 'all' ? ['Super Admin'] : ['Super Admin', 'Accounts Officer']);
   const role = clean(body.Role || body.role);
   const type = clean(body.TransactionType || body.transactionType);
   if (!role || !type) { const err = new Error('Role and transaction type are required.'); err.status = 400; throw err; }
   const id = safeDocumentId(`${role}-${type}`);
   if (!['Management', 'Super Admin', 'Accounts Officer'].includes(role) || !['Expense', 'Supplier Bill', 'Imprest', 'Concession'].includes(type)) throw financeFailure('Choose a valid approval role and transaction type.');
   const payload = { Role: role, TransactionType: type, PolicyVersion: 2, MaxAmount: financeMoney(body.MaxAmount ?? body.maxAmount, 'Approval limit'), Active: yesNo(body.Active ?? 'YES') || 'YES', UpdatedAt: nowIso(), UpdatedBy: clean(body.RecordedBy) };
-  await upsertDocument(env, 'accountingApprovalLimits', id, payload);
+  await upsertDocument(env, accountingSettingPath('accountingApprovalLimits', branchId), id, payload);
   await writeAccountingAudit(env, 'SAVE', 'Approval Limit', id, body, `${role}: ${payload.MaxAmount}`);
   return { ok: true, message: 'Approval limit saved.', limit: payload };
 }
 
-async function seedAccountingCloseChecklist(env, periodId) {
+async function seedAccountingCloseChecklist(env, periodId, branchId = 'all') {
   if (!periodId) return;
-  const existing = await listCollection(env, 'accountingCloseChecklist');
+  const existing = await accountingSettingRows(env, 'accountingCloseChecklist', branchId);
   for (let index = 0; index < DEFAULT_CLOSE_CHECKLIST.length; index += 1) {
     const id = safeDocumentId(`${periodId}-${index + 1}`);
     if (existing.some((row) => sameText(row.__id, id) || sameText(row.ChecklistId, id))) continue;
-    await upsertDocument(env, 'accountingCloseChecklist', id, { ChecklistId: id, PeriodId: periodId, SortOrder: index + 1,
+    await upsertDocument(env, accountingSettingPath('accountingCloseChecklist', branchId), id, { ChecklistId: id, PeriodId: periodId, SortOrder: index + 1,
       Item: DEFAULT_CLOSE_CHECKLIST[index], Required: 'YES', Status: 'Pending', CompletedAt: '', CompletedBy: '', Notes: '' });
   }
 }
@@ -10065,12 +10070,13 @@ async function saveAccountingCloseChecklist(env, body) {
   requireAccountingRole(body, ['Super Admin', 'Accounts Officer', 'Management']);
   const id = clean(body.ChecklistId || body.checklistId);
   if (!id) { const err = new Error('Checklist item is required.'); err.status = 400; throw err; }
-  const existing = await getDocumentByIdOrField(env, 'accountingCloseChecklist', id, 'ChecklistId');
+  const branchId = accountingRequestBranch(body);
+  const existing = (await accountingSettingRows(env, 'accountingCloseChecklist', branchId)).find(row => clean(row.ChecklistId || row.__id) === id);
   if (!existing) { const err = new Error('Checklist item was not found.'); err.status = 404; throw err; }
   const status = clean(body.Status || body.status || 'Pending');
   const payload = { ...existing, Status: status, Notes: clean(body.Notes || body.notes),
     CompletedAt: lower(status) === 'completed' ? nowIso() : '', CompletedBy: lower(status) === 'completed' ? clean(body.RecordedBy) : '' };
-  await upsertDocument(env, 'accountingCloseChecklist', safeDocumentId(id), payload);
+  await upsertDocument(env, accountingSettingPath('accountingCloseChecklist', branchId), safeDocumentId(id), payload);
   await writeAccountingAudit(env, 'UPDATE', 'Close Checklist', id, body, status);
   return { ok: true, message: 'Month-end checklist updated.', item: payload };
 }
@@ -10131,7 +10137,7 @@ async function saveAccountingSupplierBill(env, body) {
       const err = new Error('This supplier invoice reference has already been recorded for the selected supplier.'); err.status = 409; throw err;
     }
   }
-  if (['approved', 'posted', 'rejected'].includes(lower(status))) await requireAccountingApprovalLimit(env, body, 'Supplier Bill', amount);
+  if (['approved', 'posted', 'rejected'].includes(lower(status))) await requireAccountingApprovalLimit(env, { ...body, BranchId: branchId }, 'Supplier Bill', amount);
   const payload = { ...existing, BillNo: billNo, BranchId: branchId, VendorId: clean(body.VendorId), VendorName: clean(body.VendorName || body.Vendor),
     InvoiceReference: invoiceReference, Date: financeDate(clean(body.Date) || nowIso().slice(0, 10), 'Bill date'),
     DueDate: clean(body.DueDate) ? financeDate(body.DueDate, 'Bill due date') : '', Description: clean(body.Description), Amount: amount, PaidAmount: asMoneyNumber(existing.PaidAmount), BalanceAmount: amount - asMoneyNumber(existing.PaidAmount),
@@ -10349,7 +10355,7 @@ async function saveAccountingAdjustment(env, body) {
   if (current === 'approved' && accountingAdjustmentSignature(existing) !== signature) throw financeFailure('Approved adjustment details cannot change during posting. Reject and resubmit it for a new approval first.', 409);
   const adjustmentJournal = buildAccountingAdjustmentJournal(payload, accountingEditionForRequest(env, body));
   if (['approved', 'posted', 'rejected'].includes(target)) {
-    await requireAccountingApprovalLimit(env, { ...body, AccountCode: adjustmentJournal.Lines[0].AccountCode }, 'Concession', amount);
+    await requireAccountingApprovalLimit(env, { ...body, BranchId: payload.BranchId, AccountCode: adjustmentJournal.Lines[0].AccountCode }, 'Concession', amount);
   }
   const writes = [];
   if (lower(status) === 'posted') {
@@ -10897,7 +10903,7 @@ async function getAccountingOverview(env, body = {}) {
     if (!department) { const err = new Error('A department must be assigned to this user.'); err.status = 403; throw err; }
     await seedAccountingChart(env);
     const [chart, expenses, budgets, vendors, supplierBills, imprests] = await Promise.all([
-      listCollection(env, 'chartOfAccounts'), loadBranchFinanceRows(env, 'accountingExpenses', branchId), loadBranchFinanceRows(env, 'accountingBudgets', branchId),
+      getAccountingChartRows(env, { branchId }), loadBranchFinanceRows(env, 'accountingExpenses', branchId), loadBranchFinanceRows(env, 'accountingBudgets', branchId),
       loadBranchFinanceRows(env, 'accountingVendors', branchId), loadBranchFinanceRows(env, 'accountingSupplierBills', branchId), loadBranchFinanceRows(env, 'accountingImprests', branchId)
     ]);
     return {
@@ -10921,11 +10927,13 @@ async function getAccountingOverview(env, body = {}) {
   // Leave a small clock-skew margin so Firestore never sees a future readTime.
   const reportReadTime = pagedJournals ? new Date(Date.now() - 2000).toISOString() : '';
   const snapshotQuery = reportReadTime ? { query: `readTime=${encodeURIComponent(reportReadTime)}` } : undefined;
-  // Reference settings remain organisation-wide; operational records do not.
-  const sharedCollections = new Set(['chartOfAccounts', 'accountingPeriods', 'accountingApprovalLimits',
+  const branchSettings = new Set(['chartOfAccounts', 'accountingPeriods', 'accountingApprovalLimits', 'accountingCloseChecklist']);
+  const sharedCollections = new Set([
     PAYROLL_TAX_COLLECTIONS.profiles, PAYROLL_TAX_COLLECTIONS.components, PAYROLL_TAX_COLLECTIONS.bands,
     PAYROLL_TAX_COLLECTIONS.reliefs, PAYROLL_TAX_COLLECTIONS.mappings]);
-  const listSnapshot = (collection) => sharedCollections.has(collection)
+  const listSnapshot = (collection) => branchSettings.has(collection)
+    ? accountingSettingRows(env, collection, branchId, snapshotQuery)
+    : sharedCollections.has(collection)
     ? listCollection(env, collection, snapshotQuery)
     : loadBranchFinanceRows(env, collection, branchId, { readTime: reportReadTime });
   const reportSnapshot = collection => loadBranchFinanceRows(env, collection, branchId, { report: true, readTime: reportReadTime });
@@ -10959,7 +10967,7 @@ async function getAccountingOverview(env, body = {}) {
   const scopedImprests = branchRows(imprests);
   const scopedAssets = branchRows(assets);
   const scopedAdjustments = branchRows(adjustments);
-  const scopedCloseChecklist = branchRows(closeChecklist);
+  const scopedCloseChecklist = closeChecklist;
   const scopedBankStatementItems = branchRows(bankStatementItems);
   const scopedInvoices = branchRows(invoices);
   const scopedPayments = branchRows(payments);

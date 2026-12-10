@@ -1,5 +1,6 @@
 import {applySubmissionDeductions,approveSubmissionDeductions} from '../functions/lib/payroll/submission-deductions.js';
 import test from 'node:test';
+import { accountingSettingRows } from '../functions/lib/accounting-reference-cache.js';
 import assert from 'node:assert/strict';
 import vm from './helpers/module-policy-vm.mjs';
 import { readFile } from 'node:fs/promises';
@@ -61,6 +62,7 @@ function fixture(edition = 'school', overrides = {}, realApproval = false) {
     }
   };
   const context = {
+    accountingSettingRows: (env, c, b) => accountingSettingRows(env, c, b, undefined, context.listCollection),
     withStaffEmployment: async (_env, rows) => rows, employmentPayrollProfile: row => row,
     ...guards, ...imprest, ...branches, ...runGuards, clean, lower,
     applySubmissionDeductions, approveSubmissionDeductions, pendingSubmissionDeductions: async () => [],
@@ -399,7 +401,7 @@ test('retirement returned for correction remains fully outstanding', async () =>
 });
 
 function webContext(extra = {}) {
-  return { clean, lower, amount: value => Number(value || 0),
+  return { accountingSettingRows: (env, c, b) => accountingSettingRows(env, c, b, undefined, extra.listCollection), clean, lower, amount: value => Number(value || 0),
     validateRequisitionPosting, resolveOrganizationConfig,
     capabilities: () => ({ canApprove: true, canAccountsReview: true, canViewAll: true }),
     safeId: clean, same: (a, b) => lower(a) === lower(b), ...extra };
@@ -407,7 +409,7 @@ function webContext(extra = {}) {
 test('desktop and web approvals apply transaction role caps before personal or Super Admin grants', async () => {
   for (const role of ['Accounts Officer', 'Super Admin']) {
     const limit = { Role: role, TransactionType: 'Imprest', MaxAmount: 50, Active: 'YES' };
-    const context = { clean, ...guards, listCollection: async () => [limit],
+    const context = { clean, ...guards, ...branches, accountingSettingRows: (env, c, b) => accountingSettingRows(env, c, b, undefined, context.listCollection), listCollection: async () => [limit],
       getDocumentByIdOrField: async () => ({ ApprovalEnabled: 'YES', ApprovalMaxAmount: 1000 }),
       yesNo: value => value, asMoneyNumber: Number };
     const desktop = vm.runInNewContext(`(${declaration(backend, 'requireDesktopImprestApproval')})`, context);
@@ -424,7 +426,7 @@ test('desktop and web approvals apply transaction role caps before personal or S
 });
 
 test('approval limit lookup errors fail closed and personal approval limits still apply', async () => {
-  const context = { clean, ...guards,
+  const context = { clean, ...guards, ...branches, accountingSettingRows: (env, c, b) => accountingSettingRows(env, c, b, undefined, context.listCollection),
     listCollection: async () => { throw new Error('Limit read failed'); },
     getDocumentByIdOrField: async () => ({ ApprovalEnabled: 'YES', ApprovalMaxAmount: 50 }),
     yesNo: value => value, asMoneyNumber: Number, amount: Number };

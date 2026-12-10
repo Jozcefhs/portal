@@ -181,6 +181,18 @@
             <div class="settings-fields two-column">
               <div class="settings-field"><label for="resultSignatoryName">Result slip signatory</label><input id="resultSignatoryName" name="ResultSignatoryName"></div>
               <div class="settings-field"><label for="resultSignatoryTitle">Result slip title</label><input id="resultSignatoryTitle" name="ResultSignatoryTitle"></div>
+              <div class="settings-field" id="branchResultSignature" hidden>
+                <label for="branchResultAddress">Address on branch results</label>
+                <input id="branchResultAddress" name="ResultAddress" placeholder="Use saved branch address">
+                <label for="branchResultEmail">Email on branch results</label>
+                <input id="branchResultEmail" name="ResultEmail" type="email" placeholder="Use saved branch email">
+                <label for="resultSignatureFile">Branch result signature</label>
+                <small>Save the signatory name first. Choose their PNG or JPEG signature (up to 256 KB).</small>
+                <img id="resultSignaturePreview" hidden width="110" alt="Saved result signature">
+                <input id="resultSignatureFile" type="file" accept="image/png,image/jpeg">
+                <button type="button" id="saveResultSignature">Save signature</button>
+                <button type="button" id="removeResultSignature">Remove signature</button>
+              </div>
               <div class="settings-field"><label for="offerSignatoryName">Offer letter signatory</label><input id="offerSignatoryName" name="OfferSignatoryName"></div>
               <div class="settings-field"><label for="offerSignatoryTitle">Offer letter title</label><input id="offerSignatoryTitle" name="OfferSignatoryTitle"></div>
               <div class="settings-field"><label for="admissionSignatoryName">Admission letter signatory</label><input id="admissionSignatoryName" name="AdmissionSignatoryName"></div>
@@ -686,6 +698,6 @@
   <script src="js/action-feedback.js?v=20260729-action-feedback"></script>
   <script src="js/app-dialogs.js?v=20261016-grouped-form-validation"></script>
   <script src="js/paystack-connection-status.js?v=20261013-paystack-activation"></script>
-  <script src="js/setup.js?v=20261122-section-cumulative-officer-release"></script>
+  <script src="js/setup.js?v=20261209-branch-signature"></script>
 </body>
 </html>

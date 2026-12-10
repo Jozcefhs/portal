@@ -84,3 +84,22 @@ test('API checks role and school scope before querying; index matches pagination
   const indexes=JSON.parse(await readFile(new URL('../firestore.school.indexes.json',import.meta.url),'utf8')).indexes;
   assert.ok(indexes.some(index=>index.collectionGroup==='academicManagementAudit' && index.fields[0].fieldPath==='BranchId' && index.fields[1].fieldPath==='Timestamp' && index.fields[1].order==='DESCENDING'));
 });
+
+test('score history links each correction to its recorded reactivation and preserves a zero mark', async () => {
+  const {scoreCorrectionHistory} = await import('../functions/lib/academic-audit-log.js');
+  const open = {Action:'REACTIVATE_CLASS_SCORE_EDITING', Actor:'First reviewer', ActorUsername:'first', Timestamp:'2026-10-23T08:00:00Z', Details:'Reconcile paper marks'};
+  const later = {...open,Actor:'Second reviewer',ActorUsername:'second',Timestamp:'2026-10-23T12:00:00Z'};
+  const cell = {CellId:'ca1',Before:{RawScore:0},After:{RawScore:50},AuthorisedBy:'first',AuthorisedAt:open.Timestamp,Reason:'Paper checked'};
+  const change = {Actor:'Teacher',ActorUsername:'teacher',Timestamp:'2026-10-27T12:00:00Z',ScoreCorrections:[{StudentRef:'P1',Cells:[cell]}]};
+  const [row] = scoreCorrectionHistory([later,change,open],[{Id:'ca1',Name:'CA1'}]);
+  assert.deepEqual([row.studentRef,row.assessment,row.before,row.after,row.reactivatedBy,row.authorisedAt,row.changedBy,row.reason],
+    ['P1','CA1',0,50,'First reviewer',open.Timestamp,'Teacher','Paper checked']);
+  const [unknown] = scoreCorrectionHistory([change,later]);
+  assert.equal(unknown.reactivatedBy,'');
+  assert.equal(unknown.authorisedBy,'first');
+  cell.ReactivatedBy = 'First reviewer'; cell.ReactivatedAt = open.Timestamp;
+  cell.AuthorisedBy = 'teacher'; cell.AuthorisedAt = change.Timestamp;
+  const [individual] = scoreCorrectionHistory([change,open,later]);
+  assert.equal(individual.reactivatedBy,'First reviewer');
+  assert.equal(individual.authorisedBy,'Teacher');
+});

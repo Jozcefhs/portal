@@ -33,7 +33,7 @@ function storeHarness(initial = approved, overrides = {}) {
     buildRequisitionPosting, validateRequisitionPosting, resolveOrganizationConfig,
     fail: (message, status, code) => { throw Object.assign(new Error(message), { status, code }); },
     getAccountingChartRows: async (_env, params) => { assert.equal(params.fresh, true); return overrides.chart || chart; },
-    listCollection: async () => { if (overrides.periodError) throw new Error('period read failed'); return overrides.periods || []; },
+    accountingSettingRows: async () => { if (overrides.periodError) throw new Error('period read failed'); return overrides.periods || []; },
     batchUpsertDocuments: async (_env, writes) => {
       if (overrides.commitError) throw overrides.commitError;
       for (const write of writes) {
