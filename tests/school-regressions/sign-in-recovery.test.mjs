@@ -58,7 +58,7 @@ for (const [kind,page,field,login] of [
             if(!doc.getElementById('requestRecoveryForm').closest('section').hidden ||
               code.inputMode!=='numeric' || code.maxLength!==4) return;
             code.value='0007';
-            doc.getElementById('newPassword').value=doc.getElementById('confirmPassword').value='FixturePass123';
+            doc.getElementById('newPassword').value=doc.getElementById('confirmPassword').value='Abc123';
             doc.getElementById('resetPasswordForm').requestSubmit();
             document.querySelector('output').textContent='reset entered';
           }
@@ -72,7 +72,7 @@ for (const [kind,page,field,login] of [
         '--disable-background-networking','--user-data-dir='+profile,'--virtual-time-budget=5000','--dump-dom',
         'http://127.0.0.1:'+server.address().port+'/test'],{timeout:45000,windowsHide:true});
       assert.deepEqual(requests,[{action:'request',[kind==='parent'?'email':'username']:login},
-        {code:'0007',password:'FixturePass123',action:'reset',scope}]);
+        {code:'0007',password:'Abc123',action:'reset',scope}]);
       assert.match(stdout,/<output id="result">reset entered<\/output>/);
     } finally {
       server.closeAllConnections();

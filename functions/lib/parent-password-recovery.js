@@ -31,7 +31,7 @@ export async function requestParentPasswordRecovery(env,value){
 }
 export async function resetParentPassword(env,value,password,scope){
   const identity=requiredDeploymentIdentity(env),token=clean(value).toLowerCase();const pin=/^[0-9]{4}$/.test(token);if(!pin&&!/^[a-f0-9]{48}$/.test(token))throw invalid();
-  if(typeof password!=='string'||password.length<8||password.length>128||password!==password.trim())throw Object.assign(new Error('Use 8–128 characters, with no spaces at the beginning or end.'),{status:400});
+  if(typeof password!=='string'||password.length<6||password.length>128||password!==password.trim())throw Object.assign(new Error('Use 6–128 characters, with no spaces at the beginning or end.'),{status:400});
   const guess=pin?await reserveRecoveryGuess(env,'parent',scope,token):null;
   const tokenId=guess?.id||await digest(token),recovery=await getDocument(env,'parentPasswordRecovery',tokenId);
   if(!recovery||recovery.UsedAt||!(Date.parse(recovery.ExpiresAt)>Date.now())||recovery.WorkspaceId!==identity.workspaceId||recovery.Edition!==identity.edition)throw invalid();

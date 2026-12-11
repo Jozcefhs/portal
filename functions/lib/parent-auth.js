@@ -113,8 +113,8 @@ export function parentCredentialId(email) {
 
 export async function hashParentPassword(password, iterations = PASSWORD_ITERATIONS) {
   const value = String(password || '');
-  if (value.length < 8) {
-    const error = new Error('Password must be at least 8 characters.');
+  if (value.length < 6) {
+    const error = new Error('Password must be at least 6 characters.');
     error.status = 400;
     throw error;
   }

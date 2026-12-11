@@ -25,10 +25,10 @@
         <label for="currentParentPassword">Current password or verification code</label>
         <input id="currentParentPassword" name="current-password" type="password" autocomplete="current-password" required>
         <label for="newParentPassword">New password</label>
-        <input id="newParentPassword" name="new-password" type="password" autocomplete="new-password" minlength="8" required>
+        <input id="newParentPassword" name="new-password" type="password" autocomplete="new-password" minlength="6" maxlength="128" required>
         <label for="confirmParentPassword">Confirm new password</label>
-        <input id="confirmParentPassword" name="new-password-confirmation" type="password" autocomplete="new-password" minlength="8" required>
-        <p class="muted">Use at least 8 characters. Your browser can offer to save the new password securely.</p>
+        <input id="confirmParentPassword" name="new-password-confirmation" type="password" autocomplete="new-password" minlength="6" maxlength="128" required>
+        <p class="muted">Use 6–128 characters. Your browser can offer to save the new password securely.</p>
         <p id="changeParentPasswordStatus" class="status" role="status" aria-live="polite"></p>
         <div class="dialog-form-actions"><button type="button" id="cancelChangeParentPassword" class="secondary">Cancel</button><button type="submit" id="saveParentPasswordBtn">Save Password</button></div>
       </form>
@@ -41,10 +41,10 @@
         <label for="requiredParentEmail">Parent email</label>
         <input id="requiredParentEmail" name="username" type="email" autocomplete="username" readonly>
         <label for="requiredNewParentPassword">New private password</label>
-        <input id="requiredNewParentPassword" name="new-password" type="password" autocomplete="new-password" minlength="8" required>
+        <input id="requiredNewParentPassword" name="new-password" type="password" autocomplete="new-password" minlength="6" maxlength="128" required>
         <label for="requiredConfirmParentPassword">Confirm private password</label>
-        <input id="requiredConfirmParentPassword" name="new-password-confirmation" type="password" autocomplete="new-password" minlength="8" required>
-        <p class="muted">Use at least 8 characters and do not reuse the one-time password.</p>
+        <input id="requiredConfirmParentPassword" name="new-password-confirmation" type="password" autocomplete="new-password" minlength="6" maxlength="128" required>
+        <p class="muted">Use 6–128 characters and do not reuse the one-time password.</p>
         <p id="requiredParentPasswordStatus" class="status" role="status" aria-live="polite"></p>
         <div class="dialog-form-actions"><button type="button" id="cancelRequiredParentPassword" class="secondary">Back to sign in</button><button type="submit" id="completeParentPasswordBtn">Save and open dashboard</button></div>
       </form>

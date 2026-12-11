@@ -22,7 +22,7 @@ test('parent passwords use a salted hash and remain case-sensitive', async () =>
   assert.ok(credential.Salt.length >= 32);
   assert.equal(await verifyParentPasswordHash(credential, 'FamilyPass9'), true);
   assert.equal(await verifyParentPasswordHash(credential, 'FAMILYPASS9'), false);
-  await assert.rejects(() => hashParentPassword('short'), /at least 8 characters/i);
+  await assert.rejects(() => hashParentPassword('short'), /at least 6 characters/i);
 });
 
 test('parent session survives a new request without exposing a password', async () => {
