@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Organisation Staff Portal</title>
   <meta name="theme-color" content="#071b33">
-  <meta name="dynamax-web-release" content="dynamax-v663-academic-form-refresh">
+  <meta name="dynamax-web-release" content="dynamax-v664-sign-in-recovery">
   <link rel="stylesheet" href="css/school-debtors.css?v=20261120">
   <link rel="stylesheet" href="css/web-release.css?v=20261026">
   <script src="js/web-release.js?v=20261026" defer></script>
@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="css/procurement.css?v=20261121-navigation-branch-pricing">
   <link rel="stylesheet" href="css/hotel-self-service.css?v=20261013">
   <script src="js/hotel-self-service-admin.js?v=20261013"></script>
+<script src="js/sign-in-recovery.js?v=20261211" defer></script>
 </head>
 <body class="staff-page">
   <header class="staff-topbar">
@@ -71,7 +72,7 @@
       <h1>Operations Companion</h1>
       <p class="lead">Sign in to access the organisation records permitted for your role.</p>
       <form id="staffLoginForm" autocomplete="on">
-        <p><a href="staff-password-recovery.html">Forgot password?</a></p>
+        <p><a href="staff-password-recovery.html" data-recovery-login="staff">Forgot password?</a><span id="recoveryRequestStatus" role="status" aria-live="polite"></span></p>
         <label for="staffUsername">Username</label>
         <input id="staffUsername" name="username" autocomplete="username webauthn" required>
         <label for="staffPassword">Password</label>

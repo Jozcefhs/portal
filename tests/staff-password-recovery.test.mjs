@@ -1,3 +1,4 @@
+import { recoveryScope, newRecoveryPin, recoveryPinId, reserveRecoveryGuess } from '../functions/lib/recovery-pin.js';
 import * as branchAccess from '../functions/lib/staff-branch-access.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,7 +49,7 @@ async function fixture(edition = 'school', overrides = {}) {
   const common = { ...branchAccess, crypto, Date, TextEncoder, TextDecoder, Uint8Array, btoa, atob, console, ...database };
   const epoch = vm.createContext(common);
   vm.runInContext(unmodule(epochSource), epoch);
-  const context = vm.createContext({ ...common, credentialStateId: epoch.credentialStateId, matchesFirstAdministrator,
+  const context = vm.createContext({ ...common, newRecoveryPin, recoveryPinId, reserveRecoveryGuess:(...args)=>reserveRecoveryGuess(...args, database.getDocument, database.batchCommitLiteralDocuments), credentialStateId: epoch.credentialStateId, matchesFirstAdministrator,
     findStaffUserRecord: async (_env, username) => clone([...docs.values()].find(row => row.__id === 'legacy-id' && row.Username === username)),
     hashStaffPassword, requiredDeploymentIdentity, externalAuditAccessExpired,
     findStaffLoginRecord: async (_env, login) => clone([...docs.values()].find(row => row.LoginUsername === login)),
@@ -58,7 +59,7 @@ async function fixture(edition = 'school', overrides = {}) {
   const auth = vm.createContext({ ...common, staffCredentialEpochCurrent: epoch.staffCredentialEpochCurrent,
     requisitionEditGrant: () => false });
   vm.runInContext(unmodule(authSource), auth);
-  const api = vm.createContext({ ...common, Response, URL, requireFirestoreEnv: () => {},
+  const api = vm.createContext({ ...common, recoveryScope, Response, URL, requireFirestoreEnv: () => {},
     consumeRequestAllowance: async () => ({ allowed: true }), readJsonBody: request => request.json(),
     requestStaffPasswordRecovery: context.requestStaffPasswordRecovery, resetStaffPassword: context.resetStaffPassword,
     RECOVERY_REQUEST_MESSAGE: 'Generic request acknowledgement' });
@@ -69,8 +70,11 @@ async function fixture(edition = 'school', overrides = {}) {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body)
   });
   const pending = [];
-  const post = body => api.onRequestPost({ env, request: request(body), waitUntil: promise => pending.push(promise) });
-  const code = () => emails.at(-1)?.textContent.match(/[a-f0-9]{48}/)[0];
+  const scope = await recoveryScope(env, 'my.login');
+  const reset = context.resetStaffPassword;
+  context.resetStaffPassword = (env, code, password, selectedScope = scope) => reset(env, code, password, selectedScope);
+  const post = body => api.onRequestPost({ env, request: request({scope,...body}), waitUntil: promise => pending.push(promise) });
+  const code = () => emails.at(-1)?.textContent.match(/code is:\s*(\d{4})\b/)[1];
   return { env, docs, put, emails, batches, original, context, epoch, auth, api, mfa, post, request, pending, code };
 }
 
@@ -142,7 +146,7 @@ for (const edition of ['school', 'faith', 'organization']) {
         assert.equal(response.status,400);
         assert.match((await response.json()).message,/between 6 and 128/);
         assert.equal(f.docs.get('staffUsers/legacy-id').PasswordHash,f.original.PasswordHash);
-        assert.equal(f.batches.filter(writes=>writes.length===4).length,0);
+        assert.equal(f.batches.filter(writes=>writes.length===5).length,0);
       }
       const password = 'a'.repeat(length);
       const response = await f.post({action:'reset',code:f.code(),password});
@@ -151,7 +155,7 @@ for (const edition of ['school', 'faith', 'organization']) {
       const verifier = await crypto.subtle.importKey('raw',new TextEncoder().encode(password),{name:'PBKDF2'},false,['deriveBits']);
       const hash = await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new TextEncoder().encode(saved.Salt),iterations:saved.PasswordIterations},verifier,256);
       assert.equal(Buffer.from(hash).toString('hex'),saved.PasswordHash);
-      assert.equal(f.batches.filter(writes=>writes.length===4).length,1);
+      assert.equal(f.batches.filter(writes=>writes.length===5).length,1);
       await assert.rejects(f.context.resetStaffPassword(f.env,f.code(),password),/already used/);
     }
   });
@@ -164,7 +168,7 @@ for (const edition of ['school', 'faith', 'organization']) {
     assert.equal(f.emails.length, 1);
     assert.equal(f.emails[0].toEmail, 'teacher@example.test');
     const code = f.code();
-    assert.ok(!JSON.stringify([...f.docs]).includes(code));
+    assert.ok(!JSON.stringify([...f.docs]).includes(JSON.stringify(code)));
     await f.context.resetStaffPassword(f.env, code, 'new-test-password');
     const saved = f.docs.get('staffUsers/legacy-id');
     assert.notEqual(saved.PasswordHash, f.original.PasswordHash);
@@ -184,7 +188,7 @@ for (const edition of ['school', 'faith', 'organization']) {
     }))).username, 'teacher');
     await assert.rejects(f.context.resetStaffPassword(f.env, code, 'another-test-password'), /already used/);
     assert.equal([...f.docs.keys()].filter(key => key.startsWith('staffSecurityAudit/')).length, 1);
-    assert.equal(f.batches.at(-1).length, 4);
+    assert.equal(f.batches.at(-1).length, 5);
   });
 }
 
@@ -239,7 +243,7 @@ test('concurrent resets consume a code once with one atomic password/audit/revoc
   await f.context.requestStaffPasswordRecovery(f.env, 'my.login');
   const results = await Promise.allSettled([1, 2].map(() => f.context.resetStaffPassword(f.env, f.code(), 'new-test-password')));
   assert.equal(results.filter(row => row.status === 'fulfilled').length, 1);
-  assert.equal(f.batches.filter(writes => writes.length === 4).length, 1);
+  assert.equal(f.batches.filter(writes => writes.length === 5).length, 1);
 });
 
 test('changed credentials, recovery email, expiry, disabled accounts and wrong tenants reject codes', async () => {
@@ -254,7 +258,7 @@ test('changed credentials, recovery email, expiry, disabled accounts and wrong t
     if (change === 'workspace') f.env.DYNAMAX_WORKSPACE_ID = 'tenant-two';
     if (change === 'edition') f.env.ORGANISATION_EDITION = 'faith';
     await assert.rejects(f.context.resetStaffPassword(f.env, f.code(), 'new-test-password'), /invalid/);
-    assert.equal(f.batches.filter(writes => writes.length === 4).length, 0);
+    assert.equal(f.batches.filter(writes => writes.length === 5).length, 0);
   }
 });
 
@@ -270,7 +274,9 @@ test('pending MFA challenges from before the reset cannot be used afterwards', a
 test('API gives identical non-enumerating acknowledgements and rejects cross-origin/rate-limited requests', async () => {
   const f = await fixture();
   const found = await f.post({ username: 'my.login' }), absent = await f.post({ username: 'missing' });
-  assert.deepEqual(await found.json(), await absent.json());
+  const a = await found.json(), b = await absent.json();
+  assert.match(a.scope,/^[a-f0-9]{64}$/); assert.match(b.scope,/^[a-f0-9]{64}$/);
+  assert.deepEqual({...a,scope:null},{...b,scope:null});
   await Promise.all(f.pending);
   assert.equal(f.emails.length, 1);
   const denied = await f.api.onRequestPost({ env: f.env, request: f.request({ username: 'my.login' }, { Origin: 'https://evil.test' }) });
@@ -329,4 +335,25 @@ test('recovery UI and backup rules keep secrets out of URLs, storage, HR and por
   for (const collection of ['staffPasswordRecovery', 'staffPasswordRecoveryLimits', 'staffCredentialRevocations']) assert.ok(backup.includes(`'${collection}'`));
   assert.match(desktopBackend, /const recoveryEmail = normalizeRecoveryEmail\(incoming.RecoveryEmail \?\? existing\?\.RecoveryEmail\)/);
   assert.match(desktopBackend, /RecoveryEmailChangedAt: lower\(existing\?\.RecoveryEmail\) === recoveryEmail/);
+});
+
+test('staff four-digit code is scoped to the account, limited to five guesses and replaced on resend', async () => {
+  const f = await fixture();
+  const service = f.context;
+  const request = () => service.requestStaffPasswordRecovery(f.env, 'my.login');
+  const tryCode = (code,scope) => service.resetStaffPassword(f.env,code,'NewPassword123',scope);
+  await request();
+  const code = f.code(), scope = await recoveryScope(f.env,'my.login');
+  assert.match(code,/^[0-9]{4}$/);
+  await assert.rejects(tryCode(code,await recoveryScope(f.env,'unrelated@example.test')),/invalid/);
+  const wrong = String((Number(code)+1)%10000).padStart(4,'0');
+  for (let i=0;i<5;i++) await assert.rejects(tryCode(wrong,scope),/invalid/);
+  await assert.rejects(tryCode(code,scope),/invalid/);
+  const rate = f.docs.get('staffPasswordRecoveryLimits/'+scope);
+  assert.equal(rate.Attempts,5);
+  rate.LastRequestedAt -= 61000;
+  service.newRecoveryPin = () => code === '0007' ? '0008' : '0007';
+  await request();
+  await assert.rejects(tryCode(code,scope),/invalid/);
+  await tryCode(f.code(),scope);
 });

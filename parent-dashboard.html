@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="css/parent-store.css?v=20261008-stock-dropdown">
   <link rel="stylesheet" href="css/parent-fee-advance.css?v=20261110">
   <script src="js/parent-store-layout.js?v=20261008-sticky-controls" defer></script>
+<script src="js/sign-in-recovery.js?v=20261211" defer></script>
 </head>
 <body class="parent-dashboard-page" data-fresh-site-profile>
   <dialog id="changeParentPasswordDialog" class="notification-history-dialog parent-password-dialog">
@@ -77,7 +78,7 @@
           </div>
         </div>
         <button type="submit" id="loadDashboardBtn">Open Dashboard</button>
-        <p><a href="parent-password-recovery.html">Forgot password?</a></p>
+        <p><a href="parent-password-recovery.html" data-recovery-login="parent">Forgot password?</a><span id="recoveryRequestStatus" role="status" aria-live="polite"></span></p>
         <button type="button" id="openParentOnboardingBtn" class="secondary">Complete an imported student profile</button>
         <p id="parentStatus" class="status"></p>
       </form>

@@ -2,6 +2,7 @@ const status = document.getElementById('recoveryStatus');
 const ownerSection = document.getElementById('owner-recovery');
 const recoveryType = document.getElementById('recoveryType');
 let busy = false;
+let scope = window.location.hash.match(/^#code-([a-f0-9]{64})$/)?.[1] || '';
 
 function selectRecoveryType(type) {
   const owner = type === 'owner';
@@ -11,7 +12,13 @@ function selectRecoveryType(type) {
   document.getElementById('newPasswordLabel').textContent = `New password (${minimum}–128 characters)`;
   document.getElementById('newPassword').minLength = minimum;
   document.getElementById('confirmPassword').minLength = minimum;
-  const fragment = owner ? '#owner-recovery' : '#staff-recovery';
+  const key = document.getElementById('recoveryCode');
+  const shortCode = !owner && Boolean(scope);
+  key.maxLength = shortCode ? 4 : 48;
+  key.pattern = shortCode ? '[0-9]{4}' : '[a-fA-F0-9]{48}';
+  key.inputMode = shortCode ? 'numeric' : 'text';
+  document.getElementById('staff-recovery').hidden = shortCode;
+  const fragment = owner ? '#owner-recovery' : scope ? '#code-' + scope : '#staff-recovery';
   if (window.location.hash !== fragment) window.history.replaceState(null, '', fragment);
 }
 
@@ -19,6 +26,10 @@ function readRecoveryType() {
   selectRecoveryType(window.location.hash === '#owner-recovery' ? 'owner' : 'staff');
 }
 readRecoveryType();
+if (scope) {
+  status.textContent = 'If this staff login has a registered email, check that inbox for your four-digit code.';
+  document.getElementById('recoveryCode').focus();
+}
 window.addEventListener('hashchange', readRecoveryType);
 recoveryType.addEventListener('change', () => selectRecoveryType(recoveryType.value));
 ownerSection.addEventListener('toggle', () => {
@@ -48,7 +59,7 @@ async function submit(form, action) {
   try {
     const response = await fetch('/api/staff-password-recovery', {
       method: 'POST', credentials: 'omit', cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, action })
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...data, action, scope:recoveryType.value === 'staff' ? scope : undefined })
     });
     const payload = await response.json();
     if (!response.ok || payload.ok !== true) throw new Error(payload.message || 'Recovery is temporarily unavailable.');
@@ -57,7 +68,12 @@ async function submit(form, action) {
       window.location.replace(document.getElementById('staffSignInLink').href);
       return;
     }
-    result(payload.message, true);
+    if (action === 'request' && payload.scope) {
+      scope = payload.scope;
+      selectRecoveryType('staff');
+      status.textContent = payload.message;
+      document.getElementById('recoveryCode').focus();
+    } else result(payload.message, true);
   } catch (error) {
     result(error instanceof TypeError ? 'The connection failed. If you submitted a reset, try signing in before requesting another code.' : error.message, false);
   } finally {

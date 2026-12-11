@@ -1,3 +1,4 @@
+import { newRecoveryPin, recoveryPinId, reserveRecoveryGuess } from './recovery-pin.js';
 import { batchCommitLiteralDocuments, getDocument } from './firestore.js';
 import { findStaffLoginRecord, findStaffUserRecord, hashStaffPassword } from './staff-auth.js';
 import { requiredDeploymentIdentity } from './deployment-identity.js';
@@ -59,10 +60,11 @@ export async function requestStaffPasswordRecovery(env, username, throughOwner =
   const now = Date.now();
   const currentWindow = Number(rate?.WindowUntil) > now;
   if (currentWindow && (Number(rate.Count) >= 3 || now - Number(rate.LastRequestedAt) < 60_000)) return;
+  const generation = crypto.randomUUID();
   try {
     await batchCommitLiteralDocuments(env, [{ collectionPath: 'staffPasswordRecoveryLimits', documentId: rateId,
       ...condition(rate), data: { Count: currentWindow ? Number(rate.Count) + 1 : 1,
-        WindowUntil: currentWindow ? rate.WindowUntil : now + 15 * 60_000, LastRequestedAt: now } }]);
+        WindowUntil: currentWindow ? rate.WindowUntil : now + 15 * 60_000, LastRequestedAt: now, Generation: generation, Attempts: 0, PinExpiresAt: now + 900000 } }]);
   } catch (error) {
     if ([409, 412].includes(Number(error.status)) || error.code === 'FIRESTORE_WRITE_CONFLICT') return;
     throw error;
@@ -89,8 +91,8 @@ export async function requestStaffPasswordRecovery(env, username, throughOwner =
   }
   const email = normalizeRecoveryEmail(row.RecoveryEmail);
   if (!email || !row.__id) return;
-  const code = Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('');
-  const id = await digest(code);
+  const code = newRecoveryPin();
+  const id = await recoveryPinId(env, 'staff', rateId, generation, code);
   await batchCommitLiteralDocuments(env, [{ collectionPath: TOKEN_COLLECTION, documentId: id, exists: false,
     data: { ...challenge, DeliveryStatus: 'Pending' } }]);
   await deliverPasswordRecovery(env, TOKEN_COLLECTION, id, {
@@ -101,14 +103,16 @@ export async function requestStaffPasswordRecovery(env, username, throughOwner =
   });
 }
 
-export async function resetStaffPassword(env, code, password) {
+export async function resetStaffPassword(env, code, password, scope) {
   const identity = requiredDeploymentIdentity(env);
   const token = clean(code).toLowerCase();
-  if (!/^[a-f0-9]{48}$/.test(token)) throw invalidCode();
+  const pin = /^[0-9]{4}$/.test(token);
+  if (!pin && !/^[a-f0-9]{48}$/.test(token)) throw invalidCode();
   if (typeof password !== 'string' || password.length < 6 || password.length > 128) {
     throw Object.assign(new Error('Use a password between 6 and 128 characters.'), { status: 400 });
   }
-  const id = await digest(token);
+  const guess = pin ? await reserveRecoveryGuess(env, 'staff', scope, token) : null;
+  const id = guess?.id || await digest(token);
   const recovery = await getDocument(env, TOKEN_COLLECTION, id);
   if (!recovery || recovery.UsedAt || !(Date.parse(recovery.ExpiresAt) > Date.now())
       || recovery.WorkspaceId !== identity.workspaceId || recovery.Edition !== identity.edition) throw invalidCode();
@@ -132,6 +136,7 @@ export async function resetStaffPassword(env, code, password) {
   const auditId = `PASSWORD-RECOVERY-${crypto.randomUUID()}`;
   try {
     await batchCommitLiteralDocuments(env, [
+      ...(guess ? [guess.consume] : []),
       { collectionPath: 'staffUsers', documentId: recovery.StaffId, ...condition(row), data: fields, updateMask: Object.keys(fields) },
       { collectionPath: TOKEN_COLLECTION, documentId: id, ...condition(recovery),
         data: { UsedAt: fields.PasswordChangedAt }, updateMask: ['UsedAt'] },

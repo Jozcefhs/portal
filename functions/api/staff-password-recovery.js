@@ -1,3 +1,4 @@
+import { recoveryScope } from '../lib/recovery-pin.js';
 import { requireFirestoreEnv } from '../lib/firestore.js';
 import { consumeRequestAllowance, readJsonBody } from '../lib/request-security.js';
 import { requestStaffPasswordRecovery, resetStaffPassword, RECOVERY_REQUEST_MESSAGE } from '../lib/staff-password-recovery.js';
@@ -27,11 +28,11 @@ export async function onRequestPost(context) {
         // Never log codes, passwords, email addresses or provider response bodies.
         console.error(JSON.stringify({ event: 'staff_password_recovery_delivery_failed' }));
       }));
-      return reply({ ok: true, message: action === 'request-owner'
+      return reply({ ok: true, ...(action === 'request' ? {scope:await recoveryScope(env,username)} : {}), message: action === 'request-owner'
         ? 'If the login matches the original administrator and has no recovery email, check the registered owner’s inbox for a code. It expires in 15 minutes.'
         : RECOVERY_REQUEST_MESSAGE });
     }
-    await resetStaffPassword(env, body.code, body.password);
+    await resetStaffPassword(env, body.code, body.password, body.scope);
     return reply({ ok: true, message: 'Password reset. Sign in with your new password. Your normal two-factor checks still apply.' });
   } catch (error) {
     const status = [400, 413, 429].includes(Number(error.status)) ? Number(error.status) : 503;
