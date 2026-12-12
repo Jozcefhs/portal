@@ -85,9 +85,17 @@ let webLogoChanged = false;
 let activeSettingsEdition = 'school';
 let loadedAcademicPolicyView = null;
 let academicPolicyRequestSequence = 0;
+let settingsProfileRequestSequence = 0;
 const policySectionSelector = document.getElementById('academicPolicySection');
 const inheritedPolicyLabel = section => section === 'nursery' ? 'Primary policy' : section ? 'branch default' : 'organisation policy';
-const selectedPolicySection = () => settingsScopeField.value === 'branch' ? policySectionSelector.value : '';
+const policySettingsScope = () => settingsScopeField.value === 'branch' ||
+  (settingsBranchField.options.length === 1 && policySectionSelector.value) ? 'branch' : 'organisation';
+const selectedPolicySection = () => policySettingsScope() === 'branch' && policySectionSelector.value !== 'branch-default'
+  ? policySectionSelector.value : '';
+function policyTargetValue(scope) {
+  if (scope?.Type === 'section') return scope.Id;
+  return scope?.Type === 'branch' && settingsScopeField.value === 'organisation' ? 'branch-default' : '';
+}
 let loadedAcademicPolicyFormSnapshot = '';
 let activeSettingsAccess = { scope: requestedSettingsScope, branchId: requestedSettingsBranch, scopeLocked: false };
 let paystackConnectionMode = 'not-configured';
@@ -828,7 +836,7 @@ function renderAcademicPolicyView(view = {}, message = '') {
   loadedAcademicPolicyView = view;
   renderAcademicPolicy(view.Policy || {});
   const hasDraft = Boolean(view.DraftRevisionId);
-  const branchMode = settingsScopeField.value === 'branch';
+  const branchMode = policySettingsScope() === 'branch';
   const section = view.Scope?.Type === 'section' ? view.Scope.Id : '';
   const active = Boolean(view.ActiveRevisionId);
   const effectiveActive = active || (Array.isArray(view.Sources) && view.Sources.length > 0);
@@ -873,15 +881,16 @@ function academicPolicyRequestBody(action, extra = {}) {
   const term = policyField('academicPolicyTerm').value.trim();
   if (!session || !term) throw new Error('Enter the academic session and term before loading or saving a policy.');
   const section = selectedPolicySection();
+  const scope = policySettingsScope();
   if (action === 'activate' && (loadedAcademicPolicyFormSnapshot !== JSON.stringify(academicPolicyFromForm())
-      || (!section && settingsScopeField.value === 'branch' && loadedAcademicPolicyView?.InheritanceMode !== academicPolicyInheritanceMode?.value))) {
+      || (!section && scope === 'branch' && loadedAcademicPolicyView?.InheritanceMode !== academicPolicyInheritanceMode?.value))) {
     throw new Error('Save the changed academic policy as a draft before activating it.');
   }
   if (action !== 'load' && (!loadedAcademicPolicyView?.RevisionToken
       || loadedAcademicPolicyView.Period?.Session !== session || loadedAcademicPolicyView.Period?.Term !== term
-      || loadedAcademicPolicyView.Scope?.Type !== (section ? 'section' : settingsScopeField.value)
+      || loadedAcademicPolicyView.Scope?.Type !== (section ? 'section' : scope)
       || (section && loadedAcademicPolicyView.Scope.Id !== section)
-      || (settingsScopeField.value === 'branch' && (section ? loadedAcademicPolicyView.Scope.BranchId : loadedAcademicPolicyView.Scope.Id) !== settingsBranchField.value))) {
+      || (scope === 'branch' && (section ? loadedAcademicPolicyView.Scope.BranchId : loadedAcademicPolicyView.Scope.Id) !== settingsBranchField.value))) {
     throw new Error('Load and review the academic policy for this scope, session and term before changing it.');
   }
   let sectionRuleChanges;
@@ -896,10 +905,10 @@ function academicPolicyRequestBody(action, extra = {}) {
     RevisionToken: loadedAcademicPolicyView?.RevisionToken,
     DraftRevisionId: loadedAcademicPolicyView?.DraftRevisionId,
     password: unlockedPassword,
-    SettingsScope: settingsScopeField.value,
+    SettingsScope: scope,
     PolicySection: section,
-    BranchId: settingsScopeField.value === 'branch' ? settingsBranchField.value : '',
-    InheritanceMode: settingsScopeField.value === 'branch'
+    BranchId: scope === 'branch' ? settingsBranchField.value : '',
+    InheritanceMode: scope === 'branch'
       ? academicPolicyInheritanceMode?.value || 'inherit'
       : 'independent',
     Session: session,
@@ -911,6 +920,9 @@ function academicPolicyRequestBody(action, extra = {}) {
 async function requestAcademicPolicy(action, extra = {}) {
   if (activeSettingsEdition !== 'school') return null;
   const body = academicPolicyRequestBody(action, extra);
+  const pageScope = settingsScopeField.value;
+  const branch = settingsBranchField.value;
+  const target = policySectionSelector.value;
   const sequence = ++academicPolicyRequestSequence;
   const response = await fetch('/api/academic-policy', {
     method: 'POST',
@@ -918,20 +930,20 @@ async function requestAcademicPolicy(action, extra = {}) {
     body: JSON.stringify(body)
   });
   const data = await response.json();
-  if (sequence !== academicPolicyRequestSequence || body.SettingsScope !== settingsScopeField.value
-      || body.PolicySection !== selectedPolicySection() || (body.BranchId && body.BranchId !== settingsBranchField.value)
+  if (sequence !== academicPolicyRequestSequence || pageScope !== settingsScopeField.value
+      || target !== policySectionSelector.value || branch !== settingsBranchField.value
       || body.Session !== policyField('academicPolicySession').value.trim() || body.Term !== policyField('academicPolicyTerm').value.trim()) return null;
   if (!response.ok || !data.ok) {
     const error = new Error(data.message || 'Academic policy request failed.');
     error.issues = data.issues || [];
     throw error;
   }
-  applySettingsAccess(data.settingsAccess);
+  if (body.PreferActive) policySectionSelector.value = policyTargetValue(data.view?.Scope);
   renderAcademicPolicyView(data.view || {}, data.message);
   return data.view || {};
 }
 
-async function loadAcademicPolicy({ silent = false } = {}) {
+async function loadAcademicPolicy({ silent = false, preferActive = false } = {}) {
   if (!settingsUnlocked || activeSettingsEdition !== 'school') return null;
   const session = policyField('academicPolicySession')?.value.trim();
   const term = policyField('academicPolicyTerm')?.value.trim();
@@ -943,7 +955,11 @@ async function loadAcademicPolicy({ silent = false } = {}) {
     return null;
   }
   try {
-    return await requestAcademicPolicy('load');
+    return await requestAcademicPolicy('load', preferActive ? {
+      PreferActive: true, PolicySection: '', SettingsScope: settingsScopeField.value,
+      BranchId: settingsScopeField.value === 'branch' ? settingsBranchField.value : '',
+      DiscoveryBranchId: settingsBranchField.options.length === 1 ? settingsBranchField.value : ''
+    } : {});
   } catch (error) {
     if (!silent) throw error;
     loadedAcademicPolicyView = null;
@@ -1152,8 +1168,13 @@ function updateSettingsScopeUI(profile = {}) {
   window.HomepageEditor.configure(profile, !branchMode && !scopeLocked && profile.OrganisationEdition === 'school',
     () => unlockedPassword);
   document.getElementById('entranceExamSubjects').disabled = !branchMode;
-  policyField('academicPolicyTarget').hidden = !branchMode;
-  if (!branchMode) policySectionSelector.value = '';
+  const soleBranch = settingsBranchField.options.length === 1;
+  policyField('academicPolicyTarget').hidden = !branchMode && !soleBranch;
+  policySectionSelector.options[0].textContent = branchMode ? 'Branch default' : 'Organisation default';
+  policySectionSelector.querySelector('[value="branch-default"]').hidden = branchMode || !soleBranch;
+  if (policyField('academicPolicyTarget').hidden || (branchMode && policySectionSelector.value === 'branch-default')) {
+    policySectionSelector.value = '';
+  }
   if (academicPolicyScopeMode) academicPolicyScopeMode.hidden = !branchMode || Boolean(selectedPolicySection());
   settingsScopeField.disabled = scopeLocked;
   settingsBranchField.disabled = !branchMode || scopeLocked;
@@ -1219,6 +1240,8 @@ function updateSettingsScopeUI(profile = {}) {
 }
 
 async function loadProfile(password = '', { scope = settingsScopeField.value, branchId = settingsBranchField.value } = {}) {
+  const sequence = ++settingsProfileRequestSequence;
+  ++academicPolicyRequestSequence;
   try {
     const response = await fetch('/api/settings', {
       method: 'POST',
@@ -1228,12 +1251,13 @@ async function loadProfile(password = '', { scope = settingsScopeField.value, br
       body: JSON.stringify({ action: 'load', password, SettingsScope: scope, BranchId: scope === 'branch' ? branchId : '' })
     });
     const data = await response.json();
+    if (sequence !== settingsProfileRequestSequence) return null;
     if (!response.ok || !data.ok) throw new Error(data.message || 'Could not load setup.');
     applyProfile(data.profile || {}, data.settingsAccess);
     settingsUnlocked = true;
     if (activeSettingsEdition === 'school') {
       void preloadAcademicPolicyTutorial();
-      await loadAcademicPolicy({ silent: true });
+      await loadAcademicPolicy({ silent: true, preferActive: true });
     }
     return data.profile || {};
   } catch (error) {
@@ -1577,18 +1601,23 @@ policyField('addAcademicCumulativeTerm')?.addEventListener('click', () => {
 policyField('academicFeeClearanceMode')?.addEventListener('change', updateAcademicPolicyConditionalFields);
 policyField('academicPromotionMode')?.addEventListener('change', updateAcademicPolicyConditionalFields);
 policyField('academicProbationResitEnabled')?.addEventListener('change', updateAcademicPolicyConditionalFields);
-policySectionSelector.addEventListener('change', async () => {
-  if (loadedAcademicPolicyView && loadedAcademicPolicyFormSnapshot !== JSON.stringify(academicPolicyFromForm())) {
-    const previous = loadedAcademicPolicyView.Scope.Type === 'section' ? loadedAcademicPolicyView.Scope.Id : '';
+async function switchAcademicPolicy(event) {
+  if (loadedAcademicPolicyView && (loadedAcademicPolicyFormSnapshot !== JSON.stringify(academicPolicyFromForm())
+      || (loadedAcademicPolicyView.Scope.Type === 'branch' && loadedAcademicPolicyView.InheritanceMode !== academicPolicyInheritanceMode.value))) {
     if (!await window.DynamaxDialogs.confirm({ title:'Switch assessment policy?', message:'Discard the unsaved edits to this policy?', confirmText:'Discard and switch' })) {
-      policySectionSelector.value = previous;
+      policySectionSelector.value = policyTargetValue(loadedAcademicPolicyView.Scope);
+      setField('academicPolicySession', loadedAcademicPolicyView.Period.Session);
+      setField('academicPolicyTerm', loadedAcademicPolicyView.Period.Term);
       return;
     }
   }
   loadedAcademicPolicyView = null;
   activateAcademicPolicyButton.disabled = true;
-  await loadAcademicPolicy({ silent:true });
-});
+  await loadAcademicPolicy({ silent: true, preferActive: event.target !== policySectionSelector });
+}
+for (const control of [policySectionSelector, policyField('academicPolicySession'), policyField('academicPolicyTerm')]) {
+  control.addEventListener('change', switchAcademicPolicy);
+}
 
 academicPolicyInheritanceMode?.addEventListener('change', () => {
   if (academicPolicyInheritanceHelp) {

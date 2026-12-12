@@ -1,6 +1,7 @@
 import { createDocumentIfAbsent, getDocument, getDocuments, upsertDocument } from './firestore.js';
 import {
   academicPolicyAssignmentId,
+  academicPolicyScopeChain,
   academicPolicyIssues,
   academicPolicyRevisionInheritanceMode,
   applyAcademicPolicyOverrides,
@@ -39,6 +40,20 @@ function requestedInheritanceMode(scope = {}, requested = '', fallback = 'inheri
 export async function loadAcademicPolicyAssignment(env, scopeValue = {}, periodValue = {}) {
   const id = academicPolicyAssignmentId(scopeValue, periodValue);
   return getDocument(env, ACADEMIC_POLICY_ASSIGNMENTS_COLLECTION, id);
+}
+
+// Look only at direct assignments in this branch and period. Nursery can inherit
+// Primary's policy without having an active assignment of its own.
+export async function findOpeningPolicyChain(env, defaultChain, branchId, period) {
+  const branch = academicPolicyScopeChain({ BranchId: branchId });
+  const chains = defaultChain.at(-1).Type === 'organisation' ? [defaultChain, branch] : [branch];
+  for (const SectionId of ['primary', 'secondary', 'nursery']) {
+    chains.push(academicPolicyScopeChain({ BranchId: branchId, SectionId }));
+  }
+  const ids = chains.map(chain => academicPolicyAssignmentId(chain.at(-1), period));
+  const assignments = await getDocuments(env, ACADEMIC_POLICY_ASSIGNMENTS_COLLECTION, ids);
+  const active = assignments.findIndex(row => row?.ActiveRevisionId);
+  return active >= 0 ? chains[active] : defaultChain;
 }
 
 export async function loadAcademicPolicyRevision(env, revisionId) {

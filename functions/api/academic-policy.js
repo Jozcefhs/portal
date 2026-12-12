@@ -7,6 +7,7 @@ import {
 } from '../lib/academic-policy.js';
 import {
   activateAcademicPolicyDraft,
+  findOpeningPolicyChain,
   inheritAcademicPolicyAtScope,
   loadAcademicPolicyView,
   saveAcademicPolicyDraft
@@ -119,7 +120,15 @@ export async function onRequestPost(context) {
         : scope.Type === 'section' ? 'This section now uses the branch default for this period.'
         : 'This branch now inherits the organisation academic policy for the selected period.';
     } else if (action === 'load') {
-      view = await loadAcademicPolicyView(env, { scope, scopeChain, period });
+      let openingChain = scopeChain;
+      if (body.PreferActive === true && scope.Type !== 'section') {
+        const branchId = scope.Type === 'branch' ? scope.Id : clean(body.DiscoveryBranchId);
+        if (branchId) {
+          const branch = scope.Type === 'branch' ? branchId : (await assertConfiguredProfileBranch(env, branchId)).id;
+          openingChain = await findOpeningPolicyChain(env, scopeChain, branch, period);
+        }
+      }
+      view = await loadAcademicPolicyView(env, { scope: openingChain.at(-1), scopeChain: openingChain, period });
     } else {
       const error = new Error('Unsupported academic policy action.');
       error.status = 400;

@@ -372,7 +372,7 @@ test('School settings expose configurable result, grading and promotion policy c
   assert.match(setupHtmlSource, /Choose which published results families can open/);
   assert.match(setupJsSource, /fetch\('\/api\/academic-policy'/);
   assert.match(setupJsSource, /function academicPolicyFromForm\(\)/);
-  assert.match(setupJsSource, /InheritanceMode: settingsScopeField\.value === 'branch'/);
+  assert.match(setupJsSource, /InheritanceMode: scope === 'branch'/);
   assert.match(setupJsSource, /MidTermIncluded/);
   assert.match(setupJsSource, /function renderAcademicCumulativeTerms\(/);
   assert.match(setupJsSource, /function renderAcademicPolicyView\(view = \{\}, message = ''\)/);
