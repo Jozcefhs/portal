@@ -11,6 +11,9 @@
       const doc=frame.contentDocument,style=doc.createElement('style');style.textContent='body{margin:0!important}.report{min-width:0!important}.no-print{display:none!important}';doc.head.appendChild(style);await doc.fonts.ready;
       await Promise.all([...doc.images].map(img=>img.complete?Promise.resolve():new Promise(resolve=>{img.onload=img.onerror=resolve;setTimeout(resolve,10000);})));await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       const report=doc.querySelector('.report');if(!report)throw Error('The result layout could not be prepared.');
+      // A tall result can have a scrollbar in this iframe but none in the taller
+      // canvas clone. Keep the measured border box so its right edge stays in frame.
+      report.style.width=report.getBoundingClientRect().width+'px';
       // Preserve the browser's resolved column widths in the canvas clone, which
       // otherwise recalculates percentage colgroups and can overrun long subjects.
       for(const table of report.querySelectorAll('table')){const first=table.rows[0];if(!first)continue;const widths=[...first.cells].map(cell=>cell.getBoundingClientRect().width),width=table.getBoundingClientRect().width;let group=table.querySelector('colgroup');if(!group){group=doc.createElement('colgroup');table.prepend(group);}group.replaceChildren(...widths.map(value=>{const col=doc.createElement('col');col.style.width=value+'px';return col;}));table.style.width=width+'px';table.style.tableLayout='fixed';}
