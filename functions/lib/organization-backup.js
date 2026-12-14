@@ -45,6 +45,8 @@ const EXCLUDED_ROOT_COLLECTIONS = new Set([
   'parentPasswordRecoveryLimits',
   'staffCredentialRevocations',
   'schoolSetupCredentials',
+  'schoolSetupPasswordRecovery',
+  'schoolSetupPasswordRecoveryLimits',
   'staffMfaChallenges',
   'staffMfaProfiles',
   'staffPasskeys',
@@ -88,6 +90,8 @@ const IDENTITY_SETTING_FIELDS = Object.freeze([
 
 const RESET_PRESERVED_ROOT_COLLECTIONS = new Set([
   'schoolsetupcredentials',
+  'schoolsetuppasswordrecovery',
+  'schoolsetuppasswordrecoverylimits',
   'settings',
   'staffusers',
   'organisationbranches',

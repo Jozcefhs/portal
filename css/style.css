@@ -579,6 +579,14 @@ html[data-theme="dark"] .preference-switch-row:has(.preference-switch input:chec
 .settings-unlock-control label{margin:0 0 6px;font-size:13px}
 .settings-unlock-card button{min-height:46px;margin:0;white-space:nowrap}
 .settings-login-status{grid-column:2/-1;margin:0}
+.settings-unlock-card[hidden],#forgotSetupPassword[hidden]{display:none!important}
+#forgotSetupPassword{grid-column:3/-1;justify-self:start;min-height:34px}
+#setupRecoveryForm{align-items:center}
+#setupRecoveryForm label{display:block;margin-top:12px}
+#setupRecoveryStatus{margin:14px 0;font-weight:600}
+#setupRecoveryStatus.bad{color:#bc2937}
+.setup-recovery-actions{display:grid;gap:10px}
+@media(max-width:1000px){#forgotSetupPassword,.setup-recovery-actions{grid-column:1/-1}#setupRecoveryForm{grid-template-columns:auto 1fr}#setupRecoveryForm .settings-unlock-control{grid-column:1/-1}}
 .settings-layout{display:grid;grid-template-columns:255px minmax(0,1fr);gap:24px;align-items:start}
 .settings-scope-toolbar{grid-column:1/-1;display:grid;grid-template-columns:minmax(280px,1fr) minmax(190px,240px) minmax(180px,230px) auto;align-items:end;gap:12px;padding:15px 17px;border:1px solid #bfd3e7;border-radius:13px;background:linear-gradient(135deg,#f7fbff,#eef6ff);box-shadow:0 5px 18px rgba(15,52,89,.045)}
 .settings-scope-copy strong,.settings-scope-copy small{display:block}.settings-scope-copy strong{margin:2px 0 3px;color:#163a5e;font-size:15px}.settings-scope-copy small{color:#64748b;font-size:12px;line-height:1.4}

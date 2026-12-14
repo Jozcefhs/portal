@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Settings</title>
   <script src="js/preferences.js?v=20260726-biometric"></script>
-  <link rel="stylesheet" href="css/style.css?v=20260923-youtube-tutorials-20261013-settings-heading-paystack-activation-20261110-branch-email">
+  <link rel="stylesheet" href="css/style.css?v=20260923-youtube-tutorials-20261013-settings-heading-paystack-activation-20261110-branch-email-setup-recovery">
 </head>
 <body class="settings-page">
   <main class="settings-shell">
@@ -29,7 +29,7 @@
       <div class="settings-unlock-copy">
         <p class="settings-eyebrow">Restricted area</p>
         <h2 data-edition-copy="unlock-title">Unlock organisation settings</h2>
-        <p id="setupPasswordHelp">Enter the setup password each time you open Settings.</p>
+        <p id="setupPasswordHelp">Use your school’s setup password here. Your staff sign-in password is separate.</p>
         <p id="setupSessionHelp" hidden>Sign in to the <a href="admin.html" target="_blank" rel="noopener">staff portal</a> as a Super Administrator, then continue here. You can also use your setup password.</p>
       </div>
       <div class="settings-unlock-control">
@@ -38,7 +38,31 @@
       </div>
       <button type="button" id="useStaffSession" hidden>Continue with staff session</button>
       <button type="submit">Unlock with password</button>
+      <button type="button" id="forgotSetupPassword" class="secondary" hidden>Forgot setup password?</button>
       <p id="setupLoginStatus" class="status settings-login-status"></p>
+    </form>
+    <form id="setupRecoveryForm" class="settings-unlock-card" aria-labelledby="setupRecoveryTitle" hidden>
+      <div class="settings-lock-icon" aria-hidden="true">&#9993;</div>
+      <div class="settings-unlock-copy">
+        <p class="settings-eyebrow">School-wide access</p>
+        <h2 id="setupRecoveryTitle">Reset school setup password</h2>
+        <p>This changes the setup password for all branches. Your staff sign-in stays the same.</p>
+        <p id="setupRecoveryStatus" role="status" aria-live="polite"></p>
+        <a href="admin.html" target="_blank" rel="noopener">Open Web admin</a>
+      </div>
+      <div class="settings-unlock-control">
+        <label for="setupRecoveryCode">Six-digit email code</label>
+        <input id="setupRecoveryCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required>
+        <label for="setupRecoveryNew">New setup password (12–256 characters)</label>
+        <input id="setupRecoveryNew" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
+        <label for="setupRecoveryConfirm">Confirm new setup password</label>
+        <input id="setupRecoveryConfirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
+      </div>
+      <div class="setup-recovery-actions">
+        <button type="submit">Reset setup password</button>
+        <button type="button" id="resendSetupCode" class="secondary">Send another code</button>
+        <button type="button" id="cancelSetupRecovery" class="secondary">Back to unlock</button>
+      </div>
     </form>
     <form id="schoolPasswordEnrollment" class="settings-unlock-card" hidden>
       <div class="settings-unlock-copy">
@@ -699,6 +723,6 @@
   <script src="js/action-feedback.js?v=20260729-action-feedback"></script>
   <script src="js/app-dialogs.js?v=20261016-grouped-form-validation"></script>
   <script src="js/paystack-connection-status.js?v=20261013-paystack-activation"></script>
-  <script src="js/setup.js?v=20261212-active-assessment"></script>
+  <script src="js/setup.js?v=20261214-setup-recovery"></script>
 </body>
 </html>

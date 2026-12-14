@@ -1895,12 +1895,81 @@ if (portalDomainPanel) {
   domainField('Activate').addEventListener('click', () => runDomainAction('activate'));
 }
 
+const forgotSetupPassword = document.getElementById('forgotSetupPassword');
+const recoveryForm = document.getElementById('setupRecoveryForm');
+const recoveryStatus = document.getElementById('setupRecoveryStatus');
+const recoveryCode = document.getElementById('setupRecoveryCode');
+const recoveryNew = document.getElementById('setupRecoveryNew');
+let recoveryPending = false;
+
+function leaveSetupRecovery(message = '') {
+  recoveryForm.reset();
+  recoveryForm.hidden = true;
+  setupLoginForm.hidden = false;
+  setLoginStatus(message, message ? 'ok' : '');
+  document.getElementById('setupPassword').focus();
+}
+
+async function setupRecovery(action) {
+  if (recoveryPending || settingsUnlocked || unlockingSettings || forgotSetupPassword.hidden) return;
+  const resetting = action === 'reset';
+  recoveryStatus.className = '';
+  if (resetting && recoveryNew.value !== document.getElementById('setupRecoveryConfirm').value) {
+    recoveryStatus.className = 'bad';
+    recoveryStatus.textContent = 'The two setup passwords must match.';
+    return;
+  }
+  recoveryPending = true;
+  recoveryStatus.textContent = resetting ? 'Resetting the school setup password…' : 'Requesting an email code…';
+  const controls = recoveryForm.querySelectorAll('button,input');
+  controls.forEach(control => { control.disabled = true; });
+  try {
+    const response = await fetch('/api/school-setup-recovery', {
+      method:'POST', credentials:'same-origin', cache:'no-store', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(resetting ? {action,code:recoveryCode.value,newPassword:recoveryNew.value} : {action})
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) {
+      recoveryStatus.className = 'bad';
+      recoveryStatus.textContent = data.message || 'Recovery could not be confirmed. Try again later.';
+    } else if (resetting) {
+      leaveSetupRecovery(data.message);
+    } else {
+      recoveryCode.value = '';
+      recoveryStatus.textContent = data.message;
+    }
+  } catch {
+    recoveryStatus.className = 'bad';
+    recoveryStatus.textContent = resetting ? 'Connection interrupted. Try unlocking with the new password before requesting another code.'
+      : 'Connection interrupted. Check your inbox before requesting another code.';
+  } finally {
+    recoveryPending = false;
+    controls.forEach(control => { control.disabled = false; });
+    if (!recoveryForm.hidden) recoveryCode.focus();
+  }
+}
+
+forgotSetupPassword.addEventListener('click', () => {
+  if (unlockingSettings || settingsUnlocked || forgotSetupPassword.hidden) return;
+  setupLoginForm.reset();
+  setupLoginForm.hidden = true;
+  recoveryForm.hidden = false;
+  void setupRecovery('request');
+});
+document.getElementById('cancelSetupRecovery').addEventListener('click', () => leaveSetupRecovery());
+document.getElementById('resendSetupCode').addEventListener('click', () => void setupRecovery('request'));
+recoveryForm.addEventListener('submit', event => {
+  event.preventDefault();
+  void setupRecovery('reset');
+});
+
 async function initializeSetupAccess() {
   try {
     const response = await fetch('/api/settings?unlockPolicy=1', { cache: 'no-store' });
     if (!response.ok) return;
     const policy = await response.json();
     requireSetupPassword = policy.requireSetupPassword !== false;
+    forgotSetupPassword.hidden = !(policy.edition === 'school' && requireSetupPassword && policy.enrollmentRequired === false);
     if (!settingsUnlocked && policy.enrollmentRequired === true) {
       enrollmentForm.hidden = false;
       setupLoginForm.hidden = true;
@@ -1947,6 +2016,8 @@ window.addEventListener('pagehide', () => {
   settingsUnlocked = false;
   enrollmentForm.reset();
   enrollmentForm.hidden = true;
+  recoveryForm.reset();
+  recoveryForm.hidden = true;
   document.getElementById('setupPassword').value = '';
   document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
   setupForm.hidden = true;
