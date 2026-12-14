@@ -2123,6 +2123,7 @@ function clearStaffWorkspaceState() {
   branchControl.hidden = true;
   branchSelector.replaceChildren();
   branchSelector.disabled = false;
+  syncStaffBranchSearch();
   renderProfilePhoto('', 'Staff');
   delete document.documentElement.dataset.edition;
 }
@@ -2159,6 +2160,149 @@ function rememberStaffBranch(user = currentUser || {}) {
   }
 }
 
+const branchNameOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+// The select remains the source of allowed IDs and the only route to a branch change.
+// Keep the popup outside the header, which clips its contents on small screens.
+function createStaffBranchSearch() {
+  const input = document.createElement('input');
+  input.id = 'staffBranchSearch';
+  input.type = 'text';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-label', 'Working branch');
+  input.setAttribute('aria-controls', 'staffBranchList');
+  input.title = 'Search by branch name or code';
+  branchControl.append(input);
+
+  const popup = document.createElement('div');
+  popup.className = 'staff-branch-popup';
+  popup.hidden = input.hidden = true;
+  popup.innerHTML = '<div id="staffBranchList" role="listbox" aria-label="Branches"></div><div role="status"></div>';
+  document.body.append(popup);
+  const list = popup.firstElementChild;
+  const status = popup.lastElementChild;
+  const normalize = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  let entries = [], active = -1;
+
+  function position() {
+    if (popup.hidden) return;
+    const rect = input.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const top = viewport?.offsetTop || 0;
+    const bottom = top + (viewport?.height || window.innerHeight);
+    const left = viewport?.offsetLeft || 0;
+    const width = Math.min(Math.max(rect.width, 265), (viewport?.width || document.documentElement.clientWidth) - 20);
+    const above = bottom - rect.bottom < 190 && rect.top - top > bottom - rect.bottom;
+    popup.style.width = width + 'px';
+    const right = left + (viewport?.width || document.documentElement.clientWidth);
+    popup.style.left = Math.max(left + 10, Math.min(rect.right, right - 10) - width) + 'px';
+    popup.style.maxHeight = Math.min(330, Math.max(60, (above ? rect.top - top : bottom - rect.bottom) - 14)) + 'px';
+    popup.style.top = (above ? rect.top - popup.offsetHeight - 4 : rect.bottom + 4) + 'px';
+  }
+
+  function highlight(index) {
+    list.children[active]?.classList.remove('highlight');
+    active = index;
+    const row = list.children[index];
+    if (!row) {
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    row.classList.add('highlight');
+    input.setAttribute('aria-activedescendant', row.id);
+    row.scrollIntoView({block: 'nearest'});
+  }
+
+  function filter() {
+    const query = normalize(input.value.trim());
+    const matches = query ? entries.filter(entry => entry.key.includes(query)) : entries;
+    list.innerHTML = matches.map(entry => entry.html).join('');
+    status.textContent = matches.length ? '' : 'No matching branches';
+    popup.scrollTop = 0;
+    position();
+    highlight(query && matches.length ? 0 : -1);
+  }
+
+  function open() {
+    if (!popup.hidden || input.hidden || branchSelector.disabled) return;
+    input.placeholder = input.clientWidth < 165 ? 'Search…' : 'Search name or code';
+    input.value = '';
+    popup.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    filter();
+  }
+
+  function close() {
+    popup.hidden = true;
+    list.replaceChildren();
+    status.textContent = '';
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    input.value = branchSelector.selectedOptions[0]?.textContent || '';
+    active = -1;
+  }
+
+  function choose(row) {
+    if (!row || popup.hidden || branchSelector.disabled || !entries.some(entry => entry.id === row.dataset.branch)) return;
+    const previous = branchSelector.value;
+    branchSelector.value = row.dataset.branch;
+    input.blur();
+    close();
+    if (branchSelector.value !== previous) branchSelector.dispatchEvent(new Event('change', {bubbles:true}));
+  }
+
+  input.addEventListener('focus', open);
+  input.addEventListener('click', open);
+  input.addEventListener('blur', close);
+  input.addEventListener('input', filter);
+  input.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      open();
+      const count = list.children.length;
+      if (!count) return;
+      if (event.key === 'ArrowDown') highlight(Math.min(active + 1, count - 1));
+      else highlight(active < 0 ? count - 1 : Math.max(0, active - 1));
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      choose(list.children[active]);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      input.blur();
+      close();
+    }
+  });
+  // Keep focus in the input until the pointer click has committed a choice.
+  popup.addEventListener('mousedown', event => event.preventDefault());
+  list.addEventListener('click', event => choose(event.target.closest('[role="option"]')));
+  window.addEventListener('resize', position);
+  window.visualViewport?.addEventListener('resize', position);
+  window.visualViewport?.addEventListener('scroll', position);
+  document.addEventListener('scroll', event => {
+    if (!popup.hidden && !popup.contains(event.target)) position();
+  }, true);
+
+  return function sync() {
+    close();
+    const enabled = !branchSelector.disabled && branchSelector.options.length > 1;
+    input.hidden = !enabled;
+    branchSelector.hidden = enabled;
+    branchControl.htmlFor = enabled ? input.id : branchSelector.id;
+    branchControl.classList.toggle('searchable', enabled);
+    entries = enabled ? Array.from(branchSelector.options, (option, index) => ({
+      id: option.value,
+      key: normalize(option.textContent + ' ' + option.value),
+      html: `<div id="branch-choice-${index}" role="option" data-branch="${escapeHtml(option.value)}" aria-selected="${option.selected}">${escapeHtml(option.textContent)}</div>`
+    })) : [];
+  };
+}
+
+const syncStaffBranchSearch = createStaffBranchSearch();
+
 function renderStaffBranchSelector(user = currentUser || {}) {
   // Branch context is navigation and record isolation, not an optional module.
   // Keep it visible even when branch administration is disabled or this staff
@@ -2178,8 +2322,14 @@ function renderStaffBranchSelector(user = currentUser || {}) {
   branchControl.hidden = !options.length;
   if (!options.length) {
     branchSelector.replaceChildren();
+    syncStaffBranchSearch();
     return;
   }
+  // Pick the session's fallback before sorting the presentation copy.
+  const selectedOption = options.find((branch) => branch.id.toLowerCase() === clean(selectedBranchId).toLowerCase());
+  const userOption = options.find((branch) => branch.id.toLowerCase() === clean(user.activeBranchId).toLowerCase());
+  selectedBranchId = selectedOption?.id || userOption?.id || options[0]?.id || 'all';
+  options.sort((a,b) => branchNameOrder.compare(a.name, b.name) || branchNameOrder.compare(a.id, b.id));
   const labelCounts = new Map();
   for (const {name} of options) {
     const key = clean(name).toLowerCase();
@@ -2191,9 +2341,6 @@ function renderStaffBranchSelector(user = currentUser || {}) {
       return `<option value="${escapeHtml(branch.id)}">${escapeHtml(label)}</option>`;
     })
     .join('');
-  const selectedOption = options.find((branch) => branch.id.toLowerCase() === clean(selectedBranchId).toLowerCase());
-  const userOption = options.find((branch) => branch.id.toLowerCase() === clean(user.activeBranchId).toLowerCase());
-  selectedBranchId = selectedOption?.id || userOption?.id || options[0]?.id || 'all';
   branchSelector.value = selectedBranchId;
   branchSelector.disabled = branchSwitchInProgress || !canSwitch || options.length < 2;
   const label = branchControl.querySelector('span');
@@ -2203,6 +2350,7 @@ function renderStaffBranchSelector(user = currentUser || {}) {
   branchSelector.title = canSwitch && options.length > 1
     ? 'Choose the branch whose records you want to work with.'
     : 'This account currently has access to one branch.';
+  syncStaffBranchSearch();
 }
 
 function paymentSettingsUrl() {
@@ -2291,6 +2439,7 @@ async function switchStaffBranch(nextBranchId) {
   const previous = selectedBranchId;
   branchSwitchInProgress = true;
   branchSelector.disabled = true;
+  syncStaffBranchSearch();
   selectedBranchId = next;
   currentUser = {
     ...currentUser,
