@@ -26635,7 +26635,7 @@ async function openSchoolStructureSettings() {
 document.getElementById('regionalManagement').addEventListener('click', async () => {
   const signal=staffSessionAbortController.signal;
   try {
-    const {openRegionalManagement}=await import('./regional-management.js?v=20261214-worldwide');
+    const {openRegionalManagement}=await import('./regional-management.js?v=20261215-regional-actions');
     if(!signal.aborted) await openRegionalManagement(staffFetch,signal,currentUser,switchStaffBranch,()=>loadDashboard({mode:'shell'}));
   } catch(error){
     if(!signal.aborted) void window.DynamaxDialogs.alert({title:'Regional management',message:error.message,tone:'danger'});

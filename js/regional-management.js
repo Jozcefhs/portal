@@ -80,6 +80,20 @@ export async function openRegionalManagement(staffFetch,signal,user,onSwitch,onR
   [data-regions] .rg-scroll{max-height:33vh;overflow:auto;margin:10px 0}
   [data-regions] table{width:100%;min-width:0;border-collapse:collapse;font-size:14px}
   [data-regions] :is(td,th){padding:8px;text-align:left;border-bottom:1px solid #e0e9ef;overflow-wrap:anywhere}
+  [data-regions] .rg-branch-location{display:grid}
+  [data-regions] .rg-branch-actions{display:flex;align-items:center;gap:16px}
+  [data-regions] .rg-branch-actions button{padding:0;min-height:32px;border:0;border-radius:0;background:transparent;color:#105da8;font-weight:600;white-space:nowrap;text-decoration:underline;text-underline-offset:3px}
+  [data-regions] .rg-branch-actions button:hover{color:#073b70;text-decoration-thickness:2px}
+  [data-regions] .rg-branch-actions button:focus-visible{outline:2px solid #105da8;outline-offset:2px}
+  @media(max-width:680px){
+    [data-regions] [data-list] :is(table,tbody){display:block}
+    [data-regions] [data-list] thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+    [data-regions] [data-list] tbody tr{display:grid;gap:4px;padding:10px 4px 4px;border-bottom:1px solid #e0e9ef}
+    [data-regions] [data-list] td{padding:0;border:0}
+    [data-regions] .rg-branch-location{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:13px;color:#486581}
+    [data-regions] .rg-branch-actions{gap:24px}
+    [data-regions] .rg-branch-actions button{min-height:44px}
+  }
   [data-regions] [data-confirm]{background:#f1f8fd;border:1px solid #94bdd7;border-radius:9px;padding:14px;color:#153659}
   [data-regions] [hidden]{display:none!important}
   [data-regions] footer{position:sticky;bottom:0;font-size:14px}
@@ -112,8 +126,11 @@ export async function openRegionalManagement(staffFetch,signal,user,onSwitch,onR
     const list=find('[data-list]');
     list.innerHTML=`<div class="rg-scroll"><table><thead><tr><th>Branch</th><th>Hierarchy</th><th>Code and location</th><th>Workspace</th></tr></thead>
       <tbody>${part.branches.map(b=>`<tr><td><label>${data.owner?`<input type="checkbox" value="${esc(b.id)}">`:''}${esc(b.name)}</label></td><td>${esc(data.labels.get(b.unit)||'Unassigned')}</td>
-      <td>${[b.id,b.timeZone,b.currency].filter(Boolean).map(esc).join('<br>')}</td>
-      <td><button data-switch="${esc(b.id)}">Open</button> ${data.owner?`<button data-location="${esc(b.id)}">Edit location</button>`:''}</td></tr>`).join('')}</tbody></table></div>
+      <td><div class="rg-branch-location">${[b.id,b.timeZone,b.currency].filter(Boolean).map(value=>`<span>${esc(value)}</span>`).join('')}</div></td>
+      <td><div class="rg-branch-actions">
+        <button type="button" data-switch="${esc(b.id)}" aria-label="Open ${esc(b.name)}">Open</button>
+        ${data.owner?`<button type="button" data-location="${esc(b.id)}" aria-label="Edit location for ${esc(b.name)}">Edit location</button>`:''}
+      </div></td></tr>`).join('')}</tbody></table></div>
       <div class="rg-row"><button data-prev ${offset?'':'disabled'}>Previous</button><span>${part.total?offset+1:0}–${offset+part.branches.length} of ${part.total}</span>
       <button data-next ${offset+40<part.total?'':'disabled'}>Next</button>${data.owner?'<button data-all>Select page</button>':''}</div>`;
     list.querySelectorAll('[data-switch]').forEach(b=>b.onclick=()=>{close();onSwitch(b.dataset.switch);});
