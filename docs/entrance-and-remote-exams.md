@@ -62,6 +62,10 @@ Offline entrance identities are separate from enrolled students. Do not use the 
 
 Open the examination register and **Refresh results**. **Review** shows the submitted answers and automatic multiple-choice marks. Mark written answers, approve, then **Post result**, or **Post approved results** for the register. Offline results approved on the CBT server are uploaded and posted from the entrance console.
 
+For **Enrolled students — remote tests**, the **Score posting** column shows confirmed posts, approved marks ready to post, answers awaiting marking or approval and attempts still in progress. **Posted** covers the submitted results on that paper. It does not indicate that every eligible pupil sat the exam. **Manual entry** papers require the scorebook.
+
+Search for a class or subject, then choose **Ready to post**. Tick individual papers or **Select all ready papers shown**. Check the papers, term and count under **Post selected scores** before confirming. Changing filters clears the selection. The portal posts one approved score at a time and refreshes the list. If interrupted, use **Load examinations** and select the remaining ready papers. Open an individual register to investigate unconfirmed marks.
+
 Entrance marks update the original application's configured entrance-subject results. Enrolled-student marks use the existing verified scorebook synchronization flow, including distinct Objective/Theory cells. An existing mark, including zero, is preserved. One failed posting does not prevent other approved results from posting. Registration, approval and posting are audited. Posting an entrance score changes only entrance-result fields; payments, admission history and other application fields remain untouched.
 
 ## Technical verification

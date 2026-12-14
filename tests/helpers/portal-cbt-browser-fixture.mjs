@@ -19,7 +19,10 @@ export function browserFixture() {
   const allocation = { SessionId: 'session', TermId: 'term', ClassId: 'grade7', SubjectId: 'logic', TeacherUsername: 'teacher', Status: 'Active' };
   const dependencies = { get, now: () => Date.now() + clockOffset, studentQuery: async (_env, _path, opts) => list('students').filter(row => opts.filters.every(filter => row[filter.field] === filter.value)).map(row => ({ ...row, __scopePath: 'students' })), query: async (_env, path, opts) => {
     buildStructuredQuery(path, opts);
-    return list(path).filter(row => opts.filters.every(filter => filter.field.split('.').reduce((value, key) => value?.[key], row) === filter.value));
+    return list(path).filter(row => opts.filters.every(filter => {
+      const value = filter.field.split('.').reduce((value, key) => value?.[key], row);
+      return filter.op === 'in' ? filter.value.includes(value) : value === filter.value;
+    }));
   }, commit: async (_env, writes) => {
     for (const w of writes) {
       const previous = db.get(`${w.collectionPath}/${w.documentId}`);

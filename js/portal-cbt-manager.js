@@ -15,6 +15,7 @@
   }
 
   let state = {}, options = {}, selected = null, editing = '', revision = '', busy = false;
+  let postingFilter = 'all';
   let uploadedPaper = null, savedPaper = null;
   let theoryPaper = null, splitRequestId = '';
   let uploadedOptions = null, remoteSource = null, remoteExisting = null;
@@ -52,7 +53,7 @@
   }
   async function run(task) {
     if (busy) return; busy = true;
-    const enabled = [...document.querySelectorAll('button,input,select,textarea')].filter(el => !el.disabled); enabled.forEach(el => { el.disabled = true; });
+    const enabled = [...document.querySelectorAll('button,input,select,textarea')].filter(el => !el.disabled && !el.closest('dialog')); enabled.forEach(el => { el.disabled = true; });
     try { if (!sessionActive) await staffSession(); await task(); } catch (error) { status(error.message, true); }
     finally { busy = false; enabled.filter(el => el.isConnected).forEach(el => { el.disabled = false; }); }
   }
@@ -95,6 +96,7 @@
     history.replaceState(null, '', url);
   }
   async function load() {
+    $('postingReport').hidden = true;
     selected = null; $('testDetails').hidden = $('resultReview').hidden = $('accessCards').hidden = true;
     const sourceState = sourceTest ? await api('uploadedResults', { CbtTestId: sourceTest }) : null;
     if (!locations) {
@@ -108,16 +110,137 @@
     }
     $('useUploaded').hidden = $('audience').value !== 'student';
     state = sourceState || await api('state'); renderTestList();
-    status('Examinations loaded.');
+    const unavailable = !sourceTest && $('audience').value === 'student' && state.tests.some(t => !t.ScorePosting);
+    status(unavailable ? 'Some score counts are unavailable. Reload examinations or open a register to check.' : 'Examinations loaded.', unavailable);
+  }
+  function scoreStatus(test) {
+    const p = test.ScorePosting;
+    if (test.Status === 'Draft') return { label:'Draft', kind:'idle', counts:[] };
+    if (!p) return { label:'Status unavailable', kind:'idle', counts:[] };
+    const ready = p.manual ? 0 : p.ready.length;
+    const review = p.marking + p.approval;
+    const complete = p.posted && !ready && !review && !p.active;
+    const counts = [[p.posted,'posted'], [ready,'ready'], [p.manualApproved,'approved'],
+      [p.marking,'to mark'], [p.approval,'to approve'], [p.active,'in progress']]
+      .filter(([n]) => n).map(([n, text]) => n + ' ' + text);
+    if (p.manual) return { label:'Manual entry', kind:'manual', counts, review };
+    if (complete) return { label:'Posted', kind:'posted', counts };
+    const label = p.posted ? 'Partly posted' : ready ? 'Ready to post' : p.marking ? 'Needs marking'
+      : p.approval ? 'Needs approval' : p.active ? 'In progress' : 'No submissions';
+    return { label, kind:ready ? 'ready' : review ? 'review' : 'idle', counts, ready, review };
+  }
+  function postingCell(test, info) {
+    const checkbox = info.ready ? `<input type="checkbox" data-post-paper="${escape(test.TestId)}" aria-label="Select ${escape(test.Title)} for posting">` : '';
+    return `<td class="posting-cell"><div>${checkbox}<span class="posting-badge posting-${info.kind}">${info.label}</span></div>
+      <small>${info.counts.join(' · ')}</small></td>`;
+  }
+  function bindScoreTools(matches, summaries) {
+    const tools = $('scoreTools');
+    const filters = [
+      ['all', 'All papers', () => true], ['ready', 'Ready to post', s => s.ready],
+      ['posted', 'Posted', s => s.kind === 'posted'], ['review', 'Needs review', s => s.review],
+      ['manual', 'Manual entry', s => s.kind === 'manual']
+    ];
+    const within = (test, filter) => filter[2](summaries.get(test));
+    const current = filters.find(f => f[0] === postingFilter);
+    tools.hidden = false;
+    tools.innerHTML = `<div class="posting-filters" role="group" aria-label="Filter papers by score posting">
+      ${filters.map(f => `<button type="button" data-post-filter="${f[0]}" aria-pressed="${f === current}">${f[1]} · ${matches.filter(t => within(t,f)).length}</button>`).join('')}
+      </div><div class="posting-actions">
+        <label><input type="checkbox" id="selectReady"> Select all ready papers shown</label>
+        <button id="batchPost" type="button" disabled>Post selected scores</button>
+        <span id="postingCount" aria-live="polite"></span>
+      </div>`;
+    for (const button of tools.querySelectorAll('[data-post-filter]')) {
+      button.onclick = () => { postingFilter = button.dataset.postFilter; renderTestList(); };
+    }
+    return matches.filter(test => within(test, current));
+  }
+  function bindScoreSelection(visible) {
+    const checks = [...$('testList').querySelectorAll('[data-post-paper]')];
+    const all = $('selectReady'), post = $('batchPost');
+    const papers = () => {
+      const ids = new Set(checks.filter(box => box.checked).map(box => box.dataset.postPaper));
+      return visible.filter(t => ids.has(t.TestId));
+    };
+    function update() {
+      const list = papers();
+      all.disabled = !checks.length;
+      all.checked = list.length > 0 && list.length === checks.length;
+      all.indeterminate = list.length > 0 && list.length < checks.length;
+      post.disabled = !list.length;
+      $('postingCount').textContent = list.length ? selectionText(list) : 'Only approved, unposted scores can be selected.';
+    }
+    all.onchange = () => { for (const box of checks) box.checked = all.checked; update(); };
+    for (const box of checks) box.onchange = update;
+    post.onclick = () => run(() => postPapers(papers()));
+    update();
+  }
+  function selectionText(papers) {
+    const count = papers.reduce((n,t) => n + t.ScorePosting.ready.length, 0);
+    return count + ' score' + (count === 1 ? '' : 's') + ' across ' + papers.length + ' paper' + (papers.length === 1 ? '' : 's');
+  }
+  async function postPapers(papers) {
+    if (!papers.length) return;
+    const confirmed = await window.DynamaxDialogs.confirm({
+      title:'Post selected scores?', confirmText:'Post scores',
+      message:`${selectionText(papers)} will be checked against the scorebook. Existing scores will be preserved. Unapproved and manual marks will be skipped.`,
+      items:papers.map(t => `${t.Title} · ${t.AcademicSession} · ${t.Term} · ${t.ScorePosting.ready.length} ready`)
+    });
+    if (!confirmed) return;
+    const report = $('postingReport');
+    report.hidden = false;
+    const queue = papers.flatMap(t => t.ScorePosting.ready.map(id => ({test:t, id})));
+    const problems = new Map();
+    let posted = 0, skipped = 0, attempted = 0;
+    for (const {test, id} of queue) {
+      report.textContent = `Posting ${++attempted} of ${queue.length} · ${test.Title}`;
+      try {
+        const result = await api('post', { TestId:test.TestId, CandidateId:id, OnlyUnposted:true });
+        if (result.skipped) skipped++; else posted++;
+      } catch (error) {
+        const reason = `${test.Title} — ${error.message}`;
+        problems.set(reason, (problems.get(reason) || 0) + 1);
+        if (!sessionActive || error.name === 'AbortError' || error instanceof TypeError) break;
+      }
+    }
+    const message = [`${posted} confirmed`, `${skipped} already posted`,
+      `${attempted - posted - skipped} unconfirmed`, `${queue.length - attempted} unattempted`].join(' · ');
+    report.textContent = 'Last batch · ' + message;
+    for (const [reason, count] of problems) {
+      const line = document.createElement('div');
+      line.className = 'bad'; line.textContent = count + ' × ' + reason; report.appendChild(line);
+    }
+    // Read back the actual receipts, including a possible success after a lost response.
+    try {
+      state = await api('state');
+      renderTestList();
+      if (selected && papers.some(t => t.TestId === selected.test.TestId)) await details(selected.test.TestId);
+      status(message, problems.size > 0);
+    } catch (error) {
+      $('scoreTools').hidden = true;
+      $('testList').replaceChildren();
+      state = {};
+      $('testDetails').hidden = true;
+      status('Load examinations to verify the latest scores before retrying. ' + error.message, true);
+    }
   }
   function renderTestList() {
+    const posting = $('audience').value === 'student' && !sourceTest;
+    const summaries = new Map();
     const words = $('examSearch').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const visible = state.tests.filter(test => {
-      const text = [test.Title, test.Academic?.SubjectName, test.Academic?.ClassName, test.AcademicSession, test.Term, test.Status]
+    const matches = state.tests.filter(test => {
+      if (posting) summaries.set(test, scoreStatus(test));
+      const text = [test.Title, test.Academic?.SubjectName, test.Academic?.ClassName, test.AcademicSession, test.Term, test.Status, summaries.get(test)?.label]
         .filter(Boolean).join(' ').toLowerCase();
-      return words.every(word => text.includes(word));
+      // A grade number must not match the last digit of a session or Grade 17.
+      return words.every(word => /^\d+$/.test(word) ? text.split(/\D+/).includes(word) : text.includes(word));
     });
-    $('testList').innerHTML = `${state.source ? `<h2>Answers / print: ${escape(state.source.Title)}</h2><p>Open a remote test below, choose a submitted student’s Answers / print, then Preview / print answers.</p><p>Tests taken on a local CBT server keep their detailed answers there. Uploaded score totals do not include those answers. On that server, use Local CBT Server → Mark / Review. The Preview / print answers button requires an updated desktop installer.</p>` : ''}<table><thead><tr><th>Examination</th><th>Period</th><th>Window (WAT)</th><th>Status</th><th>Access</th><th></th></tr></thead><tbody>${visible.map(test => `<tr><td>${escape(test.Title)}</td><td>${escape(test.AcademicSession)} · ${escape(test.Term)}</td><td>${escape(time(test.StartsAt))}<br>${escape(time(test.EndsAt))}</td><td>${escape(test.Status)}</td><td>${test.AccessMode === 'eligible-students' ? 'All eligible students' : test.CandidateCount}</td><td><button data-open="${test.TestId}" type="button">Open register</button></td></tr>`).join('') || `<tr><td colspan="6">${words.length && state.tests.length ? 'No examinations match your search.' : state.source ? 'No remote attempts are available for this uploaded test. For a test taken on the school network, review it on the original local CBT server.' : 'No examinations in this branch and section. Use an uploaded CBT test or create an examination.'}</td></tr>`}</tbody></table>`;
+    const visible = posting ? bindScoreTools(matches, summaries) : matches;
+    $('testList').innerHTML = `${state.source ? `<h2>Answers / print: ${escape(state.source.Title)}</h2><p>Open a remote test below, choose a submitted student’s Answers / print, then Preview / print answers.</p><p>Tests taken on a local CBT server keep their detailed answers there. Uploaded score totals do not include those answers. On that server, use Local CBT Server → Mark / Review. The Preview / print answers button requires an updated desktop installer.</p>` : ''}
+      <table><thead><tr><th>Examination</th>${posting ? '<th>Score posting</th>' : ''}<th>Period</th><th>Window (WAT)</th><th>Status</th><th>Access</th><th></th></tr></thead><tbody>
+        ${visible.map(test => `<tr><td>${escape(test.Title)}</td>${posting ? postingCell(test, summaries.get(test)) : ''}
+        <td>${escape(test.AcademicSession)} · ${escape(test.Term)}</td><td>${escape(time(test.StartsAt))}<br>${escape(time(test.EndsAt))}</td><td>${escape(test.Status)}</td><td>${test.AccessMode === 'eligible-students' ? 'All eligible students' : test.CandidateCount}</td><td><button data-open="${test.TestId}" type="button">Open register</button></td></tr>`).join('') || `<tr><td colspan="${posting ? 7 : 6}">${posting && state.tests.length && postingFilter !== 'all' ? 'No examinations match this filter.' : words.length && state.tests.length ? 'No examinations match your search.' : state.source ? 'No remote attempts are available for this uploaded test. For a test taken on the school network, review it on the original local CBT server.' : 'No examinations in this branch and section. Use an uploaded CBT test or create an examination.'}</td></tr>`}</tbody></table>`;
     $('testList').querySelectorAll('[data-open]').forEach(button => { button.onclick = () => run(() => openRegister(button.dataset.open)); });
     for (const [index, button] of $('testList').querySelectorAll('[data-open]').entries()) {
       const copy = document.createElement('button'); copy.type = 'button'; copy.dataset.copyTest = button.dataset.open;
@@ -126,6 +249,7 @@
       if (['Draft', 'Scheduled'].includes(test.Status) && !sourceTest) addTestActions(button.parentElement, test, false);
     }
     wireCopyLinks($('testList'));
+    if (posting) bindScoreSelection(visible);
   }
   function catalogueSelect(id, records, key, chosen, empty) {
     const preferred = records.some(row => row[key] === chosen) ? chosen : records.find(row => row.Status === 'Active')?.[key];
@@ -154,7 +278,7 @@
       const alternate = uploadedOptions.availableSections?.find(section => locations.sections.includes(section));
       if (alternate && !uploadedOptions.sessions.length && !uploadedOptions.terms.length && !uploadedOptions.classes.length && alternate !== $('section').value) {
         sourceTest = ''; $('section').value = alternate; rememberLocation(); showLocation();
-        uploadedOptions = null; $('testList').replaceChildren();
+        uploadedOptions = null; state = {}; postingFilter = 'all'; $('scoreTools').hidden = true; $('testList').replaceChildren();
         await load();
         uploadedOptions = await api('uploadOptions');
       }
@@ -704,6 +828,7 @@
     const reopen = !$('uploadedPicker').hidden && $('audience').value === 'student';
     if (id === 'examBranch') { branch = $('examBranch').value; setSection(); }
     sourceTest = ''; state = {}; $('examSearch').value = ''; uploadedOptions = null; uploadedCache.clear(); rememberLocation();
+    postingFilter = 'all'; $('scoreTools').hidden = $('postingReport').hidden = true;
     $('testEditor').hidden = $('uploadedPicker').hidden = $('remoteSchedule').hidden = true;
     $('testList').replaceChildren(); $('uploadedList').replaceChildren();
     await load();

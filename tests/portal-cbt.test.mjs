@@ -31,7 +31,10 @@ function fixture(overrides = {}) {
   const list = path => [...db.entries()].filter(([key]) => key.startsWith(`${path}/`) && !key.slice(path.length + 1).includes('/')).map(([, row]) => structuredClone(row));
   const query = async (_env, path, opts) => {
     buildStructuredQuery(path, opts); // Validate production operator syntax too.
-    return list(path).filter(row => opts.filters.every(filter => filter.field.split('.').reduce((value, key) => value?.[key], row) === filter.value));
+    return list(path).filter(row => opts.filters.every(filter => {
+      const value = filter.field.split('.').reduce((value, key) => value?.[key], row);
+      return filter.op === 'in' ? filter.value.includes(value) : value === filter.value;
+    }));
   };
   let conflictNext = false;
   const commit = async (_env, writes) => {
@@ -390,7 +393,14 @@ test('remote student results use the verified academic commit flow and a stable 
   const login = await f.login(ready); await f.action(login, 'start'); await f.action(login, 'submit', { SaveVersion: 1, Answers: { Q1: 'B' } });
   const review = await f.service.review({ ...ready, CandidateId: login.CandidateId });
   await f.service.approve({ ...ready, CandidateId: login.CandidateId, Revision: review.candidate.Revision });
-  await f.service.post({ ...ready, CandidateId: login.CandidateId }); await f.service.post({ ...ready, CandidateId: login.CandidateId });
+  const remoteScope = {...scope, Audience:'student'};
+  const batch = {...remoteScope, ...ready, CandidateId:login.CandidateId, OnlyUnposted:true};
+  assert.deepEqual((await f.service.state(remoteScope)).tests[0].ScorePosting.ready,[login.CandidateId]);
+  await f.service.post(batch);
+  assert.equal((await f.service.post(batch)).skipped,true);
+  assert.equal((await f.service.state(remoteScope)).tests[0].ScorePosting.posted,1);
+  assert.deepEqual((await f.service.details(ready)).test.ScorePosting.ready,[]);
+  await f.service.post({ ...ready, CandidateId: login.CandidateId });
   assert.equal(calls.length, 4); assert.equal(calls[0].BatchDigest, calls[2].BatchDigest); assert.equal(calls[0].Scores[0].RawScore, 60);
   assert.equal(calls[0].ArmId, 'merit', 'Remote results use the verified current classroom instead of an unnecessary class-only holding sheet');
   assert.equal((await f.get(null, source, 'app-1')).EntranceSubjectScores, undefined);

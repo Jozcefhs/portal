@@ -141,11 +141,53 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     const sections = structure.Sections.filter(section => access === 'all' || access === section);
     return { ok: true, branches, sections, defaultBranchId: structure.ActiveBranchId };
   }
+  function postingSummary(test, candidates) {
+    const summary = { manual: test.Academic?.ManualScoreEntry === true, posted: 0, ready: [],
+      approval: 0, marking: 0, active: 0, manualApproved: 0 };
+    for (const row of candidates) {
+      if (row.PostedAt) summary.posted++;
+      else if (row.Status === 'In progress') summary.active++;
+      else if (row.Status === 'Submitted' || row.Status === 'Approved') {
+        if (row.NeedsMarking) summary.marking++;
+        else if (row.Status === 'Submitted') summary.approval++;
+        else if (summary.manual) summary.manualApproved++;
+        else if (test.Status === 'Scheduled') summary.ready.push(row.CandidateId);
+      }
+    }
+    return summary;
+  }
+  async function attachPostingSummaries(tests, views) {
+    // Only query authorised papers. A short projection keeps answers, credentials
+    // and signed score envelopes out of the list, even for large registers.
+    for (let start = 0; start < tests.length; start += 20) {
+      const group = tests.slice(start, start + 20);
+      const byTest = new Map(group.filter(t => t.Status === 'Scheduled').map(t => [t.TestId, []]));
+      const ids = [...byTest.keys()];
+      if (ids.length) {
+        try {
+          const candidates = await query(env, CBT.candidates, {
+            filters: [{field: 'TestId', op: 'in', value: ids}],
+            select: ['TestId', 'CandidateId', 'Status', 'PostedAt', 'NeedsMarking'],
+            pageSize: 1000, maxRows: 20000
+          });
+          for (const row of candidates) byTest.get(row.TestId)?.push(row);
+        } catch {
+          // A missing summary must never look like zero submissions or block opening a register.
+          continue;
+        }
+      }
+      group.forEach((test, i) => {
+        views[start + i].ScorePosting = postingSummary(test, byTest.get(test.TestId) || []);
+      });
+    }
+  }
   async function state(input) {
     const scope = portalCbtScope(env, user, input);
     const [tests, profile] = await Promise.all([rows(CBT.tests, 'Scope.BranchId', scope.BranchId), entranceProfile(scope.BranchId)]);
-    return { ok: true, subjects: normalizeEntranceSubjects(profile?.EntranceExamSubjects), tests: tests.filter(test => test.Status !== 'Deleted' && test.Scope?.SchoolSection === scope.SchoolSection && test.Scope?.WorkspaceId === scope.WorkspaceId && test.Audience === input.Audience)
-      .map(test => ({ ...publicTest(test), ...test.Scope, Revision: test.__updateTime, CandidateCount: test.CandidateCount || 0 })) };
+    const scoped = tests.filter(test => test.Status !== 'Deleted' && test.Scope?.SchoolSection === scope.SchoolSection && test.Scope?.WorkspaceId === scope.WorkspaceId && test.Audience === input.Audience);
+    const views = scoped.map(test => ({ ...publicTest(test), ...test.Scope, Revision: test.__updateTime, CandidateCount: test.CandidateCount || 0 }));
+    if (input.Audience === 'student') await attachPostingSummaries(scoped, views);
+    return { ok: true, subjects: normalizeEntranceSubjects(profile?.EntranceExamSubjects), tests: views };
   }
   async function options(input) {
     const scope = portalCbtScope(env, user, input);
@@ -382,7 +424,7 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
     const candidates = await rows(CBT.candidates, 'TestId', test.TestId);
     const splitSource = test.Status === 'Draft' && !test.CompanionTestId && test.SourceCbtTestId && test.Academic?.AssessmentPartId === 'objective'
       ? { CbtTestId: test.SourceCbtTestId, PackageDigest: test.SourcePackageDigest, Revision: test.SourceRevision } : null;
-    return { ok: true, test: { ...publicTest(test), SplitSource: splitSource, ScheduledChangeBlock: scheduledChangeBlock(test, candidates), UsesUploadedPaper: Boolean(test.SourceCbtTestId), ContentMode: test.ContentMode || 'native', Paper: test.Paper ? { FileName: test.Paper.FileName, PageCount: test.Paper.Pages.length } : null, Academic: test.Academic, Revision: test.__updateTime, Questions: test.Questions },
+    return { ok: true, test: { ...publicTest(test), ScorePosting: postingSummary(test, candidates), SplitSource: splitSource, ScheduledChangeBlock: scheduledChangeBlock(test, candidates), UsesUploadedPaper: Boolean(test.SourceCbtTestId), ContentMode: test.ContentMode || 'native', Paper: test.Paper ? { FileName: test.Paper.FileName, PageCount: test.Paper.Pages.length } : null, Academic: test.Academic, Revision: test.__updateTime, Questions: test.Questions },
       candidates: candidates.map(row => ({ ...candidateView(row), CanExtendTime: test.Status === 'Scheduled' && canExtendTime(row) })), available: (test.Status === 'Draft' && !automaticStudentAccess(test) ? await sources(test) : []).map(row => sourceIdentity(test, row)).map(({ SourcePath, ...row }) => row) };
   }
   async function extendTime(input) {
@@ -634,9 +676,15 @@ export function createPortalCbtService(env, user = null, dependencies = {}) {
   }
   async function post(input) {
     const test = await staffTest(input.TestId);
+    if (input.OnlyUnposted && (test.Audience !== 'student' || input.Audience !== 'student'
+        || test.Status !== 'Scheduled' || test.Scope.BranchId !== input.BranchId || test.Scope.SchoolSection !== input.SchoolSection)) {
+      throw fail('Reload the scheduled remote papers for this branch and section.', 409);
+    }
     const row = await get(env, CBT.candidates, clean(input.CandidateId));
     if (!row || row.TestId !== test.TestId || row.Status !== 'Approved') throw fail('Approve this result before posting.', 409);
     if (test.Academic?.ManualScoreEntry) throw fail('Enter the approved Theory mark manually in the scorebook.', 409);
+    if (input.OnlyUnposted && row.PostedAt) return { ok: true, skipped: true, message: 'Already posted.' };
+    if (input.OnlyUnposted && row.NeedsMarking) throw fail('Finish marking before posting.', 409);
     if (test.Audience === 'student') return postStudent(test, row);
     return retry(async () => {
       const current = await get(env, CBT.candidates, row.CandidateId);
