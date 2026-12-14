@@ -44,9 +44,9 @@ export async function enrollSchoolSetupPassword(env, request, body, db = store,
   if (!await schoolSetupEnrollmentRequired(env, db)) fail('A school setup password already exists.', 409);
   const { staffPassword, newPassword } = body;
   if (typeof staffPassword !== 'string' || !staffPassword || staffPassword.length > 1024 ||
-      typeof newPassword !== 'string' || newPassword.trim().length < 12 || newPassword.length > 256 ||
+      typeof newPassword !== 'string' || newPassword.trim().length < 6 || newPassword.length > 256 ||
       newPassword.trim() === staffPassword.trim()) {
-    fail('Enter your current staff password and choose a different setup password of 12–256 characters.', 400);
+    fail('Enter your current staff password and choose a different setup password of 6–256 characters.', 400);
   }
   const attempt = await auth.checkStaffLoginAllowed(env, actor.username, request);
   if (!attempt.allowed) fail('Too many password attempts. Try again later.', 429);

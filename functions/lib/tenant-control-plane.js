@@ -76,6 +76,9 @@ export async function tenantControlCanonicalRequest(details = {}) {
   if (['issue-owner-recovery', 'check-owner-recovery'].includes(action)) {
     canonical.push(clean(details.activationId), clean(details.founderUsername), clean(details.edition));
   }
+  if (['deliver-school-setup-code','check-school-setup-sender'].includes(action)) {
+    canonical.push(clean(details.edition), await tenantControlSecretHash(JSON.stringify([details.recipient, details.code])));
+  }
   return JSON.stringify(canonical);
 }
 

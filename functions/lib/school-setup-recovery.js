@@ -5,6 +5,8 @@ import { assertSchoolPasswordOwner } from './school-setup-password.js';
 import { normalizeRecoveryEmail } from './staff-password-recovery.js';
 import { recoveryScope, recoveryPinId, reserveRecoveryGuess } from './recovery-pin.js';
 import { deliverPasswordRecovery } from './password-recovery-delivery.js';
+import { sendConfiguredEmail } from './email-service.js';
+import { demoSetupMail, demoWorkspace } from './demo-setup-mail.js';
 import { clearStaffLoginFailures } from './login-protection.js';
 
 const kind = 'schoolSetup';
@@ -12,7 +14,7 @@ const limits = 'schoolSetupPasswordRecoveryLimits';
 const tokens = 'schoolSetupPasswordRecovery';
 const credentials = 'schoolSetupCredentials';
 const dependencies = { getDocument, batchCommitLiteralDocuments, requireStaffSession,
-  findStaffUserRecord, deliverPasswordRecovery, clearStaffLoginFailures };
+  findStaffUserRecord, deliverPasswordRecovery, sendConfiguredEmail, clearStaffLoginFailures };
 const clean = value => String(value ?? '').trim();
 const fail = (message, status) => { throw Object.assign(new Error(message), {status}); };
 const invalid = () => fail('The code is incorrect, expired or already used. Check the latest email or request a new code.', 400);
@@ -26,6 +28,18 @@ function newSetupCode() {
   const n = new Uint32Array(1);
   do { crypto.getRandomValues(n); } while (n[0] >= 4294000000);
   return String(n[0] % 1000000).padStart(6,'0');
+}
+
+// A missing sender is detected before any provider request. Never retry a
+// timeout, rejected address or uncertain provider receipt through another sender.
+async function sendSetupCode(env, message, code, db) {
+  try {
+    return await db.sendConfiguredEmail(env, message);
+  } catch (error) {
+    if (error.retrySafe !== true || !['BREVO_CONFIGURATION_MISSING','EMAIL_SENDER_UNAVAILABLE'].includes(error.code)) throw error;
+    if (requiredDeploymentIdentity(env).workspaceId !== demoWorkspace || !env.TENANT_CONTROL_PLANE_PRIVATE_KEY || !env.PUBLIC_PORTAL_URL || !env.CANONICAL_PORTAL_URL) throw error;
+  }
+  return demoSetupMail(env,{recipient:message.toEmail,code},db.fetch);
 }
 
 export async function recoverSchoolSetup(env, request, body, db = dependencies) {
@@ -82,17 +96,20 @@ export async function recoverSchoolSetup(env, request, body, db = dependencies) 
         subject:'Reset your school setup password',
         textContent:'School setup password recovery code\n\n'+code+'\n\n'+help,
         htmlContent:'<p>School setup password recovery code</p><p><strong>'+code+'</strong></p><p>'+help+'</p>'
-      });
-    } catch {
-      fail('Email delivery could not be confirmed. Check your inbox and spam folder before requesting another code.',503);
+      },{sendConfiguredEmail:(env,message)=>sendSetupCode(env,message,code,db)});
+    } catch (error) {
+      if (['BREVO_CONFIGURATION_MISSING','EMAIL_SENDER_UNAVAILABLE'].includes(error.code)) {
+        fail('Your recovery email is saved. The school has no available email sender. Contact the portal administrator.',409);
+      }
+      fail('Your recovery email is saved. Delivery could not be confirmed. Check your inbox and spam folder before requesting another code.',502);
     }
     return {ok:true,message:'Check your staff recovery email for a six-digit code. It expires in 10 minutes.'};
   }
 
   const {code,newPassword} = body;
   if (typeof code !== 'string' || !/^\d{6}$/.test(code)) invalid();
-  if (typeof newPassword !== 'string' || newPassword.trim().length < 12 || newPassword.length > 256) {
-    fail('Choose a setup password of 12–256 characters.',400);
+  if (typeof newPassword !== 'string' || newPassword.trim().length < 6 || newPassword.length > 256) {
+    fail('Choose a setup password of 6–256 characters.',400);
   }
   const guess = await reserveRecoveryGuess(env,kind,scope,code,db.getDocument,db.batchCommitLiteralDocuments);
   const proof = await db.getDocument(env,tokens,guess.id);

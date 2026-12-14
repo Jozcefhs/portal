@@ -53,10 +53,10 @@
       <div class="settings-unlock-control">
         <label for="setupRecoveryCode">Six-digit email code</label>
         <input id="setupRecoveryCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required>
-        <label for="setupRecoveryNew">New setup password (12–256 characters)</label>
-        <input id="setupRecoveryNew" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
+        <label for="setupRecoveryNew">New setup password (6–256 characters)</label>
+        <input id="setupRecoveryNew" type="password" autocomplete="new-password" minlength="6" maxlength="256" required>
         <label for="setupRecoveryConfirm">Confirm new setup password</label>
-        <input id="setupRecoveryConfirm" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
+        <input id="setupRecoveryConfirm" type="password" autocomplete="new-password" minlength="6" maxlength="256" required>
       </div>
       <div class="setup-recovery-actions">
         <button type="submit">Reset setup password</button>
@@ -72,10 +72,10 @@
       <div class="settings-unlock-control">
         <label for="enrollStaffPassword">Current staff password</label>
         <input id="enrollStaffPassword" type="password" autocomplete="current-password" required>
-        <label for="enrollSetupPassword">New school setup password</label>
-        <input id="enrollSetupPassword" type="password" autocomplete="new-password" minlength="12" maxlength="256" required>
+        <label for="enrollSetupPassword">New school setup password (6–256 characters)</label>
+        <input id="enrollSetupPassword" type="password" autocomplete="new-password" minlength="6" maxlength="256" required>
         <label for="confirmSetupPassword">Confirm new setup password</label>
-        <input id="confirmSetupPassword" type="password" autocomplete="new-password" required>
+        <input id="confirmSetupPassword" type="password" autocomplete="new-password" minlength="6" maxlength="256" required>
       </div>
       <button type="submit">Set school setup password</button>
       <p id="enrollmentStatus" role="status"></p>
