@@ -110,7 +110,7 @@ test('administrator switches to East, adds a level and officer, saves, reopens a
       const call=async body=>{
         if(body.action==='save'){records[body.scope]=structuredClone(body.routes);return {message:'Saved'};}
         return {edition:'school',scope:body.scope||'',organisation:true,branches:[{Id:'east',Name:'East'}],
-          officers:[{name:'Alex',username:'alex',role:'Admin',kinds:['staff']}],stages:[{id:'director',label:'Director'}],
+          officers:[{name:'Alex',username:'alex',role:'Admin',kinds:['staff','imprest','bill']}],stages:[{id:'director',label:'Director'}],
           policies:{staff:['director'],vendor:['director']},routes:structuredClone(records[body.scope]||{staff:[],vendor:[]})};
       };
       const find=s=>document.querySelector('dialog[open] '+s),wait=()=>new Promise(r=>setTimeout(r,10));
@@ -122,12 +122,20 @@ test('administrator switches to East, adds a level and officer, saves, reopens a
       enter('[data-level] [data-field=name]','Branch review');
       enter('[data-field=number]','7');
       enter('[data-officer]','alex');
+      for(const kind of ['imprest','bill']){
+        const prefix='[data-kind='+kind+'] ';
+        find(prefix+'[data-add-route]').click();
+        enter(prefix+'[data-route] [data-field=name]',kind+' route');
+        enter(prefix+'[data-level] [data-field=name]','Accounts signoff');
+        enter(prefix+'[data-officer]','alex');
+      }
       find('[type=submit]').click();await wait();
       find('form [data-close]').click();await wait();
       await openRequisitionApprovalSettings(call);
       const inherited=find('[data-path=staff]').textContent;
       enter('[name=scope]','east');await wait();
-      document.querySelector('output').textContent=JSON.stringify({inherited,preview:find('[data-path=staff]').textContent,records});
+      document.querySelector('output').textContent=JSON.stringify({inherited,preview:find('[data-path=staff]').textContent,records,
+        bill:find('[data-path=bill]').textContent,imprest:find('[data-path=imprest]').textContent});
     })().catch(e=>document.querySelector('output').textContent=e.message);
     </script>`);
     const chrome=process.env.CHROME_BIN || (process.platform==='win32'
@@ -139,7 +147,9 @@ test('administrator switches to East, adds a level and officer, saves, reopens a
       {encoding:'utf8',timeout:45000,windowsHide:true,stdio:['ignore','pipe','pipe']});
     const value=html.match(/<output id="observed">([^<]*)<\/output>/)?.[1];
     assert.ok(value?.startsWith('{'),value||'Save did not complete');
-    const {inherited,preview,records}=JSON.parse(value);
+    const {inherited,preview,records,bill,imprest}=JSON.parse(value);
+    assert.match(bill,/bill route.*Accounts signoff.*alex/);
+    assert.match(imprest,/imprest route.*Accounts signoff.*alex/);
     assert.match(inherited,/Director/);
     assert.match(preview,/Branch supplies.*7. Branch review.*alex/);
     assert.deepEqual(Object.keys(records),['east']);

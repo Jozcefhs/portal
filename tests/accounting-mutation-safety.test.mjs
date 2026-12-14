@@ -29,7 +29,7 @@ function fixture(edition = 'school') {
   const put = (collection, id, data) => documents.set(`${collection}/${id}`, { ...structuredClone(data), __id: id, __updateTime: `v${++version}` });
   const get = (collection, id) => structuredClone(documents.get(`${collection}/${id}`) || null);
   const rows = collection => [...documents].filter(([key]) => key.startsWith(`${collection}/`)).map(([, row]) => structuredClone(row));
-  const ctx = { accountingSettingPath, accountingSettingRows: (env, c, b) => accountingSettingRows(env, c, b, undefined, ctx.listCollection), ...guards, ...branch, accountingChartForEdition,
+  const ctx = { approvalSnapshot:async()=>null, notifyStaffRequisitionEvent:async()=>{}, accountingSettingPath, accountingSettingRows: (env, c, b) => accountingSettingRows(env, c, b, undefined, ctx.listCollection), ...guards, ...branch, accountingChartForEdition,
     clean: value => String(value ?? '').trim(), lower: value => String(value ?? '').trim().toLowerCase(),
     sameText: (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase(),
     yesNo: value => ['yes', 'true', '1'].includes(String(value).toLowerCase()) ? 'YES' : 'NO',
@@ -154,6 +154,27 @@ for (const edition of ['school', 'faith', 'organization']) {
       await assert.rejects(f.ctx.saveAccountingJournal({}, { ...officer, ReversalOf: 'J1', Date: '2026-10-11' }), /already reversed by JRN-LEGACY/);
       assert.equal(f.rows('accountingJournals').length, 2); assert.equal(f.commits.length, 1);
     }
+  });
+
+  test(`${edition}: desktop bills cannot bypass a route, post modified details or replace the approver`,async()=>{
+    const f=fixture(edition), save=body=>f.ctx.saveAccountingSupplierBill({},body);
+    f.ctx.approvalSnapshot=async(_env,kind,branch,amount,username)=>{
+      assert.deepEqual([kind,branch,amount,username],['bill','main',100,'accounts']);
+      return {Version:2,Kind:kind,Name:'Supplier controls',Levels:[{number:1,officers:['reviewer']}]};
+    };
+    const body={...officer,UserRole:'Super Admin',BillNo:'B1',VendorId:'V1',VendorName:'Supplier',Amount:100,
+      Date:'2026-10-11',Description:'Supplies',InvoiceReference:'INV1',AccountCode:'6090',Status:'Posted'};
+    await assert.rejects(save(body),/numbered approval/);
+    await save({...body,Status:'Submitted'});
+    await assert.rejects(save({...body,Status:'Approved'}),/assigned supplier/);
+    await assert.rejects(save(body),/assigned supplier/);
+    assert.equal(f.rows('accountingJournals').length,0);
+    const submitted=f.get('accountingSupplierBills','B1');
+    f.put('accountingSupplierBills','B1',{...submitted,Status:'Approved',ApprovedBy:'Reviewer',ApprovedAt:'2026-10-10'});
+    await assert.rejects(save({...body,Amount:500}),/cannot change/);
+    await save(body);
+    assert.equal(f.get('accountingSupplierBills','B1').ApprovedBy,'Reviewer');
+    assert.equal(f.rows('accountingJournals').length,1);
   });
 
   test(`${edition}: supplier bill, invoice uniqueness claim and journal commit together and replay safely`, async () => {

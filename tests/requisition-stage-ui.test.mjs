@@ -66,6 +66,27 @@ test('named officer sees a numbered approval action and an unassigned administra
   assert.doesNotMatch(render(row,'requisition',access('Super Admin')),/data-decision=/);
 });
 
+test('assigned officers see the correct level on bills and imprest, and administrators cannot override it',()=>{
+  const imprestSource=adminSource.slice(adminSource.indexOf('function imprestRecordRow('),adminSource.indexOf('function imprestRecordsSection('));
+  const imprest=vm.runInNewContext(`(()=>{${rowSource}\n${imprestSource};return imprestRecordRow;})()`,{
+    currentUser:{username:'reviewer'},clean,escapeHtml,money:String,pick:(r,keys)=>r[keys[0]]
+  });
+  for(const kind of ['bill','imprest']){
+    const row={BillNo:kind==='bill'?'B1':'',ImprestNo:kind==='imprest'?'I1':'',Status:'Submitted',__updateTime:'v2',
+      ApprovalFlow:{Version:2},PendingApproval:{custom:true,level:8,role:'Level 8',verb:'approve',canAct:true},
+      AmountRequested:100,Amount:100,ProposedAmount:85};
+    const caps={canApprove:true,canAdminOverride:true};
+    const view=()=>kind==='bill'?render(row,'bill',caps):imprest(row,caps);
+    assert.match(view(),/Approve level 8/);
+    assert.match(view(),/data-record-version="v2"/);
+    if(kind==='imprest')assert.match(view(),/data-amount="85"/);
+    row.PendingApproval.canAct=false;
+    assert.doesNotMatch(view(),/data-decision=/);
+    row.Status='Approved';row.PendingApproval=null;
+    assert.doesNotMatch(view(),/data-decision="Approved"/);
+  }
+});
+
 test('Director sees why approval is unavailable at Accounts Confirmed, while Admin sees Review', () => {
   const record = { ExpenseNo: 'REQ-1', Status: 'Accounts Confirmed', ResubmittedAt: timestamp, RevisionNumber: 2 };
   for (const role of ['Director', 'Super Admin']) {

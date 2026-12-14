@@ -70,7 +70,7 @@ export function staffCanAccessFinanceDocument(user = {}, record = {}) {
   if (['super admin', 'director', 'admin', 'management', 'accounts officer'].includes(lower(user.assignedRole || user.role))) return true;
   return lower(userDepartment(user)) === lower(record.Department)
     || Boolean(record.ExpenseNo && hasPrincipalApprovalGrant(user))
-    || Boolean(record.ExpenseNo && record.ApprovalFlow?.Version === 2 && user.allowedSections?.includes('financeRequests')
+    || Boolean((record.ExpenseNo || record.BillNo || record.ImprestNo) && record.ApprovalFlow?.Version === 2 && user.allowedSections?.includes('financeRequests')
       && record.ApprovalFlow.Levels.some(l=>l.officers.includes(lower(user.username))));
 }
 

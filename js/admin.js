@@ -23177,6 +23177,9 @@ function openFinanceDecision(button) {
     const input = label.querySelector('input');
     input.required = visible;
   });
+  if (button.dataset.routeLevel) document.getElementById('financeDecisionTitle').textContent =
+    (decision === 'Approved' ? 'Approve' : 'Reject') + ' level ' + button.dataset.routeLevel + (action==='reviewImprest' ? ' · Imprest' : ' · Supplier bill');
+  financeDecisionForm.elements.approvedAmount.readOnly = button.dataset.confirmedAmount === 'true';
   financeDecisionForm.elements.approvedAmount.value = extraFields.approvedAmount ? String(pendingFinanceDecision.amount || '') : '';
   financeDecisionForm.elements.paymentAccount.value = '1020';
   financeDecisionForm.elements.issueDate.value = new Date().toISOString().slice(0, 10);
@@ -23342,7 +23345,7 @@ async function configureRequisitionApprovals() {
     if (sessionController !== staffSessionAbortController || username !== currentUser?.username) throw new Error('Workspace or user changed. Close and reopen approval settings.');
   };
   try {
-    const { openRequisitionApprovalSettings } = await import('./requisition-approval-settings.js?v=20261214-routes');
+    const { openRequisitionApprovalSettings } = await import('./requisition-approval-settings.js?v=20261214-bills-imprest');
     await openRequisitionApprovalSettings(async payload => {
       assertContext();
       const response = await staffFetch('/api/approval-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
@@ -23360,6 +23363,18 @@ function financeWorkflowStatus(record = {}, type = '') {
   return requisition && !record.ApprovalFlow && clean(status).toLowerCase() === 'approved' && !clean(record.AdminReviewedAt)
     ? 'Management Authorized'
     : status;
+}
+
+function routedFinanceActions(record, type, id) {
+  const pending = record.PendingApproval;
+  if (!pending?.custom || !pending.canAct) return '';
+  const action = type === 'imprest' ? 'reviewImprest' : 'review';
+  const amount = record.ProposedAmount ?? record.AmountRequested ?? record.Amount;
+  const attributes = `data-workflow-action="${action}" data-record-type="${type}" data-record-id="${escapeHtml(id)}"
+    data-record-version="${escapeHtml(record.__updateTime)}" data-amount="${escapeHtml(amount)}"
+    data-confirmed-amount="${record.ProposedAmount != null}" data-route-level="${escapeHtml(pending.level)}"`;
+  return `<button type="button" class="compact-text-action" ${attributes} data-decision="Approved">Approve level ${escapeHtml(pending.level)}</button>
+    <button type="button" class="compact-text-action" ${attributes} data-decision="Rejected">Reject</button>`;
 }
 
 function financeRequisitionStageHelp(record, capabilities) {
@@ -23438,11 +23453,13 @@ function financeRecordRow(record, type, capabilities) {
       }
     }
   } else {
-    if (capabilities.canApprove && clean(status).toLowerCase() === 'submitted') {
+    if (record.ApprovalFlow?.Version === 2) {
+      actions += routedFinanceActions(record,type,id);
+    } else if (capabilities.canApprove && clean(status).toLowerCase() === 'submitted') {
       actions += `<button type="button" class="compact-icon-action compact-approve-action" data-workflow-action="review" data-decision="Approved" data-record-type="${type}" data-record-id="${escapeHtml(id)}" aria-label="Approve ${escapeHtml(id)}" title="Approve"><span aria-hidden="true">&#10003;</span></button>`;
       actions += `<button type="button" class="compact-icon-action compact-reject-action" data-workflow-action="review" data-decision="Rejected" data-record-type="${type}" data-record-id="${escapeHtml(id)}" aria-label="Reject ${escapeHtml(id)}" title="Reject"><span aria-hidden="true">&#10005;</span></button>`;
     }
-    if (capabilities.canAdminOverride && clean(status).toLowerCase() === 'approved' && !record.AdminReviewedAt) {
+    if (record.ApprovalFlow?.Version !== 2 && capabilities.canAdminOverride && clean(status).toLowerCase() === 'approved' && !record.AdminReviewedAt) {
       actions += `<button type="button" class="compact-icon-action compact-approve-action" data-workflow-action="review" data-decision="Approved" data-record-type="${type}" data-record-id="${escapeHtml(id)}" aria-label="Administratively approve ${escapeHtml(id)}" title="Administrative approval"><span aria-hidden="true">&#10003;</span></button>`;
       actions += `<button type="button" class="compact-icon-action compact-reject-action" data-workflow-action="review" data-decision="Rejected" data-record-type="${type}" data-record-id="${escapeHtml(id)}" aria-label="Administratively reject ${escapeHtml(id)}" title="Administrative rejection"><span aria-hidden="true">&#10005;</span></button>`;
     }
@@ -23459,7 +23476,7 @@ function financeRecordRow(record, type, capabilities) {
       <td>${escapeHtml(record.Department || '-')}</td>
       <td>${escapeHtml(record.Date || '-')}</td>
       <td>${escapeHtml(type === 'bill' ? (record.DueDate || '-') : (record.Vendor || '-'))}</td>
-      <td><span class="workflow-status status-${escapeHtml(clean(status).toLowerCase().replace(/\s+/g, '-'))}">${escapeHtml(status)}</span>${type === 'requisition' ? financeRequisitionStageHelp(record, capabilities) : ''}</td>
+      <td><span class="workflow-status status-${escapeHtml(clean(status).toLowerCase().replace(/\s+/g, '-'))}">${escapeHtml(status)}</span>${type === 'requisition' || record.ApprovalFlow?.Version === 2 ? financeRequisitionStageHelp(record, capabilities) : ''}</td>
       <td><div class="finance-row-actions">${actions}${financeRecordAttachmentActions(record, type)}</div></td>
     </tr>
   `;
@@ -23535,7 +23552,9 @@ function openFinanceRecordPrint(record, type, endorsements = {}, printableWindow
          ${record.ApprovalFlowLabel ? `<tr><th>Saved approval path</th><td colspan="3">${escapeHtml(record.ApprovalFlowLabel)}</td></tr>` : ''}
          ${record.PostedAt ? `<tr><th>Posted By Accounts</th><td>${escapeHtml(record.PostedBy || '-')}</td><th>Posted At</th><td>${escapeHtml(record.PostedAt)}</td></tr><tr><th>Posting Date / Reference</th><td>${escapeHtml(record.PostingDate || record.Date || '-')} / ${escapeHtml(record.PaymentReference || record.Reference || '-')}</td><th>Journal</th><td>${escapeHtml(record.JournalNo || '-')}</td></tr>` : ''}
          ${clean(record.Status).toLowerCase() === 'rejected' ? `<tr><th>Rejected By</th><td>${escapeHtml(record.RejectedBy || record.UpdatedBy || '-')}</td><th>Rejected At</th><td>${escapeHtml(record.RejectedAt || '-')}</td></tr><tr><th>Officer Role</th><td>${escapeHtml(record.RejectedByRole || '-')}</td><th>Rejected At Stage</th><td>${escapeHtml(record.RejectedStage || '-')}</td></tr><tr><th>Action</th><td>Rejected</td><th></th><td></td></tr>` : ''}`
-      : `<tr><th>Approved By</th><td>${escapeHtml(record.ApprovedBy || '-')}</td><th>Approved At</th><td>${escapeHtml(record.ApprovedAt || '-')}</td></tr>`}
+      : `${record.ApprovalFlowLabel ? `<tr><th>Saved approval path</th><td colspan="3">${escapeHtml(record.ApprovalFlowLabel)}</td></tr>` : ''}
+        ${(record.ApprovalDecisions || []).map(v=>`<tr><th>Level ${escapeHtml(v.Level)}</th><td>${escapeHtml(v.By)}</td><td>${escapeHtml(v.Decision)}</td><td>${escapeHtml(v.At)}</td></tr>`).join('')}
+        <tr><th>Approved By</th><td>${escapeHtml(record.ApprovedBy || '-')}</td><th>Approved At</th><td>${escapeHtml(record.ApprovedAt || '-')}</td></tr>`}
   </tbody></table>${materialTable}${record.Notes ? `<p class="notes"><strong>Notes:</strong> ${escapeHtml(record.Notes)}</p>` : ''}${record.ReviewNotes ? `<p class="notes"><strong>Review:</strong> ${escapeHtml(record.ReviewNotes)}</p>` : ''}${clean(record.Status).toLowerCase() === 'rejected' && record.RejectionNotes ? `<p class="notes"><strong>Rejection reason:</strong> ${escapeHtml(record.RejectionNotes)}</p>` : ''}
   ${type === 'requisition'
     ? `${approvalEndorsementBlock('Accounts confirmation', record.AccountsConfirmedBy || record.AccountsReviewedBy, record.AccountsConfirmedAt || record.AccountsReviewedAt, endorsements.accounts)}
@@ -23545,7 +23564,8 @@ function openFinanceRecordPrint(record, type, endorsements = {}, printableWindow
        ${approvalEndorsementBlock(`${record.FinalApprovedRole || 'Director / Super Admin'} approval`, record.AdminReviewedBy || (record.AdminReviewedAt ? record.ApprovedBy : ''), record.AdminReviewedAt, endorsements[record.FinalApprovedStage] || endorsements.director || endorsements.admin)}
        ${approvalEndorsementBlock('Accounts posting / payment record', record.PostedBy, record.PostedAt, endorsements.posting)}
        ${clean(record.Status).toLowerCase() === 'rejected' ? approvalEndorsementBlock(`Rejection at ${record.RejectedStage || 'review'} stage`, record.RejectedBy || record.UpdatedBy, record.RejectedAt, null) : ''}`
-    : `${approvalEndorsementBlock('Approved by', record.ApprovedBy, record.ApprovedAt, endorsements.approval)}
+    : `${(record.ApprovalDecisions || []).filter(v=>v.Stage!==record.FinalApprovedStage && v.Signed).map(v=>approvalEndorsementBlock('Level '+v.Level,v.By,v.At,endorsements[v.Stage])).join('')}
+       ${approvalEndorsementBlock('Approved by', record.ApprovedBy, record.ApprovedAt, endorsements[record.FinalApprovedStage] || endorsements.approval)}
        ${approvalEndorsementBlock('Administrative approval', record.AdminReviewedBy, record.AdminReviewedAt, endorsements.admin)}
        ${approvalEndorsementBlock('Accounts review / posting', record.AccountsReviewedBy, record.AccountsReviewedAt, endorsements.accounts)}`}
   ${type === 'requisition' ? requisitionEditHistoryBlock(record) : ''}
@@ -23563,7 +23583,9 @@ function imprestRecordRow(record, capabilities) {
   const amountIssued = Number(record.AmountIssued || record.AmountApproved || 0);
   const isCustodian = clean(record.CustodianUsername || record.RequestedByUsername).toLowerCase() === clean(currentUser?.username).toLowerCase();
   let actions = `<button type="button" class="compact-icon-action compact-print-action" data-print-imprest="${escapeHtml(id)}" aria-label="Print ${escapeHtml(id)}" title="View and print"><span aria-hidden="true">&#128424;&#65038;</span></button>`;
-  if (capabilities.canApprove && statusKey === 'submitted') {
+  if (record.ApprovalFlow?.Version === 2) {
+    actions += routedFinanceActions(record,'imprest',id);
+  } else if (capabilities.canApprove && statusKey === 'submitted') {
     actions += `<button type="button" class="compact-icon-action compact-approve-action" data-workflow-action="reviewImprest" data-decision="Approved" data-record-type="imprest" data-record-id="${escapeHtml(id)}" data-amount="${escapeHtml(amountRequested)}" aria-label="Approve ${escapeHtml(id)}" title="Approve"><span aria-hidden="true">&#10003;</span></button>`;
     actions += `<button type="button" class="compact-icon-action compact-reject-action" data-workflow-action="reviewImprest" data-decision="Rejected" data-record-type="imprest" data-record-id="${escapeHtml(id)}" aria-label="Reject ${escapeHtml(id)}" title="Reject"><span aria-hidden="true">&#10005;</span></button>`;
   }
@@ -23584,7 +23606,7 @@ function imprestRecordRow(record, capabilities) {
     <td>${escapeHtml(record.Department || '-')}</td><td>${escapeHtml(money(amountRequested))}</td>
     <td>${escapeHtml(money(amountIssued))}</td><td>${escapeHtml(money(outstanding))}</td>
     <td>${escapeHtml(record.DueDate || '-')}</td>
-    <td><span class="workflow-status status-${escapeHtml(statusKey.replace(/\s+/g, '-'))}">${escapeHtml(status)}</span></td>
+    <td><span class="workflow-status status-${escapeHtml(statusKey.replace(/\s+/g, '-'))}">${escapeHtml(status)}</span>${record.ApprovalFlow?.Version===2 ? financeRequisitionStageHelp(record,capabilities) : ''}</td>
     <td><div class="finance-row-actions">${actions}</div></td>
   </tr>`;
 }
@@ -23644,7 +23666,7 @@ function updateImprestRetirementTotals(form) {
 function imprestReportSections(records) {
   const retirementLines = (record) => Array.isArray(record.RetirementLines) && record.RetirementLines.length
     ? `<table><thead><tr><th>Date</th><th>Description</th><th>Account</th><th>Amount</th><th>Receipt</th></tr></thead><tbody>${record.RetirementLines.map((line, index) => `<tr><td>${escapeHtml(line.Date)}</td><td>${escapeHtml(line.Description)}</td><td>${escapeHtml(line.ExpenseAccount)}</td><td>${escapeHtml(money(line.Amount))}</td><td>${line.ReceiptUrl ? `<button type="button" class="imprest-receipt-view" data-protected-file="${escapeHtml(protectedFinanceDocumentUrl({ recordType: 'imprest-receipt', recordId: record.ImprestNo || record.__id, line: index }))}" data-file-mode="view" data-file-name="${escapeHtml(`Receipt ${index + 1} - ${record.ImprestNo || record.__id}`)}">View</button>` : '-'}</td></tr>`).join('')}</tbody></table>` : '';
-  return records.map((record) => `<section class="imprest-report-record"><h2>${escapeHtml(record.ImprestNo)} &middot; ${escapeHtml(record.Status)}</h2><div class="admin-table-wrap"><table class="admin-table imprest-report-summary"><tbody><tr><th>Custodian</th><td>${escapeHtml(record.CustodianName)}</td><th>Department</th><td>${escapeHtml(record.Department)}</td></tr><tr><th>Purpose</th><td colspan="3">${escapeHtml(record.Purpose)}</td></tr><tr><th>Requested</th><td>${escapeHtml(money(record.AmountRequested))}</td><th>Issued</th><td>${escapeHtml(money(record.AmountIssued || record.AmountApproved))}</td></tr><tr><th>Expenses</th><td>${escapeHtml(money(record.ExpenseTotal))}</td><th>Cash returned</th><td>${escapeHtml(money(record.ReturnedAmount))}</td></tr><tr><th>Due date</th><td>${escapeHtml(record.DueDate || '-')}</td><th>Return reference</th><td>${escapeHtml(record.ReturnReference || '-')}</td></tr></tbody></table></div>${retirementLines(record)}</section>`).join('');
+  return records.map((record) => `<section class="imprest-report-record"><h2>${escapeHtml(record.ImprestNo)} &middot; ${escapeHtml(record.Status)}</h2>${record.ApprovalFlowLabel ? `<p>${escapeHtml(record.ApprovalFlowLabel)}</p>` : ''}${(record.ApprovalDecisions || []).map(v=>`<p>Level ${escapeHtml(v.Level)} · ${escapeHtml(v.Decision)} · ${escapeHtml(v.By)} · ${escapeHtml(v.At)}</p>`).join('')}<div class="admin-table-wrap"><table class="admin-table imprest-report-summary"><tbody><tr><th>Custodian</th><td>${escapeHtml(record.CustodianName)}</td><th>Department</th><td>${escapeHtml(record.Department)}</td></tr><tr><th>Purpose</th><td colspan="3">${escapeHtml(record.Purpose)}</td></tr><tr><th>Requested</th><td>${escapeHtml(money(record.AmountRequested))}</td><th>Issued</th><td>${escapeHtml(money(record.AmountIssued || 0))}</td></tr><tr><th>Approved</th><td colspan="3">${escapeHtml(money(record.AmountApproved || 0))}</td></tr><tr><th>Expenses</th><td>${escapeHtml(money(record.ExpenseTotal))}</td><th>Cash returned</th><td>${escapeHtml(money(record.ReturnedAmount))}</td></tr><tr><th>Due date</th><td>${escapeHtml(record.DueDate || '-')}</td><th>Return reference</th><td>${escapeHtml(record.ReturnReference || '-')}</td></tr></tbody></table></div>${retirementLines(record)}</section>`).join('');
 }
 
 function openImprestReportPreview(records, selected = null) {

@@ -11,7 +11,8 @@ const lower = value => clean(value).toLowerCase();
 const defaults = () => ({ staff: APPROVAL_STAGES.map(s => s.id), vendor: APPROVAL_STAGES.map(s => s.id) });
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 const branchKey = (id, branch) => id + '-branch-' + encodeURIComponent(lower(branch));
-const emptyRoutes = () => ({ staff: [], vendor: [] });
+const routeKinds = ['staff','vendor','imprest','bill'];
+const emptyRoutes = () => Object.fromEntries(routeKinds.map(kind=>[kind,[]]));
 export function canManageApprovalSettings(user = {}, branch = false) {
   return clean(user.assignedRole || user.AssignedRole || user.role || user.Role) === 'Super Admin'
     || ((branch || assignedStaffBranches(user) === null) && hasFullModuleAccess(user, ['financeRequests', 'vendorSettlements']));
@@ -39,7 +40,7 @@ async function eligibleOfficers(env, config, scope) {
         || ['no','false','0','inactive','disabled'].includes(lower(row.Active ?? row.active))) continue;
     const approvalEnabled = ['yes','true','1'].includes(lower(row.ApprovalEnabled ?? row.approvalEnabled));
     const { allowedSections } = sectionAccessFor({ ...row, username, BranchId:scope, branchId:scope, assignedRole:role, approvalEnabled }, config, roleAccess);
-    const kinds = ['staff','vendor'].filter(k => allowedSections.includes(k === 'staff' ? 'financeRequests' : 'vendorSettlements'));
+    const kinds = routeKinds.filter(k => allowedSections.includes(k === 'vendor' ? 'vendorSettlements' : 'financeRequests'));
     if (kinds.length) officers.push({ username, name:clean(row.DisplayName || row.displayName) || username, role, kinds });
   }
   return officers.sort((a,b)=>a.name.localeCompare(b.name));
@@ -51,9 +52,9 @@ function validateRoutes(input, officers) {
     if (typeof value !== 'string' || !clean(value) || value.length > 80) fail('Enter a route and level name of up to 80 characters.');
     return clean(value);
   };
-  for (const kind of ['staff','vendor']) {
+  for (const kind of routeKinds) {
     const routes = input?.[kind];
-    if (!Array.isArray(routes)) fail('Reload both approval routes before saving.');
+    if (!Array.isArray(routes)) fail('Reload the approval routes before saving.');
     const eligible = new Set(officers.filter(o=>o.kinds.includes(kind)).map(o=>o.username));
     const amounts = new Set(), names = new Set();
     for (const r of routes) {
@@ -84,13 +85,14 @@ function validateRoutes(input, officers) {
 }
 
 export async function approvalSnapshot(env, kind, branch = 'main', value = 0, requester = '') {
-  if (!['staff','vendor'].includes(kind)) fail('Unknown request type.');
+  if (!routeKinds.includes(kind)) fail('Unknown request type.');
   const { id, policies, record, edition } = await load(env);
   const local = await getDocument(env,'settings',branchKey(id,branch || 'main'));
   const override = local?.Routes?.[kind]?.length > 0;
   const policy = override ? local : record;
   const routes = policy?.Routes?.[kind] || [];
   const common = { Kind:kind, Edition:edition, SettingsRevision:policy?.Revision || 0, CapturedAt:new Date().toISOString() };
+  if (!routes.length && !policies[kind]) return null;
   if (!routes.length) return { ...common, Version:1, Stages:policies[kind] };
   const index = routes.findLastIndex(r=>value >= r.minimum);
   const route = routes[index];
@@ -126,14 +128,15 @@ export async function handleApprovalSettings(env, user, body = {}) {
   if (editor && scope && !branches.some(b=>b.Id===scope)) fail('Choose a configured branch.',403);
   const id = scope ? branchKey(org.id,scope) : org.id;
   const record = scope ? await getDocument(env,'settings',id) : org.record;
-  const previous = record?.Routes || emptyRoutes();
+  const previous = { ...emptyRoutes(), ...record?.Routes };
   const officers = editor ? await eligibleOfficers(env,org.config,scope) : [];
   if (action === 'get') return { ok:true, policies, edition, recordVersion:record?.__updateTime || '', stages:APPROVAL_STAGES,
     ...(editor ? {scope, branches, organisation:unrestricted, officers, routes:previous} : {}) };
   if (clean(body.recordVersion) !== clean(record?.__updateTime)) fail('Approval settings changed. Reload them before saving.',409);
-  if (!editor && (scope || previous.staff.length || previous.vendor.length)) fail('Use the portal approval route editor for these settings.',409);
+  if (!editor && (scope || routeKinds.some(k=>previous[k].length))) fail('Use the portal approval route editor for these settings.',409);
   const selected = scope ? policies : { staff:validateApprovalStages(body.policies?.staff), vendor:validateApprovalStages(body.policies?.vendor) };
-  const routes = editor ? validateRoutes(body.routes,officers) : previous;
+  // Older route editors only send staff and vendor. Never clear the other two on their behalf.
+  const routes = editor ? validateRoutes({imprest:previous.imprest,bill:previous.bill,...body.routes},officers) : previous;
   const timestamp = new Date().toISOString(), auditId = 'APPROVAL-POLICY-' + crypto.randomUUID();
   const label = p => approvalFlowLabel({ ApprovalFlow: { Stages:p } });
   const details = `Staff requisitions: ${label(policies.staff)} → ${label(selected.staff)}. Vendor payment requests: ${label(policies.vendor)} → ${label(selected.vendor)}. Applies to new requests only. Existing requests retain their saved paths.`;

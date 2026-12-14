@@ -139,7 +139,7 @@ import {
 } from '../lib/notifications.js';
 import {
   REQUISITION_STATUS,
-  assertRequisitionTransition,
+  assertRequisitionTransition, checkRouteAmount,
   requisitionWorkflowStatus
 } from '../lib/requisition-workflow.js';
 import { invoiceReminderFields } from '../lib/notification-reminders.js';
@@ -9667,6 +9667,7 @@ async function submitAccountingImprest(env, body) {
   const timestamp = nowIso();
   const payload = {
     ImprestNo: id,
+    ApprovalFlow: await approvalSnapshot(env,'imprest',branchId,requestedAmount,username),
     ImprestType: ['Standing', 'Special'].includes(clean(body.ImprestType)) ? clean(body.ImprestType) : 'Special',
     Date: date,
     DueDate: dueDate,
@@ -9720,12 +9721,14 @@ async function submitAccountingImprest(env, body) {
     }
     throw error;
   }
+  if (payload.ApprovalFlow) await notifyStaffRequisitionEvent(env,payload,'Submitted',body.RecordedBy).catch(()=>null);
   return { ok: true, message: 'Imprest request submitted.', imprest: payload };
 }
 
 async function reviewAccountingImprest(env, body) {
   requireAccountingRole(body, ['Super Admin', 'Accounts Officer', 'Management']);
   const record = await accountingImprestRecord(env, body);
+  if (record.ApprovalFlow?.Version === 2) throw financeFailure('Open Finance requests in the staff portal for the assigned approval level.',409);
   if (lower(record.Status) !== 'submitted') {
     const err = new Error('Only a Submitted imprest can be approved or rejected.');
     err.status = 409;
@@ -10142,6 +10145,21 @@ async function saveAccountingSupplierBill(env, body) {
       const err = new Error('This supplier invoice reference has already been recorded for the selected supplier.'); err.status = 409; throw err;
     }
   }
+  const submitting = !existing.BillNo || ['draft','rejected'].includes(lower(existing.Status));
+  const flow = !existing.ApprovalFlow && submitting && lower(status) !== 'draft'
+    ? await approvalSnapshot(env,'bill',branchId,amount,body.UserUsername)
+    : existing.ApprovalFlow;
+  if (flow?.Version === 2 && !['paid','posted','part paid'].includes(lower(existing.Status))) {
+    if (submitting && existing.ApprovalFlow) {
+      checkRouteAmount(flow,amount);
+      if (flow.Levels.some(l=>l.officers.includes(lower(body.UserUsername)))) throw financeFailure('A route officer cannot resubmit this bill for their own approval.',403);
+    }
+    if (submitting && lower(status) !== 'submitted') throw financeFailure('Submit this bill for numbered approval first.',409);
+    if (!submitting && (lower(existing.Status) !== 'approved' || lower(status) !== 'posted')) {
+      throw financeFailure('Use Finance requests in the staff portal for the assigned supplier bill approval levels.',409);
+    }
+    if (!submitting) requireAccountingRole(body,['Super Admin','Accounts Officer']);
+  }
   if (['approved', 'posted', 'rejected'].includes(lower(status))) await requireAccountingApprovalLimit(env, { ...body, BranchId: branchId }, 'Supplier Bill', amount);
   const payload = { ...existing, BillNo: billNo, BranchId: branchId, VendorId: clean(body.VendorId), VendorName: clean(body.VendorName || body.Vendor),
     InvoiceReference: invoiceReference, Date: financeDate(clean(body.Date) || nowIso().slice(0, 10), 'Bill date'),
@@ -10150,11 +10168,26 @@ async function saveAccountingSupplierBill(env, body) {
     AcademicSession: clean(body.AcademicSession), Term: clean(body.Term), AttachmentUrl: clean(body.AttachmentUrl), Notes: clean(body.Notes), Status: status,
     CreatedAt: existing.CreatedAt || nowIso(), CreatedBy: existing.CreatedBy || clean(body.RecordedBy), UpdatedAt: nowIso(),
     ApprovedAt: ['approved', 'posted'].includes(lower(status)) ? nowIso() : '', ApprovedBy: ['approved', 'posted'].includes(lower(status)) ? clean(body.RecordedBy) : '' };
+  if (flow?.Version === 2 && submitting) {
+    Object.assign(payload,{ Status:'Submitted', ApprovalFlow:flow, RequestedByUsername:clean(body.UserUsername),
+      RequestedAt:nowIso(), ApprovalDecisions:[], RevisionNumber:Number(existing.RevisionNumber || 0)+1,
+      RejectedAt:'', RejectedBy:'', RejectedByUsername:'', RejectedStage:'', ReviewNotes:'' });
+  } else if (flow?.Version === 2 && lower(existing.Status) === 'approved') {
+    const fixed = ['Amount','Date','VendorId','VendorName','AccountCode','Description','InvoiceReference','BranchId'];
+    if (fixed.some(k=>clean(existing[k])!==clean(payload[k]))) throw financeFailure('Posting cannot change an approved supplier bill.',409);
+    Object.assign(payload,existing,{Status:'Posted',UpdatedAt:nowIso()});
+  }
   if (['posted', 'part paid', 'paid'].includes(lower(existing.Status))) {
     if (lower(status) === 'posted' && ['Amount', 'Date', 'VendorId', 'AccountCode', 'Description', 'InvoiceReference'].every(key => clean(existing[key]) === clean(payload[key]))) return { ok: true, message: 'Supplier bill was already posted.', bill: existing };
     throw financeFailure('Posted supplier bills are immutable.', 409);
   }
   const writes = [];
+  if (submitting && existing.ApprovalFlow?.Version === 2) {
+    const history = accountingAuditWrite('ARCHIVE REJECTED ROUTE','Supplier Bill',billNo,body,'Before resubmission');
+    history.data.PreviousDecisions = existing.ApprovalDecisions || [];
+    history.data.PreviousAmount = existing.Amount;
+    writes.push(history);
+  }
   if (invoiceReference) {
     const claimId = await financeOperationId('BILLREF', branchId, payload.VendorId, invoiceReference);
     const claim = await getDocument(env, 'accountingSupplierInvoiceClaims', claimId);
@@ -10175,6 +10208,7 @@ async function saveAccountingSupplierBill(env, body) {
   }
   writes.push(financeWrite('accountingSupplierBills', safeDocumentId(billNo), payload, existing), accountingAuditWrite(existing.BillNo ? 'UPDATE' : 'CREATE', 'Supplier Bill', billNo, body, status));
   await batchCommitLiteralDocuments(env, writes);
+  if (flow?.Version === 2 && submitting) await notifyStaffRequisitionEvent(env,payload,'Submitted',body.RecordedBy).catch(()=>null);
   return { ok: true, message: `Supplier bill saved as ${status}.`, bill: payload };
 }
 

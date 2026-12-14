@@ -103,12 +103,12 @@ export function hasPrincipalApprovalGrant(user = {}) {
 }
 
 export function assertPrincipalApprovalScope(user, record) {
-  const value = record.SettlementId ? Number(record.AmountCents) / 100 : Number(record.Amount);
+  const value = record.SettlementId ? Number(record.AmountCents) / 100 : Number(record.ImprestNo ? record.ProposedAmount ?? record.AmountRequested : record.Amount);
   const maximum = Number(user.approvalMaxAmount);
   const accounts = Array.isArray(user.approvalAccounts) ? user.approvalAccounts.map(lower) : [];
   const required = record.SettlementId
     ? [record.PayableAccount, ...(record.Allocations || []).map(row => row.PayableAccount || record.PayableAccount)]
-    : [record.ExpenseAccount];
+    : record.ImprestNo ? [] : [record.BillNo ? record.AccountCode : record.ExpenseAccount];
   if (!hasPrincipalApprovalGrant(user) || !Number.isFinite(value) || value <= 0
       || !Number.isFinite(maximum) || maximum <= 0 || value > maximum) {
     throw Object.assign(new Error('This request exceeds your financial document approval amount limit.'), { status: 403 });
@@ -171,6 +171,9 @@ function customOfficerAllowed(record, transition, user) {
 
 export function requisitionPendingTransition(record = {}) {
   const status = requisitionWorkflowStatus(record);
+  if (record.ApprovalFlow?.Version === 2 && status === 'Approved' && (record.BillNo || record.ImprestNo)) {
+    return { role:'Accounts Officer', stage:'accounts', verb:record.ImprestNo ? 'issue imprest' : 'process supplier bill' };
+  }
   if (!record.ApprovalFlow || !['Submitted', 'Accounts Confirmed', 'Admin Reviewed', 'Management Authorized'].includes(status)) {
     return TRANSITIONS[status] || null;
   }
@@ -202,13 +205,14 @@ export function validateApprovalStages(stages) {
 export function approvalFlowLabel(record = {}) {
   if (record.ApprovalFlow?.Version === 2) {
     const flow = record.ApprovalFlow;
-    return flow.Name + ' · ' + [...flow.Levels.map(l=>l.number + '. ' + l.name + ' (' + l.officers.join(l.mode === 'all' ? ' and ' : ' or ') + ')'), 'Accounts records payment'].join(' → ');
+    return flow.Name + ' · ' + [...flow.Levels.map(l=>l.number + '. ' + l.name + ' (' + l.officers.join(l.mode === 'all' ? ' and ' : ' or ') + ')'), record.ImprestNo ? 'Accounts issues imprest' : 'Accounts records payment'].join(' → ');
   }
   const stages = record.ApprovalFlow ? validateApprovalStages(record.ApprovalFlow.Stages) : APPROVAL_STAGES.map(s => s.id);
   return [...APPROVAL_STAGES.filter(s => stages.includes(s.id)).map(s => s.label), 'Accounts records payment'].join(' → ');
 }
 
 export function withApprovalRoute(record, user = {}) {
+  if ((record.BillNo || record.ImprestNo) && !record.ApprovalFlow) return record;
   const pending = requisitionPendingTransition(record);
   if (pending?.custom) return { ...record, PendingApproval:{ ...pending, canAct:customOfficerAllowed(record,pending,user) }, ApprovalFlowLabel:approvalFlowLabel(record) };
   return { ...record, PendingApproval: pending?.nextStatus === 'Approved'

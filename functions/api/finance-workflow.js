@@ -364,7 +364,7 @@ function scopedRows(rows, user, access) {
   const department = userDepartment(user);
   return schoolRows.filter((row) => same(row.Department, department)
     || (row.ExpenseNo && hasPrincipalApprovalGrant(user))
-    || (row.ExpenseNo && row.ApprovalFlow?.Version === 2 && user.allowedSections?.includes('financeRequests')
+    || ((row.ExpenseNo || row.BillNo || row.ImprestNo) && row.ApprovalFlow?.Version === 2 && user.allowedSections?.includes('financeRequests')
       && row.ApprovalFlow.Levels.some(l=>l.officers.includes(lower(user.username)))));
 }
 
@@ -427,8 +427,8 @@ async function listWorkflow(env, user, body = {}) {
     capabilities: access,
     approvalProfile: approvalProfileSummary,
     requisitions: publicRows(sortRecent(scopedRows(requests, user, access))).map(row=>withApprovalRoute(row,user)),
-    bills: publicRows(sortRecent(scopedRows(bills, user, access))),
-    imprests: scopedImprests,
+    bills: publicRows(sortRecent(scopedRows(bills, user, access))).map(row=>withApprovalRoute(row,user)),
+    imprests: scopedImprests.map(row=>withApprovalRoute(row,user)),
     imprestSummary: imprestReportSummary(scopedImprests)
   };
 }
@@ -649,6 +649,7 @@ async function submitBill(env, user, body) {
   const billNo = requestNumber('WEB-BILL');
   const payload = {
     BillNo: billNo,
+    ApprovalFlow: await approvalSnapshot(env,'bill',user.branchId || 'main',value,user.username),
     VendorId: '',
     VendorName: vendorName,
     InvoiceReference: clean(body.invoiceReference || body.InvoiceReference),
@@ -873,15 +874,64 @@ async function advanceRequisition(env, user, body, request) {
   };
 }
 
+// Both approvals use the frozen route. The browser requests one vote, never the resulting status.
+async function reviewRoutedDocument(env, user, body, request, existing, kind) {
+  const bill = kind === 'bill';
+  const id = bill ? existing.BillNo : existing.ImprestNo;
+  const label = bill ? 'Supplier Bill' : 'Imprest';
+  const decision = clean(body.decision);
+  if (!['Approved','Rejected'].includes(decision)) throw Object.assign(new Error('Choose approve or reject.'),{status:400});
+  if (existing.Status !== 'Submitted' || existing.ApprovalFlow.Kind !== kind ||
+      !body.recordVersion || body.recordVersion !== existing.__updateTime) {
+    throw Object.assign(new Error('Refresh the request to check its current approval level.'),{status:409});
+  }
+  const pending = requisitionPendingTransition(existing);
+  const requested = amount(bill ? existing.Amount : existing.AmountRequested);
+  const supplied = clean(body.approvedAmount ?? body.AmountApproved);
+  const value = !bill && decision === 'Approved' && supplied ? amount(supplied) : existing.ProposedAmount ?? requested;
+  if (!Number.isFinite(value) || value <= 0 || value > requested) {
+    throw Object.assign(new Error('Approve an amount above zero and within the original request.'),{status:400});
+  }
+  if (!bill && existing.ProposedAmount != null && value !== existing.ProposedAmount) {
+    throw Object.assign(new Error('The previous officer confirmed a different amount. Reject this request to change it.'),{status:409});
+  }
+  const transition = assertRequisitionTransition(bill ? existing : {...existing,ProposedAmount:value},user,
+    decision === 'Rejected' ? decision : pending.nextStatus);
+  assertFinanceRoleLimit(await accountingSettingRows(env,'accountingApprovalLimits',existing.BranchId || 'main'),
+    modulePermissionRole(user,'financeRequests'),label,value);
+  const rejected = decision === 'Rejected', final = transition.nextStatus === 'Approved';
+  const method = rejected ? '' : await requireDecisionAuthorization(env,user,body,request,bill ? 'review:Approved' : 'imprest:approve');
+  const endorsement = bill && !rejected ? await buildEndorsement(env,user,body,id,transition.stage) : null;
+  const now = nowIso(), notes = clean(body.notes);
+  const payload = removeFirestoreMetadata({
+    ...existing, Status:transition.nextStatus, ReviewNotes:notes, UpdatedAt:now, UpdatedBy:actor(user),
+    ...approvalDecisionFields(existing,transition,user,now,method,notes,Boolean(endorsement)),
+    ...(!bill ? { ProposedAmount:value, AmountApproved:final ? value : 0, OutstandingAmount:rejected ? 0 : value } : {}),
+    ...(rejected ? {RejectedAt:now,RejectedBy:actor(user),RejectedByUsername:user.username,RejectedStage:transition.stage} : {}),
+    ...(final ? {ApprovedAt:now,ApprovedBy:actor(user),ApprovedByUsername:user.username,FinalApprovedStage:transition.stage,
+      ApprovalAuthenticationMethod:method,ApprovalSignatureApplied:Boolean(endorsement?.SignatureDataUrl),ApprovalStampApplied:Boolean(endorsement?.StampDataUrl)} : {})
+  });
+  const writes = [
+    {collectionPath:bill ? 'accountingSupplierBills' : 'accountingImprests',documentId:safeId(id),data:payload,updateTime:documentVersion(existing)},
+    auditWrite(user,decision.toUpperCase()+' LEVEL '+transition.level,label,id,
+      existing.ApprovalFlow.Name+' · '+value+' · '+notes,now,existing)
+  ];
+  if (endorsement) writes.push({collectionPath:'financeDocumentEndorsements',documentId:endorsementId(id,transition.stage),data:endorsement});
+  if (!bill && rejected) {
+    const claim = imprestOpenClaimId(existing);
+    writes.push(...imprestClaimReleaseWrites(existing,await getDocument(env,'accountingImprestOpenClaims',claim),claim));
+  }
+  await commitFinanceDecision(env,writes);
+  await notifyStaffRequisitionEvent(env,payload,transition.event,actor(user)).catch(()=>null);
+  const message = rejected ? label+' rejected.' : final ? label+' approved. Awaiting Accounts.' :
+    'Approval recorded. Next up is '+requisitionPendingTransition(payload).role+'.';
+  return {ok:true,message,[bill ? 'record' : 'imprest']:payload};
+}
+
 async function reviewRecord(env, user, body, request) {
   const type = lower(body.recordType);
   if (type !== 'bill') return advanceRequisition(env, user, body, request);
   const access = capabilities(user);
-  if (!access.canApprove) {
-    const err = new Error('Approval rights have not been enabled for this account by an administrator.');
-    err.status = 403;
-    throw err;
-  }
   const decision = clean(body.decision);
   if (!['Approved', 'Rejected'].includes(decision)) {
     const err = new Error('Decision must be Approved or Rejected.');
@@ -900,6 +950,8 @@ async function reviewRecord(env, user, body, request) {
     err.status = 404;
     throw err;
   }
+  if (existing.ApprovalFlow?.Version === 2) return reviewRoutedDocument(env,user,body,request,existing,'bill');
+  if (!access.canApprove) throw Object.assign(new Error('Approval rights have not been enabled for this account by an administrator.'),{status:403});
   const currentStatus = lower(existing.Status);
   const isAdminOverride = modulePermissionRole(user, 'financeRequests') === 'Super Admin' && currentStatus === 'approved';
   if (currentStatus !== 'submitted' && !isAdminOverride) {
@@ -1158,6 +1210,7 @@ async function submitImprest(env, user, body) {
   const timestamp = nowIso();
   const payload = {
     ImprestNo: imprestNo,
+    ApprovalFlow: await approvalSnapshot(env,'imprest',branchId,requestedAmount,username),
     ImprestType: ['Standing', 'Special'].includes(clean(body.imprestType || body.ImprestType))
       ? clean(body.imprestType || body.ImprestType)
       : 'Special',
@@ -1210,17 +1263,19 @@ async function submitImprest(env, user, body) {
     }
     throw error;
   }
+  if (payload.ApprovalFlow) await notifyStaffRequisitionEvent(env,payload,'Submitted',actor(user)).catch(()=>null);
   return { ok: true, message: 'Imprest request submitted for approval.', imprest: payload };
 }
 
 async function reviewImprest(env, user, body, request) {
   const access = capabilities(user);
+  const existing = await findImprest(env, user, body);
+  if (existing.ApprovalFlow?.Version === 2) return reviewRoutedDocument(env,user,body,request,existing,'imprest');
   if (!access.canApprove) {
     const err = new Error('Approval rights have not been enabled for this account.');
     err.status = 403;
     throw err;
   }
-  const existing = await findImprest(env, user, body);
   if (lower(existing.Status) !== 'submitted') {
     const err = new Error('Only a Submitted imprest can be approved or rejected.');
     err.status = 409;
@@ -1500,7 +1555,7 @@ async function documentRecord(env, user, body) {
   ]);
   return {
     ok: true,
-    record: publicRows([{ ...(isBill ? existing : withApprovalRoute(existing,user)), ...(!isBill ? { EditHistory: await resolvedRequisitionEditHistory(existing,
+    record: publicRows([{ ...withApprovalRoute(existing,user), ...(!isBill ? { EditHistory: await resolvedRequisitionEditHistory(existing,
       revision => getDocument(env, 'accountingExpenseRevisions', safeId(`${existing.ExpenseNo}-REV-${String(revision).padStart(3, '0')}`))) } : {}) }])[0],
     endorsements: {
       ...Object.fromEntries(await Promise.all((existing.ApprovalDecisions || []).filter(v=>v.Signed)

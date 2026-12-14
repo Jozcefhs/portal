@@ -757,7 +757,7 @@ export async function notifyStaffRequisitionSubmitted(env, requisition, submitte
 }
 
 function requisitionEventText(requisition, event) {
-  const id = clean(requisition.ExpenseNo || requisition.BillNo || requisition.RequisitionNo || requisition.RecordId);
+  const id = clean(requisition.ExpenseNo || requisition.BillNo || requisition.ImprestNo || requisition.RequisitionNo || requisition.RecordId);
   const department = clean(requisition.Department) || 'A department';
   const notes = clean(requisition.ReviewNotes || requisition.AccountsReviewNotes);
   const descriptions = {
@@ -776,7 +776,11 @@ function requisitionEventText(requisition, event) {
 
 function requisitionEventRecipients(requisition, event, settings) {
   const requester = clean(requisition.RequestedByUsername || requisition.SubmittedByUsername || requisition.CreatedByUsername);
-  if (clean(requisition.BillNo)) {
+  if (requisition.ApprovalFlow?.Version === 2 && ['Submitted','Reviewed'].includes(event)) {
+    const next = requisitionPendingTransition(requisition);
+    return { roles:[], usernames:next.officers };
+  }
+  if (clean(requisition.BillNo) && requisition.ApprovalFlow?.Version !== 2) {
     const configured = settings.WorkflowRecipients || {};
     const submittedRoles = values(configured.SubmittedRoles).length
       ? values(configured.SubmittedRoles)
@@ -814,7 +818,7 @@ export async function notifyStaffRequisitionEvent(env, requisition = {}, event =
 
 export function staffRequisitionEventNotification(requisition = {}, event = 'Updated', actorName = '', settings = DEFAULT_NOTIFICATION_SETTINGS) {
   const normalizedEvent = ['Submitted', 'Confirmed', 'Reviewed', 'Authorized', 'Approved', 'Rejected', 'Pushed', 'Posted'].includes(clean(event)) ? clean(event) : 'Updated';
-  const recordId = clean(requisition.ExpenseNo || requisition.BillNo || requisition.RequisitionNo || requisition.RecordId);
+  const recordId = clean(requisition.ExpenseNo || requisition.BillNo || requisition.ImprestNo || requisition.RequisitionNo || requisition.RecordId);
   const eventMoment = clean(
     normalizedEvent === 'Submitted' ? (requisition.ResubmittedAt || requisition.RequestedAt) :
     normalizedEvent === 'Confirmed' ? (requisition.AccountsConfirmedAt || requisition.AccountsReviewedAt) :
@@ -826,6 +830,8 @@ export function staffRequisitionEventNotification(requisition = {}, event = 'Upd
     normalizedEvent === 'Posted' ? requisition.PostedAt : requisition.UpdatedAt
   ) || clean(requisition.UpdatedAt || nowIso());
   const recipients = requisitionEventRecipients(requisition, normalizedEvent, settings);
+  const label = requisition.ImprestNo ? 'Imprest' : requisition.BillNo ? 'Supplier bill' : 'Requisition';
+  const value = requisition.ImprestNo ? requisition.ProposedAmount ?? requisition.AmountRequested : requisition.Amount;
   return {
     EventKey: `requisition-${lower(normalizedEvent)}:${lower(requisition.BranchId || 'main')}:${lower(requisition.SchoolSection || 'all')}:${recordId}:${eventMoment}`,
     Type: `Requisition ${normalizedEvent}`,
@@ -834,20 +840,20 @@ export function staffRequisitionEventNotification(requisition = {}, event = 'Upd
     Audience: 'Staff',
     TargetRoles: recipients.roles,
     TargetUsernames: recipients.usernames,
-    Title: `Requisition ${lower(normalizedEvent)}`,
+    Title: `${label} ${lower(normalizedEvent)}`,
     TemplateKey: `requisition_${lower(normalizedEvent)}`,
     TemplateData: {
       recordId,
-      amount: money(requisition.Amount),
+      amount: money(value),
       department: clean(requisition.Department),
       status: normalizedEvent,
       notes: clean(requisition.ReviewNotes || requisition.AccountsReviewNotes)
     },
     Message: requisition.ApprovalFlow && ['Submitted', 'Confirmed', 'Reviewed', 'Approved'].includes(normalizedEvent)
-      ? `${recordId} (${money(requisition.Amount)}) was ${lower(normalizedEvent)} by ${actorName || 'the authorised officer'}. Next: ${requisitionPendingTransition(requisition)?.role || 'Complete'}.`
+      ? `${recordId} (${money(value)}) was ${lower(normalizedEvent)} by ${actorName || 'the authorised officer'}. Next: ${requisitionPendingTransition(requisition)?.role || 'Complete'}.`
       : requisitionEventText(requisition, normalizedEvent),
     ActionUrl: 'admin.html?section=financeRequests',
-    RecordType: clean(requisition.BillNo) ? 'Supplier Bill' : 'Requisition',
+    RecordType: clean(requisition.BillNo) ? 'Supplier Bill' : label,
     RecordId: recordId,
     BranchId: requisition.BranchId || 'main',
     SchoolSection: requisition.SchoolSection,

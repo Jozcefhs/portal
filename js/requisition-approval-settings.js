@@ -1,5 +1,5 @@
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
-const kinds = {staff:'Staff / department requisitions',vendor:'Vendor payment requests'};
+const kinds = {staff:'Staff / department requisitions',vendor:'Vendor payment requests',imprest:'Imprest requests',bill:'Supplier bills'};
 const level = number => ({number,name:'',mode:'any',officers:[]});
 const option = (id,label,value) => `<option value="${esc(id)}" ${id===value?'selected':''}>${esc(label)}</option>`;
 
@@ -31,7 +31,7 @@ export async function openRequisitionApprovalSettings(request) {
   const load=async (scope,message='')=>{
     const data=await request({action:'get',scope});
     if (!dialog.isConnected) return;
-    const routes=data.routes || {staff:[],vendor:[]};
+    const routes={staff:[],vendor:[],imprest:[],bill:[],...data.routes};
     const branch=data.scope || '';
     root.innerHTML=`<form>
       <label>Apply settings to
@@ -41,9 +41,9 @@ export async function openRequisitionApprovalSettings(request) {
       <p>${esc(data.edition)} edition · ${branch?'A custom route replaces the organisation route for this branch and request type. Remove all routes for a type to inherit it again.':'Branches use these defaults unless they have their own routes. Only officers with access across branches are listed.'}</p>
       <p>Start at 0. For each request the highest starting amount it reaches determines its route. Levels run in numerical order. Requesters cannot approve their own requests. Accounts records payment separately.</p>
       ${Object.entries(kinds).map(([k,title])=>`<fieldset data-kind="${k}"><legend>${title}</legend>
-        <div data-default>${branch?'Use organisation settings':data.stages.map(s=>`<label style="display:flex;align-items:center;gap:8px;margin:8px 0"><input type="checkbox" style="width:17px;height:17px" name="${k}" value="${esc(s.id)}" ${data.policies[k].includes(s.id)?'checked':''}>${esc(s.label)}</label>`).join('')}</div>
+        <div data-default>${branch?'Use organisation settings':!data.policies[k]?'Use existing approval permissions':data.stages.map(s=>`<label style="display:flex;align-items:center;gap:8px;margin:8px 0"><input type="checkbox" style="width:17px;height:17px" name="${k}" value="${esc(s.id)}" ${data.policies[k].includes(s.id)?'checked':''}>${esc(s.label)}</label>`).join('')}</div>
         <div data-routes></div><button type="button" data-add-route>Add route</button><p data-path="${k}"></p></fieldset>`).join('')}
-      <p>Existing requests and revisions keep their saved routes. Imprest and supplier bills are unchanged.</p>
+      <p>Existing requests keep their saved routes. The first imprest officer confirms the amount for all later levels. Accounts issues funds and checks retirement separately.</p>
       <div class="route-save"><p role="status" aria-live="polite"></p><button type="submit">Save approval settings</button> <button type="button" data-close>Close</button></div>
     </form>`;
     dialog.querySelector(':scope > [data-close]').hidden=true;
@@ -56,8 +56,8 @@ export async function openRequisitionApprovalSettings(request) {
       const k=box.dataset.kind;
       box.querySelector('[data-default]').hidden=!!routes[k].length;
       box.querySelector('[data-path]').textContent=routes[k].length?[...routes[k]].sort((a,b)=>a.minimum-b.minimum).map(r=>
-        (r.name||'New route')+' from '+(r.minimum??'…')+' · '+[...[...r.levels].sort((a,b)=>a.number-b.number).map(l=>l.number+'. '+(l.name||'Level')+' ('+(l.officers.join(l.mode==='all'?' and ':' or ')||'assign officers')+')'),'Accounts records payment'].join(' → ')).join(' | '):
-        branch?'Inherited from organisation':[...data.stages.filter(s=>selected(k).includes(s.id)).map(s=>s.label),'Accounts records payment'].join(' → ');
+        (r.name||'New route')+' from '+(r.minimum??'…')+' · '+[...[...r.levels].sort((a,b)=>a.number-b.number).map(l=>l.number+'. '+(l.name||'Level')+' ('+(l.officers.join(l.mode==='all'?' and ':' or ')||'assign officers')+')'),k==='imprest'?'Accounts issues imprest':'Accounts records payment'].join(' → ')).join(' | '):
+        branch?'Inherited from organisation':!data.policies[k]?'Standard approval · Accounts handles '+(k==='imprest'?'issue':'posting and payment'):[...data.stages.filter(s=>selected(k).includes(s.id)).map(s=>s.label),'Accounts records payment'].join(' → ');
     }
     function draw(box) {
       const k=box.dataset.kind, officers=(data.officers||[]).filter(o=>o.kinds.includes(k));
@@ -111,7 +111,7 @@ export async function openRequisitionApprovalSettings(request) {
     form.onsubmit=async e=>{
       e.preventDefault();
       const policies={staff:selected('staff'),vendor:selected('vendor')};
-      for(const k of Object.keys(kinds)){
+      for(const k of Object.keys(policies)){
         if(!policies[k].length && routes[k].length) policies[k]=data.policies[k];
         if(!policies[k].length)return report('Select at least one stage for '+k+'.',true);
       }

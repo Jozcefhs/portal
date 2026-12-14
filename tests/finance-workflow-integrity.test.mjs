@@ -333,6 +333,17 @@ test('configurable salary refuses a missing or ambiguous historical mapping', as
   }
 });
 
+test('desktop cannot bypass the saved imprest officers or issue an advance early',async()=>{
+  const f=fixture();
+  f.put('accountingImprests','IMP1',{...f.get('accountingImprests','IMP1'),Status:'Submitted',AmountApproved:0,
+    ApprovalFlow:{Version:2,Kind:'imprest',Name:'Travel'}});
+  for (const Decision of ['Approved','Rejected']) {
+    await assert.rejects(f.run('reviewAccountingImprest',{Decision}),/assigned approval level/);
+  }
+  await assert.rejects(f.run('issueAccountingImprest'),e=>e.status===409);
+  assert.equal(f.commits.length,0);
+});
+
 test('stale imprest rejection cannot remove the custodian claim or overwrite an approval', async () => {
   const f = fixture(); f.put('accountingImprests', 'IMP1', { ...f.get('accountingImprests', 'IMP1'), Status: 'Submitted' });
   f.before(() => f.put('accountingImprests', 'IMP1', { ...f.get('accountingImprests', 'IMP1'), Status: 'Approved' }));
