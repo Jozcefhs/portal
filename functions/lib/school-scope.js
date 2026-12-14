@@ -39,6 +39,7 @@ export function normalizeSchoolStructure(saved = {}) {
     if (!rawId) return null;
     const mode = clean(objectRow?.SchoolSectionMode || objectRow?.schoolSectionMode).toLowerCase();
     return { Id: canonicalSchoolBranchId(rawId), Name: name || rawId,
+      ...(objectRow?.RegionUnit ? { RegionUnit:objectRow.RegionUnit } : {}),
       ...(['primary', 'secondary', 'mixed'].includes(mode) ? { SchoolSectionMode: mode } : {}) };
   }).filter(row => {
     if (!row?.Id || seenBranchIds.has(row.Id)) return false;
@@ -75,7 +76,7 @@ export function schoolSectionFor(row = {}) {
 export async function getSchoolStructure(env) {
   const environmentKey = clean(env.FIREBASE_PROJECT_ID);
   if (cachedStructure && cachedStructureKey === environmentKey && Date.now() < cachedStructureUntil) return cachedStructure;
-  const saved = await getDocument(env, 'settings', 'schoolStructure').catch(() => null);
+  const saved = await getDocument(env, 'settings', 'schoolStructure');
   cachedStructure = normalizeSchoolStructure(saved || {});
   cachedStructureKey = environmentKey;
   cachedStructureUntil = Date.now() + SCHOOL_STRUCTURE_CACHE_MS;

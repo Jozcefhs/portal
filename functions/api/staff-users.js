@@ -549,6 +549,7 @@ async function deleteUser(env, actor, body) {
   if (!staffRecordMatchesEdition(existing, actor)) { const err = new Error('This staff account belongs to another organisation workspace.'); err.status = 403; throw err; }
   assertStaffScopeManageable(assignmentActor(env, actor), existing);
   if (!staffAccountVisibleInBranch(existing, actor)) { const err = new Error('This staff account belongs to another branch.'); err.status = 403; throw err; }
+  if (existing.RegionalManager) throw Object.assign(new Error('Unassign the manager in Regional management before deleting this account.'),{status:409});
   if (lower(username) === lower(actor.username)) { const err = new Error('You cannot delete the account currently signed in.'); err.status = 409; throw err; }
   if (clean(existing.Role) === 'Super Admin' && activeValue(existing.Active === undefined ? true : existing.Active) && activeSuperAdmins(rows, username).length === 0) {
     const err = new Error('At least one active Super Admin must remain.'); err.status = 409; throw err;

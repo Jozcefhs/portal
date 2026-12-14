@@ -134,6 +134,7 @@ function authoritativeSessionUser(record, sessionUser, profilePhotoUrl = '', sch
     role,
     department: clean(record.Department || sessionUser.department || inferredDepartment),
     branchId: clean(record.BranchId ?? sessionUser.branchId),
+    ...(Array.isArray(record.BranchIds) ? {assignedBranchIds:record.BranchIds,branchAccess:record.BranchAccess || 'selected'} : {}),
     auditDateFrom: clean(record.AuditDateFrom),
     auditDateTo: clean(record.AuditDateTo),
     auditExpiresAt: clean(record.AuditExpiresAt),

@@ -2322,6 +2322,7 @@ function showLogin(message = '', type = '') {
   syncSidebarNavigation();
   approvalSettingsButton.hidden = true;
   desktopSetupButton.hidden = true;
+  document.getElementById('regionalManagement').hidden = true;
   document.getElementById('organisationBranchSettings').hidden = true;
   document.getElementById('schoolStructureSettings').hidden = true;
   mobileNav.hidden = true;
@@ -2573,6 +2574,8 @@ function showDashboard(user, options = {}) {
   paymentSettingsButton.hidden = user.role !== 'Super Admin';
   subscriptionButton.hidden = !canManageOrganisationSettings(user);
   desktopSetupButton.hidden = !canManageOrganisationSettings(user);
+  document.getElementById('regionalManagement').hidden = !user.subscriptionActive || !['school','organization','faith'].includes(user.edition)
+    || ['Sales Personnel','Vendor User','External Auditor'].includes(user.role);
   document.getElementById('organisationBranchSettings').hidden = !['faith', 'organization'].includes(user.edition)
     || !canManageOrganisationSettings(user) || user.branchAccess !== 'all' || user.canSwitchBranches !== true
     || !user.subscriptionActive || user.subscriptionReadOnly;
@@ -23350,7 +23353,7 @@ async function configureRequisitionApprovals() {
     if (sessionController !== staffSessionAbortController || username !== currentUser?.username) throw new Error('Workspace or user changed. Close and reopen approval settings.');
   };
   try {
-    const { openRequisitionApprovalSettings } = await import('./requisition-approval-settings.js?v=20261214-bills-imprest');
+    const { openRequisitionApprovalSettings } = await import('./requisition-approval-settings.js?v=20261214-regions');
     await openRequisitionApprovalSettings(async payload => {
       assertContext();
       const response = await staffFetch('/api/approval-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
@@ -26471,6 +26474,15 @@ async function openSchoolStructureSettings() {
     if (!session.aborted) void window.DynamaxDialogs.alert({ title: 'School settings could not be opened', message: error.message || 'Please try again.', tone: 'danger' });
   }
 }
+document.getElementById('regionalManagement').addEventListener('click', async () => {
+  const signal=staffSessionAbortController.signal;
+  try {
+    const {openRegionalManagement}=await import('./regional-management.js?v=20261214-regions');
+    if(!signal.aborted) await openRegionalManagement(staffFetch,signal,currentUser,switchStaffBranch,()=>loadDashboard({mode:'shell'}));
+  } catch(error){
+    if(!signal.aborted) void window.DynamaxDialogs.alert({title:'Regional management',message:error.message,tone:'danger'});
+  }
+});
 document.getElementById('organisationBranchSettings').addEventListener('click', async () => {
   const signal = staffSessionAbortController.signal;
   try {

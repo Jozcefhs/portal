@@ -84,9 +84,30 @@ function validateRoutes(input, officers) {
   return result;
 }
 
+const regionalOfficer = id => /^@unit-manager:[0-5]$/.test(id);
+
+export function resolveManagerLevels(route,tree,branch,officers,kind){
+  const units=new Map((tree?.Units||[]).map(u=>[u.id,u]));
+  const path=[];
+  let unit=units.get(branch?.UnitId);
+  while(unit && path.length<6){path.unshift(unit);unit=units.get(unit.parent);}
+  const allowed=new Set(officers.filter(o=>o.kinds.includes(kind)).map(o=>o.username));
+  return route.levels.map(level=>{
+    const names=level.officers.map(id=>{
+      if(!regionalOfficer(id))return id;
+      const index=Number(id.split(':')[1]);
+      const name=path[index]?.manager;
+      if(!name || !allowed.has(name))fail('Assign an eligible '+(tree?.Levels?.[index]||'regional')+' manager for this branch before submitting.',409);
+      return name;
+    });
+    if(new Set(names).size!==names.length)fail('The same manager appears twice in one approval level.',409);
+    return {...level,officers:names};
+  });
+}
+
 export async function approvalSnapshot(env, kind, branch = 'main', value = 0, requester = '') {
   if (!routeKinds.includes(kind)) fail('Unknown request type.');
-  const { id, policies, record, edition } = await load(env);
+  const { id, policies, record, edition, config } = await load(env);
   const local = await getDocument(env,'settings',branchKey(id,branch || 'main'));
   const override = local?.Routes?.[kind]?.length > 0;
   const policy = override ? local : record;
@@ -97,7 +118,13 @@ export async function approvalSnapshot(env, kind, branch = 'main', value = 0, re
   const index = routes.findLastIndex(r=>value >= r.minimum);
   const route = routes[index];
   if (!route || !Number.isFinite(value) || !route.levels?.length) fail('Check the saved approval route for this amount.',409);
-  const levels = route.levels.map(level=>{
+  let resolved=route.levels;
+  if(resolved.some(level=>level.officers.some(regionalOfficer))){
+    const [tree,link,eligible]=await Promise.all([getDocument(env,'settings','regionalManagement'),
+      getDocument(env,'regionalBranches',lower(branch||'main')),eligibleOfficers(env,config,lower(branch||'main'))]);
+    resolved=resolveManagerLevels(route,tree,link,eligible,kind);
+  }
+  const levels = resolved.map(level=>{
     const officers = level.officers.filter(id=>id!==lower(requester));
     if (!officers.length || (level.mode==='all' && officers.length!==level.officers.length)) {
       fail('The requester cannot approve their own request. Ask a finance administrator to assign an independent officer at level ' + level.number + '.',409);
@@ -130,6 +157,10 @@ export async function handleApprovalSettings(env, user, body = {}) {
   const record = scope ? await getDocument(env,'settings',id) : org.record;
   const previous = { ...emptyRoutes(), ...record?.Routes };
   const officers = editor ? await eligibleOfficers(env,org.config,scope) : [];
+  const regional = editor ? await getDocument(env,'settings','regionalManagement') : null;
+  if(regional?.Units?.length) regional.Levels.forEach((name,index)=>{
+    officers.push({username:'@unit-manager:'+index,name:name+' manager',role:'From requesting branch',kinds:routeKinds});
+  });
   if (action === 'get') return { ok:true, policies, edition, recordVersion:record?.__updateTime || '', stages:APPROVAL_STAGES,
     ...(editor ? {scope, branches, organisation:unrestricted, officers, routes:previous} : {}) };
   if (clean(body.recordVersion) !== clean(record?.__updateTime)) fail('Approval settings changed. Reload them before saving.',409);

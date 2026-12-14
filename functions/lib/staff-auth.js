@@ -649,6 +649,8 @@ export async function createStaffSession(env, user, options = {}) {
   if (!await staffCredentialEpochCurrent(env, sessionUser.username, sessionUser.authEpoch)) {
     throw Object.assign(new Error('Your password changed. Please sign in again.'), { status: 401 });
   }
+  // Scope is reloaded from the staff record on every authorised request. Keep cookies bounded.
+  if (sessionUser.assignedBranchIds.length > 25) sessionUser.assignedBranchIds = sessionUser.assignedBranchIds.slice(0,1);
   delete sessionUser.profilePhotoUrl;
   delete sessionUser.recoveryEmail;
   const now = Math.floor(Date.now() / 1000);

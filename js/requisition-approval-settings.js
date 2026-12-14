@@ -39,6 +39,7 @@ export async function openRequisitionApprovalSettings(request) {
         ${(data.branches||[]).map(b=>option(b.Id,b.Name,branch)).join('')}</select>
       </label>
       <p>${esc(data.edition)} edition · ${branch?'A custom route replaces the organisation route for this branch and request type. Remove all routes for a type to inherit it again.':'Branches use these defaults unless they have their own routes. Only officers with access across branches are listed.'}</p>
+      ${data.officers?.some(o=>o.username.startsWith('@unit-manager:'))?'<p>Choose a manager level to use the manager of the requesting branch’s unit. Check each branch has an eligible manager before enabling that route.</p>':''}
       <p>Start at 0. For each request the highest starting amount it reaches determines its route. Levels run in numerical order. Requesters cannot approve their own requests. Accounts records payment separately.</p>
       ${Object.entries(kinds).map(([k,title])=>`<fieldset data-kind="${k}"><legend>${title}</legend>
         <div data-default>${branch?'Use organisation settings':!data.policies[k]?'Use existing approval permissions':data.stages.map(s=>`<label style="display:flex;align-items:center;gap:8px;margin:8px 0"><input type="checkbox" style="width:17px;height:17px" name="${k}" value="${esc(s.id)}" ${data.policies[k].includes(s.id)?'checked':''}>${esc(s.label)}</label>`).join('')}</div>
@@ -56,7 +57,7 @@ export async function openRequisitionApprovalSettings(request) {
       const k=box.dataset.kind;
       box.querySelector('[data-default]').hidden=!!routes[k].length;
       box.querySelector('[data-path]').textContent=routes[k].length?[...routes[k]].sort((a,b)=>a.minimum-b.minimum).map(r=>
-        (r.name||'New route')+' from '+(r.minimum??'…')+' · '+[...[...r.levels].sort((a,b)=>a.number-b.number).map(l=>l.number+'. '+(l.name||'Level')+' ('+(l.officers.join(l.mode==='all'?' and ':' or ')||'assign officers')+')'),k==='imprest'?'Accounts issues imprest':'Accounts records payment'].join(' → ')).join(' | '):
+        (r.name||'New route')+' from '+(r.minimum??'…')+' · '+[...[...r.levels].sort((a,b)=>a.number-b.number).map(l=>l.number+'. '+(l.name||'Level')+' ('+(l.officers.map(id=>data.officers?.find(o=>o.username===id&&id.startsWith('@unit-manager:'))?.name||id).join(l.mode==='all'?' and ':' or ')||'assign officers')+')'),k==='imprest'?'Accounts issues imprest':'Accounts records payment'].join(' → ')).join(' | '):
         branch?'Inherited from organisation':!data.policies[k]?'Standard approval · Accounts handles '+(k==='imprest'?'issue':'posting and payment'):[...data.stages.filter(s=>selected(k).includes(s.id)).map(s=>s.label),'Accounts records payment'].join(' → ');
     }
     function draw(box) {
@@ -71,7 +72,7 @@ export async function openRequisitionApprovalSettings(request) {
           <label>Who approves<select data-field="mode">${option('any','Any one',l.mode)}${option('all','All assigned',l.mode)}</select></label>
           <button type="button" data-remove="level">Remove level</button>
           <div class="route-officers"><label>Assign officer<select data-officer><option value="">Choose an officer…</option>
-            ${officers.filter(o=>!l.officers.includes(o.username)).map(o=>option(o.username,o.name+' · '+o.role+' ('+o.username+')')).join('')}</select></label>
+            ${officers.filter(o=>!l.officers.includes(o.username)).map(o=>option(o.username,o.name+' · '+o.role+(o.username.startsWith('@unit-manager:')?'':' ('+o.username+')'))).join('')}</select></label>
           ${l.officers.map((id,p)=>`<button type="button" data-unassign="${p}" title="Remove officer">${esc(officers.find(o=>o.username===id)?.name||id+' · unavailable')} ×</button>`).join('')}
           ${officers.length?'':'<small>No eligible officers. Check branch and finance access in Staff users.</small>'}</div></div>`).join('')}
         <button type="button" data-add-level>Add level</button></article>`).join('');

@@ -314,7 +314,41 @@ function documentWritePath(collectionPath, documentId, options = {}) {
   return `${cleanCollection}/${encodedId}${query ? `?${query}` : ''}`;
 }
 
+// Directory pages are updated with the versioned structure in one commit.
+// Keep the first page inline for older readers, and check the generation on every read.
+const branchPageSize = 1000;
+const directoryError = () => { throw Object.assign(new Error('Branch directory changed or is incomplete. Reload before continuing.'),{status:409}); };
+export function directoryWrites(write) {
+  const rows = write.data?.Branches;
+  if (write.collectionPath !== 'settings' || write.documentId !== 'schoolStructure' || !Array.isArray(rows)) return [write];
+  // An archived root already contains the first page, with its other pages backed up separately.
+  if (rows.length <= branchPageSize && (!write.data.BranchPages || write.data.BranchPages.Total > rows.length)) return [write];
+  if (rows.length > 101 * branchPageSize) directoryError();
+  const revision = crypto.randomUUID();
+  const pages = [];
+  for (let start = branchPageSize; start < rows.length; start += branchPageSize) {
+    const data = { Revision:revision, Branches:rows.slice(start,start + branchPageSize) };
+    pages.push({ collectionPath:'settings', documentId:'branch-directory-'+pages.length, data, restoreJsonTypes:true });
+  }
+  const data = { ...write.data, Branches:rows.slice(0,branchPageSize), BranchPages:{ Revision:revision, Count:pages.length, Total:rows.length } };
+  return [{ ...write, data, ...(write.updateMask ? { updateMask:[...new Set([...write.updateMask,'BranchPages'])] } : {}) }, ...pages];
+}
+
+export async function hydrateDirectory(root, read) {
+  if (!root?.BranchPages) return root;
+  const { Count, Revision, Total } = root.BranchPages;
+  if (!Number.isInteger(Count) || Count < 0 || Count > 100 || !Revision || !Array.isArray(root.Branches)) directoryError();
+  const pages = await Promise.all(Array.from({length:Count},(_,i)=>read('branch-directory-'+i)));
+  if (pages.some(page=>page?.Revision !== Revision || !Array.isArray(page.Branches))) directoryError();
+  const Branches = root.Branches.concat(...pages.map(page=>page.Branches));
+  if (Branches.length !== Total) directoryError();
+  return {...root, Branches};
+}
+
 export async function upsertDocument(env, collectionPath, documentId, data, options = {}) {
+  if (collectionPath === 'settings' && documentId === 'schoolStructure' && data?.Branches?.length > branchPageSize) {
+    return batchCommitDocuments(env,[{collectionPath,documentId,data,...options}]);
+  }
   return firestoreRequest(env, documentWritePath(collectionPath, documentId, options), {
     method: 'PATCH',
     body: JSON.stringify({ fields: objectToFirestoreFields(data) })
@@ -322,6 +356,9 @@ export async function upsertDocument(env, collectionPath, documentId, data, opti
 }
 
 export async function patchDocumentFields(env, collectionPath, documentId, data, options = {}) {
+  if (collectionPath === 'settings' && documentId === 'schoolStructure' && data?.Branches?.length > branchPageSize) {
+    return batchCommitDocuments(env,[{collectionPath,documentId,data,updateMask:Object.keys(data),...options}]);
+  }
   const fields = objectToFirestoreFields(data);
   const fieldPaths = Object.keys(fields);
   if (!fieldPaths.length) throw new Error('At least one document field is required.');
@@ -535,7 +572,10 @@ function batchWritePrecondition(item = {}) {
 }
 
 export async function batchCommitDocuments(env, writes, options = {}) {
-  const items = Array.isArray(writes) ? writes : [];
+  let items = Array.isArray(writes) ? writes : [];
+  if (items.some(item=>item.collectionPath==='settings' && item.documentId==='schoolStructure' && Array.isArray(item.data?.Branches))) {
+    items = items.flatMap(directoryWrites);
+  }
   if (!items.length) return { writeResults: [] };
   // Firestore removed its 500-write Commit limit in March 2023. Opt in only
   // for workflows that need one atomic reservation; never split money writes.
@@ -877,7 +917,11 @@ export async function getDocument(env, collectionPath, documentId, { select = []
   if (!encodedId) throw new Error('Document ID is required.');
   try {
     const mask = new URLSearchParams(select.map(field => ['mask.fieldPaths', field]));
-    return firestoreDocumentToObject(await firestoreRequest(env, `${cleanCollection}/${encodedId}${select.length ? '?' + mask : ''}`));
+    const row = firestoreDocumentToObject(await firestoreRequest(env, `${cleanCollection}/${encodedId}${select.length ? '?' + mask : ''}`));
+    if (cleanCollection === 'settings' && documentId === 'schoolStructure' && row.BranchPages) {
+      return hydrateDirectory(row, id => getDocument(env, 'settings', id));
+    }
+    return row;
   } catch (error) {
     if (error && error.status === 404) return null;
     throw error;

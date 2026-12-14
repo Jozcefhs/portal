@@ -59,7 +59,7 @@ export async function createBranches(env, username, names, preview = false, read
     const values = [...seed, ...additions.map(({ id, name }) => ({ Id:id, Name:name }))];
     // Leave headroom below Firestore's 1 MiB document limit for metadata and field encoding.
     const projected = { ...structure, Branches:[...(structure?.Branches || []), ...values] };
-    if (additions.length && new TextEncoder().encode(JSON.stringify(projected)).length > 900 * 1024) {
+    if (additions.length && !structure?.BranchPages && new TextEncoder().encode(JSON.stringify(projected)).length > 900 * 1024) {
       fail('This would exceed the branch directory storage budget. Shorten the names or import fewer branches.', 413);
     }
     if (preview) return { items };
@@ -74,6 +74,12 @@ export async function createBranches(env, username, names, preview = false, read
       ...(structure ? { updateTime: structure.__updateTime } : { exists:false })
     };
     try {
+      if (structure?.BranchPages || branches.length > 2000) {
+        delete write.appendToArray;
+        write.data.Branches = projected.Branches;
+        write.updateMask.push('Branches');
+        write.restoreJsonTypes = true;
+      }
       await commit(env, [write]);
       invalidateSchoolStructureCache();
       return result;

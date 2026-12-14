@@ -56,9 +56,13 @@ export function resolveStaffBranchAssignment(actor, input, existing, structure =
       ? assignedStaffBranches(existing) : [requested];
   } else ids = existing ? assignedStaffBranches(existing)
     : [lower(actor.activeBranchId || actor.branchId || structure.ActiveBranchId || configured[0].id)];
-  if (ids !== null && ids.some(id => !configured.some(row => lower(row.id) === id))) fail('Choose branches configured for this organisation.', 400);
+  const canonicalIds = new Map(configured.map(row=>[lower(row.id),row.id]));
+  if (ids !== null && ids.some(id => !canonicalIds.has(id))) fail('Choose branches configured for this organisation.', 400);
   if (allowed !== null && (ids === null || ids.some(id => !allowed.includes(id)))) fail('You cannot assign staff access outside your assigned branches.');
-  const canonical = ids?.map(id => configured.find(row => lower(row.id) === id).id) || [];
+  const managedIds = new Set(existing?.RegionalManager ? existing.BranchIds : []);
+  if (existing?.RegionalManager && (ids === null || ids.length !== managedIds.size ||
+      ids.some(id=>!managedIds.has(id)))) fail('Change a regional manager’s branches in Regional management.');
+  const canonical = ids?.map(id => canonicalIds.get(id)) || [];
   return { BranchAccess: ids === null ? 'all' : 'selected', BranchIds: canonical, BranchId: canonical[0] || '' };
 }
 
