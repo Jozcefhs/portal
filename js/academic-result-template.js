@@ -125,7 +125,8 @@ function render(child, record, options = {}) {
   const staffWarning = options.staffPreview && !['Published', 'Locked'].includes(record.PublicationStatus || record.Status)
     ? `${record.Status || 'Draft'} — STAFF PREVIEW, NOT A PUBLISHED RESULT` : '';
   const schoolName = profile.SchoolName || profile.OrganizationName || 'School';
-  const logoUrl = profile.DocumentLogoUrl || '/api/document-logo';
+  const logoUrl = !profile.DocumentLogoUrl || profile.DocumentLogoUrl === '/api/document-logo'
+    ? '/api/document-logo?use=result' : profile.DocumentLogoUrl;
   const stampUrl = profile.DocumentStampUrl ?? '/api/document-stamp';
   const primary = ['nursery', 'primary'].includes(String(record.SchoolStage || child.SchoolSection || '').toLowerCase())
     || /(?:nursery|primary|grade\s*[1-6]\b)/i.test(String(record.ClassName || child.ClassName || ''));

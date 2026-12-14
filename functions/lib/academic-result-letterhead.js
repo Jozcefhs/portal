@@ -21,7 +21,7 @@ export function resultLetterhead(profile, branchId, signature) {
     SchoolAddress: clean(fields.ResultAddress || fields.SchoolAddress), SchoolPhone: clean(fields.SchoolPhone),
     SchoolEmail: clean(fields.ResultEmail || fields.SchoolEmail),
     ResultSignatoryName: name, ResultSignatoryTitle: title,
-    DocumentLogoUrl: '/api/document-logo', DocumentStampUrl: image
+    DocumentLogoUrl: '/api/document-logo?use=result', DocumentStampUrl: image
   };
 }
 
