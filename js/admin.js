@@ -2164,8 +2164,13 @@ function renderStaffBranchSelector(user = currentUser || {}) {
   // Keep it visible even when branch administration is disabled or this staff
   // account is assigned to a single branch.
   const canSwitch = user.canSwitchBranches === true;
-  const options = [...availableBranches]
-    .filter((branch, index, rows) => branch.id && rows.findIndex((item) => item.id.toLowerCase() === branch.id.toLowerCase()) === index);
+  const seen = new Set();
+  const options = availableBranches.filter(branch => {
+    const id = branch.id?.toLowerCase();
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
   const currentBranchId = clean(selectedBranchId || user.activeBranchId || user.assignedBranchId || user.branchId);
   if (!options.length && currentBranchId && currentBranchId !== 'all') {
     options.push({ id: currentBranchId, name: clean(user.branchName) || currentBranchId });
@@ -26469,12 +26474,12 @@ async function openSchoolStructureSettings() {
 document.getElementById('organisationBranchSettings').addEventListener('click', async () => {
   const signal = staffSessionAbortController.signal;
   try {
-    const { openBranchManager } = await import('./organisation-branches.js');
+    const { openBranchManager } = await import('./organisation-branches.js?v=20261214-batch');
     if (signal.aborted) return;
     openBranchManager(staffFetch, signal, availableBranches, branches => {
       availableBranches = branches;
       renderStaffBranchSelector();
-    });
+    }, switchStaffBranch);
   } catch (error) {
     if (!signal.aborted) void window.DynamaxDialogs.alert({ title: 'Could not open branches', message: error.message, tone: 'danger' });
   }

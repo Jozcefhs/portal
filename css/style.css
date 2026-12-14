@@ -4294,3 +4294,17 @@ html[data-theme="dark"] .external-audit-finding{background:#0d1a29}
   .comment-ranges .comment-mobile-label { display:block; font-weight:600; }
   .comment-ranges input { width:7em; }
 }
+
+[data-organisation-branches] [hidden] { display:none!important; }
+[data-organisation-branches] .branch-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+[data-organisation-branches] .branch-actions label { flex:1 1 240px; min-width:0; }
+[data-organisation-branches] [aria-pressed=false],
+[data-organisation-branches] fieldset button { background:transparent; color:inherit; border:1px solid var(--line); }
+[data-organisation-branches] fieldset { min-width:0; }
+[data-organisation-branches] :is(ul,ol) { overflow:auto; max-height:23vh; padding-left:24px; overflow-wrap:anywhere; }
+[data-organisation-branches] ul { list-style:none; padding:0; }
+[data-organisation-branches] li button { border:0; padding:6px 0; min-height:32px; text-align:left; font-weight:500; white-space:normal; overflow-wrap:anywhere; text-decoration:underline; }
+[data-organisation-branches] [data-review] { margin-top:12px; }
+[data-organisation-branches] [data-issue] { color:#b42318; background:#fff1ef; font-weight:bold; }
+[data-organisation-branches] textarea { resize:vertical; }
+[data-organisation-branches] [role=status]:empty { display:none; }

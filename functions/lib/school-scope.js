@@ -31,6 +31,7 @@ export function normalizeSchoolStructure(saved = {}) {
   const sourceBranches = Array.isArray(saved?.Branches) && saved.Branches.length
     ? saved.Branches
     : [{ Id: 'main', Name: 'Main Branch' }];
+  const seenBranchIds = new Set();
   const branches = sourceBranches.map((row) => {
     const objectRow = row && typeof row === 'object' && !Array.isArray(row) ? row : null;
     const name = clean(objectRow ? objectRow.Name || objectRow.name || objectRow.Id || objectRow.id : row);
@@ -39,7 +40,11 @@ export function normalizeSchoolStructure(saved = {}) {
     const mode = clean(objectRow?.SchoolSectionMode || objectRow?.schoolSectionMode).toLowerCase();
     return { Id: canonicalSchoolBranchId(rawId), Name: name || rawId,
       ...(['primary', 'secondary', 'mixed'].includes(mode) ? { SchoolSectionMode: mode } : {}) };
-  }).filter((row, index, rows) => row?.Id && rows.findIndex((candidate) => candidate?.Id === row.Id) === index);
+  }).filter(row => {
+    if (!row?.Id || seenBranchIds.has(row.Id)) return false;
+    seenBranchIds.add(row.Id);
+    return true;
+  });
   if (!branches.length) branches.push({ Id: 'main', Name: 'Main Branch' });
 
   const activeBranchId = canonicalSchoolBranchId(saved?.ActiveBranchId || branches[0]?.Id || 'main');
