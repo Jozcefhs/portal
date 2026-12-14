@@ -45,6 +45,56 @@ export function mergeSchoolBranchMetadata(incoming, existing = []) {
   return rows;
 }
 
+// Installed desktop clients split SchoolBranches on commas, then resolve
+// AvailableBranches by case-insensitive name. Only the wire labels change.
+export function desktopBranchRows(branches) {
+  const counts = new Map();
+  for (const {Name} of branches) {
+    const name = clean(Name).toLowerCase();
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  const used = new Set(counts.keys());
+  return branches.map(({Id, Name, SchoolSectionMode}) => {
+    let name = clean(Name);
+    if (name.includes(',') || counts.get(name.toLowerCase()) > 1) {
+      name = name.replace(/,/g, '，') + ' [' + Id + ']';
+      while (used.has(name.toLowerCase())) name += ' [' + Id + ']';
+      used.add(name.toLowerCase());
+    }
+    return {Id, Name:name, ...(SchoolSectionMode ? {SchoolSectionMode} : {})};
+  });
+}
+
+export function mergeDesktopBranches(incoming, existing = [], activeId = '') {
+  const previous = existing.length ? normalizeSchoolStructure({Branches:existing,ActiveBranchId:''}).Branches : [];
+  const stale = () => {
+    throw Object.assign(new Error('Branch settings have changed. Reload the online organisation profile before saving. Manage regional branches in Regional management.'), {status:409});
+  };
+  if (previous.length !== existing.length) stale();
+  const labels = new Map(desktopBranchRows(previous).map((b,i)=>[b.Name.toLowerCase(),previous[i]]));
+  const byId = new Map(previous.map(b=>[b.Id,b]));
+  const values = incoming?.map(item=>{
+    const row = typeof item === 'string' ? {Name:item} : item;
+    const name = clean(row?.Name || row?.name);
+    const id = clean(row?.Id || row?.id);
+    const match = labels.get(name.toLowerCase());
+    if (match) {
+      if (id && canonicalSchoolBranchId(id) !== match.Id) stale();
+      return {...row,Id:match.Id,Name:match.Name};
+    }
+    const saved = id && byId.get(canonicalSchoolBranchId(id));
+    if (saved && (saved.RegionUnit || saved.RegionalLocale || saved.Name.includes(','))) stale();
+    if (!saved && previous.length && (!name || !canonicalSchoolBranchId(id || name,''))) stale();
+    return row;
+  });
+  const merged = mergeSchoolBranchMetadata(values,previous);
+  const ids = new Set(merged.map(b=>b.Id));
+  // A stale desktop cannot remove branches added by another client or
+  // cause legacy active-ID repair to re-key a different branch.
+  if (previous.some(b=>!ids.has(b.Id)) || (previous.length && activeId && !ids.has(canonicalSchoolBranchId(activeId)))) stale();
+  return merged;
+}
+
 export function withBranchSchoolSection(structure, update = {}) {
   if (!update || typeof update !== 'object' || Array.isArray(update)) throw Object.assign(new Error('Choose a configured branch and school section type.'), { status: 400 });
   // A terminology update must not repair/reassign even a legacy active ID.

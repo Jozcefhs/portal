@@ -1,5 +1,5 @@
 import { getDocument, listCollection, batchCommitDocuments, queryCollectionPages } from './firestore.js';
-import { canonicalSchoolBranchId, normalizeSchoolStructure, invalidateSchoolStructureCache } from './school-scope.js';
+import { canonicalSchoolBranchId, newBranchId, normalizeSchoolStructure, invalidateSchoolStructureCache } from './school-scope.js';
 import { assignedStaffBranches } from './staff-branch-access.js';
 import { accountingJournalsForEdition } from './accounting-edition-scope.js';
 import { staffRecordMatchesEdition } from './records-desk.js';
@@ -16,6 +16,22 @@ const reject = (message,status=400) => { throw Object.assign(new Error(message),
 const db = {get:getDocument,list:listCollection,query:queryCollectionPages,
   commit:(env,writes)=>batchCommitDocuments(env,writes,{literalDocumentIds:true,allowLargeAtomicBatch:true})};
 const perms = ['notices','finance','people'];
+const defaultLevels = ['Continent','Country','Region','Area'];
+const supportedCurrencies = Intl.supportedValuesOf ? new Set(Intl.supportedValuesOf('currency')) : null;
+function locationFields(value,zones) {
+  if(!value || typeof value!=='object' || Array.isArray(value) ||
+    ['timeZone','currency','code'].some(k=>value[k]!=null && typeof value[k]!=='string')) reject('Check the branch location fields.');
+  const timeZone=clean(value.timeZone);
+  const currency=clean(value.currency).toUpperCase();
+  if(timeZone && !zones.has(timeZone)){
+    if(timeZone.length>100 || (!timeZone.includes('/') && timeZone!=='UTC'))reject('Use a time zone such as Asia/Tokyo or UTC.');
+    try { new Intl.DateTimeFormat('en',{timeZone}); } catch { reject('Unknown time zone. Use a city such as America/Toronto.'); }
+    zones.add(timeZone);
+  }
+  if(currency && (!/^[A-Z]{3}$/.test(currency) || (supportedCurrencies && !supportedCurrencies.has(currency))))
+    reject('Use a three-letter currency code such as CAD, GBP or JPY.');
+  return {timeZone,currency};
+}
 const versionOf = (tree,root) => [tree?.__updateTime,root?.__updateTime].join('|');
 const username = s => key(s.Username || s.username || s.__id);
 const role = s => clean(s.AssignedRole || s.Role || s.role);
@@ -52,9 +68,9 @@ function hierarchy(units) {
 }
 
 function plan(body,tree,root,staff) {
-  const levels=(body.levels ?? tree?.Levels ?? ['Region','State','Area']).map(label);
+  const levels=(body.levels ?? tree?.Levels ?? defaultLevels).map(label);
   if(!levels.length || levels.length>6 || new Set(levels.map(key)).size!==levels.length ||
-     levels.some(l=>['branch','branch name'].includes(key(l)))) reject('Choose one to six distinct level names above Branch.');
+     levels.some(l=>['branch','branch name','time zone','local currency','branch code'].includes(key(l)))) reject('Choose one to six distinct level names above Branch.');
   const units=structuredClone(tree?.Units || []);
   const {byId,paths}=hierarchy(units);
   if([...paths.values()].some(p=>p.length>levels.length))reject('Keep each level that has saved units.');
@@ -78,45 +94,78 @@ function plan(body,tree,root,staff) {
   if(body.add)add(body.add.parent||'',body.add.name,false);
   const directory=normalizeSchoolStructure(root||{}).Branches;
   if(root?.Branches?.length && directory.length!==root.Branches.length)reject('Check the existing branch directory for duplicate IDs first.',409);
-  const byName=new Map(), byBranch=new Map();
-  for(const b of directory){
-    const n=key(b.Name);
-    byName.set(n,byName.has(n)?null:b);
+  const byName=new Map(), byBranch=new Map(), locations=new Map();
+  const index=b=>{
+    const name=key(b.Name);
+    byName.set(name,byName.has(name)?null:b);
     byBranch.set(b.Id,b);
+    if(!locations.has(name))locations.set(name,new Set());
+    locations.get(name).add(b.RegionUnit||'');
+  };
+  for(const b of directory){
+    index(b);
   }
-  const changed=new Map(),sample=[];
+  const changed=new Map(),sample=[],zones=new Set();
   let created=0,skipped=0;
-  function link(b,id) {
+  function link(b,id,location={},replace=false) {
     if(id && !byId.has(id))reject('Select a saved unit.');
-    if((b.RegionUnit||'')===id){skipped++;return;}
+    const previous=b.RegionalLocale||{};
+    const locale=locationFields(location,zones);
+    let updated=false;
+    for(const field of ['timeZone','currency']){
+      if(!replace && !locale[field])locale[field]=previous[field]||'';
+      if((previous[field]||'')!==locale[field]){
+        if(!replace && previous[field])reject('Location changed for '+b.Name+'. Review its location separately.',409);
+        updated=true;
+      }
+    }
+    if((b.RegionUnit||'')===id && !updated){skipped++;return;}
+    if(updated)b.RegionalLocale=locale;
+    if(!b.RegionUnit && id && locations.has(key(b.Name))){
+      locations.get(key(b.Name)).delete('');
+      locations.get(key(b.Name)).add(id);
+    }
     b.RegionUnit=id;
     changed.set(b.Id,b);
-    if(sample.length<12)sample.push(b.Name+' → '+(paths.get(id)?.map(u=>u.name).join(' / ')||'Unassigned'));
+    if(sample.length<12)sample.push([b.Name+' ['+b.Id+'] → '+(paths.get(id)?.map(u=>u.name).join(' / ')||'Unassigned'),locale.timeZone,locale.currency].filter(Boolean).join(' · '));
   }
   if(body.rows){
     if(!Array.isArray(body.rows)||!body.rows.length||body.rows.length>2000)reject('Import 1 to 2,000 rows at once.');
     for(const [i,row] of body.rows.entries()){
-      if(!Array.isArray(row)||row.length!==levels.length+1)reject('Check the columns on row '+(i+2)+'.');
-      const Name=clean(row[0]),Id=canonicalSchoolBranchId(Name,'');
-      if(!Name||Name.length>160||!/[a-z0-9]/.test(Id)||Id==='all'||/^__.*__$/.test(Id)||/[\u0000-\u001f]/.test(Name))
+      if(!Array.isArray(row)||![levels.length+1,levels.length+2].includes(row.length))reject('Check the columns on row '+(i+2)+'.');
+      const location=row[levels.length+1]??{};
+      const code=key(location.code), Name=clean(row[0]),Id=code||newBranchId(Name);
+      if(code && (code!==canonicalSchoolBranchId(code,'')||!/^[a-z0-9][a-z0-9._-]{0,79}$/.test(code)))reject('Invalid branch code on row '+(i+2)+'.');
+      if(!Name||Name.length>160||!/[\p{L}\p{N}]/u.test(Name)||!/[a-z0-9]/.test(Id)||Id==='all'||/^__.*__$/.test(Id)||/[\u0000-\u001f]/.test(Name))
         reject('Invalid branch name on row '+(i+2)+'.');
       let parent='',gap=false;
-      for(const value of row.slice(1)){
+      for(const value of row.slice(1,levels.length+1)){
         if(!clean(value)){gap=true;continue;}
         if(gap)reject('Missing parent on row '+(i+2)+'.');
         parent=add(parent,value,true).id;
       }
       if(!parent)reject('Choose at least one regional level on row '+(i+2)+'.');
-      let branch=byName.get(key(Name));
-      if(branch===null)reject('More than one branch has this name. Assign it manually.',409);
+      let branch=code?byBranch.get(code):byName.get(key(Name));
+      if(branch===null)reject('More than one branch has this name. Include its saved branch code.',409);
+      if(branch && key(branch.Name)!==key(Name))reject('Branch code already belongs to '+branch.Name+'. Check row '+(i+2)+'.',409);
       if(!branch){
-        if(byBranch.has(Id))reject('Row '+(i+2)+' conflicts with '+byBranch.get(Id).Name+'. Use a distinct branch name.',409);
+        const places=locations.get(key(Name));
+        if(places?.has('') || places?.has(parent))reject('Check the existing branch code for '+Name+' on row '+(i+2)+'.',409);
+        if(byBranch.has(Id))reject('Row '+(i+2)+' conflicts with '+byBranch.get(Id).Name+'. Use a distinct branch code.',409);
         branch={Id,Name};
-        directory.push(branch);byBranch.set(Id,branch);byName.set(key(Name),branch);created++;
+        directory.push(branch);created++;
+        link(branch,parent,location);
+        index(branch);
+        continue;
       }
       if(branch.RegionUnit && branch.RegionUnit!==parent)reject(Name+' is already assigned elsewhere. Use Move branches to change its region.',409);
-      link(branch,parent);
+      link(branch,parent,location);
     }
+  }
+  if(body.locale){
+    const b=byBranch.get(body.locale.id);
+    if(!b)reject('Branch no longer exists.',409);
+    link(b,b.RegionUnit||'',body.locale,true);
   }
   if(body.move){
     const {ids,unit}=body.move;
@@ -175,7 +224,7 @@ export async function regionalAction(env,user,body,io=db) {
   const [tree,root]=await Promise.all([io.get(env,'settings','regionalManagement'),io.get(env,'settings','schoolStructure')]);
   if((tree&&!tree.__updateTime)||(root&&(!root.__updateTime || (root.Branches!=null&&!Array.isArray(root.Branches)))))reject('Could not verify the saved directory.',409);
   const version=versionOf(tree,root);
-  const units=tree?.Units||[], levels=tree?.Levels||['Region','State','Area'];
+  const units=tree?.Units||[], levels=tree?.Levels||defaultLevels;
   const {paths,byId}=hierarchy(units);
   const allowed=assignedStaffBranches(user);
   const scope=allowed===null?null:new Set(allowed);
@@ -206,7 +255,7 @@ export async function regionalAction(env,user,body,io=db) {
     ? (await io.list(env,'staffUsers',{select:fields})).filter(row=>staffRecordMatchesEdition(row,user)) : [];
   if(action==='save'||action==='preview'){
     if(version!==body.version)reject('The directory has changed. Reload and review it again.',409);
-    if(['levels','add','rows','assignment','move'].every(k=>!body[k]))reject('Choose a change to review.');
+    if(['levels','add','rows','assignment','move','locale'].every(k=>!body[k]))reject('Choose a change to review.');
     if(body.levels&&!Array.isArray(body.levels))reject('Provide a list of level names.');
     const result=plan(body,tree,root,people);
     const {created,skipped,sample,changed,effects,staffWrites}=result;
@@ -224,7 +273,9 @@ export async function regionalAction(env,user,body,io=db) {
       data:{BranchId:b.Id,UnitId:b.RegionUnit,...stamp},restoreJsonTypes:true});
     writes.push({collectionPath:'staffSecurityAudit',documentId:'REGION-'+crypto.randomUUID(),exists:false,
       data:{Timestamp:now,Username:actor,Action:'UPDATE REGIONAL MANAGEMENT',Details:JSON.stringify({...summary,
-        assignment:body.assignment||null,previous:body.assignment?byId.get(body.assignment.id):null,levels:result.levels}),
+        assignment:body.assignment||null,previous:body.assignment?byId.get(body.assignment.id):null,levels:result.levels,
+        location:body.locale?{id:body.locale.id,before:directory.find(b=>b.Id===body.locale.id)?.RegionalLocale||null,
+          after:result.directory.find(b=>b.Id===body.locale.id)?.RegionalLocale||null}:null}),
         BranchId:'all',SourcePlatform:'Web'}});
     await io.commit(env,writes);
     invalidateSchoolStructureCache();
@@ -235,9 +286,10 @@ export async function regionalAction(env,user,body,io=db) {
   const filtered=units.filter(u=>owner||inScope.has(u.id));
   const query=key(body.query);
   const matches=visible.filter(b=>(!body.unit || (body.unit==='-'?!b.RegionUnit:under(b,body.unit))) &&
-    (!query||key(b.Name+' '+b.Id).includes(query)));
+    (!query||key([b.Name,b.Id,b.RegionalLocale?.timeZone,b.RegionalLocale?.currency,...(paths.get(b.RegionUnit)||[]).map(u=>u.name)].join(' ')).includes(query)));
   const offset=Number.isSafeInteger(body.offset)&&body.offset>=0?body.offset:0;
-  const page={total:matches.length,branches:matches.slice(offset,offset+40).map(b=>({id:b.Id,name:b.Name,unit:b.RegionUnit||''}))};
+  const page={total:matches.length,branches:matches.slice(offset,offset+40).map(b=>({id:b.Id,name:b.Name,unit:b.RegionUnit||'',
+    timeZone:b.RegionalLocale?.timeZone||'',currency:b.RegionalLocale?.currency||''}))};
   if(body.pageOnly)return {version,...page};
   return {owner,levels,version,units:filtered.map(u=>({...u,permissions:owner||u.manager===actor?u.permissions:[]})),
     staff:people.filter(eligible).map(s=>({id:username(s),name:s.DisplayName||username(s)})),
@@ -245,21 +297,46 @@ export async function regionalAction(env,user,body,io=db) {
     ...page};
 }
 
-export function journalComparison(rows,branches,edition) {
-  const totals=new Map(branches.map(b=>[b.Id,{branch:b.Name,postings:0,debits:0,credits:0}]));
+function comparisonLabels(branches){
+  const counts=new Map();
+  for(const b of branches)counts.set(key(b.Name),(counts.get(key(b.Name))||0)+1);
+  return new Map(branches.map(b=>[b.Id,counts.get(key(b.Name))>1?b.Name+' ['+b.Id+']':b.Name]));
+}
+
+export function journalComparison(rows,branches,edition,date) {
+  const labels=comparisonLabels(branches);
+  const totals=new Map(branches.map(b=>[b.Id,{zone:b.RegionalLocale?.timeZone,groups:new Map()}]));
+  const formats=new Map();
+  function day(value,zone){
+    const text=clean(value);
+    // Accounting dates without an explicit offset already denote a business day.
+    if(!zone || !/T.*(?:Z|[+-]\d\d:?\d\d)$/i.test(text))return text.slice(0,10);
+    if(!formats.has(zone))formats.set(zone,new Intl.DateTimeFormat('en',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}));
+    const parts=Object.fromEntries(formats.get(zone).formatToParts(new Date(text)).map(p=>[p.type,p.value]));
+    return [parts.year,parts.month,parts.day].join('-');
+  }
   for(const row of accountingJournalsForEdition(rows,edition)){
-    const entry=totals.get(key(String(row.BranchId??''))||'main');
-    if(!entry||key(row.Status)!=='posted')continue;
+    const id=key(String(row.BranchId??''))||'main';
+    const group=totals.get(id);
+    if(!group||key(row.Status)!=='posted'||(date&&day(row.Date,group.zone)!==date))continue;
+    const converted=key(row.ConversionStatus)==='converted';
+    const code=clean(converted?row.BaseCurrency:row.Currency||row.TransactionCurrency||row.BaseCurrency).toUpperCase();
+    const currency=/^[A-Z]{3}$/.test(code)?code:'Unspecified';
+    if(!group.groups.has(currency))group.groups.set(currency,{branch:labels.get(id),currency,postings:0,debits:0,credits:0});
+    const entry=group.groups.get(currency);
     const lines=typeof row.Lines==='string'?JSON.parse(row.Lines):row.Lines;
     if(!Array.isArray(lines)||!lines.length)reject('Check posted journal lines before reporting.',409);
     entry.postings++;
     for(const line of lines) {
-      entry.debits+=Math.round(Number(line.Debit||0)*100);
-      entry.credits+=Math.round(Number(line.Credit||0)*100);
+      entry.debits+=Math.round(Number(line.Debit||0)*1000);
+      entry.credits+=Math.round(Number(line.Credit||0)*1000);
     }
     if(!Number.isSafeInteger(entry.debits)||!Number.isSafeInteger(entry.credits))reject('Check invalid journal amounts before reporting.',409);
   }
-  return [...totals.values()].map(row=>({...row,debits:row.debits/100,credits:row.credits/100}));
+  return [...totals].flatMap(([id,{groups}])=>{
+    if(!groups.size)return [{branch:labels.get(id),currency:'—',postings:0,debits:0,credits:0}];
+    return [...groups.values()].map(row=>({...row,debits:row.debits/1000,credits:row.credits/1000}));
+  });
 }
 
 async function report(env,io,user,branches,people,finance,body,version){
@@ -291,19 +368,24 @@ async function report(env,io,user,branches,people,finance,body,version){
   }
   const dated={filters:[{field:'Date',op:'==',value:date}]};
   if(financial){
-    const rows=await io.query(env,'accountingJournals',{filters:[{field:'Date',op:'>=',value:date},{field:'Date',op:'<',value:new Date(Date.parse(date)+86400000).toISOString().slice(0,10)}],
-      cursorField:'Date',select:['Date','BranchId','Status','Lines'],maxRows:25000});
-    return {rows:journalComparison(rows,group,user.edition),next:0};
+    // Bound the query, including timestamps expressed on either side of
+    // the date line. The comparison itself filters by each local date.
+    const padding=group.some(b=>b.RegionalLocale?.timeZone)?2:0;
+    const boundary=n=>new Date(Date.parse(date)+n*86400000).toISOString().slice(0,10);
+    const rows=await io.query(env,'accountingJournals',{filters:[{field:'Date',op:'>=',value:boundary(-padding)},{field:'Date',op:'<',value:boundary(1+padding)}],
+      cursorField:'Date',select:['Date','BranchId','Status','Lines','BaseCurrency','Currency','TransactionCurrency','ConversionStatus'],maxRows:25000});
+    return {rows:journalComparison(rows,group,user.edition,date),next:0};
   }
+  const labels=comparisonLabels(branches);
   if(metric==='services' && user.edition!=='faith')reject('Service attendance applies to faith organisations.');
   const rows=await Promise.all(group.map(async b=>{
     if(metric==='staff'){
       const daily=await queryStaffAttendanceCollection(env,'daily',b.Id,{...dated,limit:1000});
       if(daily.length>=1000)reject('Use the full attendance report for this branch.',413);
-      return {branch:b.Name,clockedIn:daily.filter(row=>row.FirstClockIn).length};
+      return {branch:labels.get(b.Id),clockedIn:daily.filter(row=>row.FirstClockIn).length};
     }
-    if(metric==='members')return {branch:b.Name,profiles:await countCollection(env,churchCollectionPath('churchMembers',b.Id))};
-    return {branch:b.Name,checkIns:await countCollection(env,churchCollectionPath('churchAttendance',b.Id),
+    if(metric==='members')return {branch:labels.get(b.Id),profiles:await countCollection(env,churchCollectionPath('churchMembers',b.Id))};
+    return {branch:labels.get(b.Id),checkIns:await countCollection(env,churchCollectionPath('churchAttendance',b.Id),
       {filters:[{field:'OccurrenceDate',op:'==',value:date}]})};
   }));
   return {rows,next:offset+group.length<branches.length?offset+group.length:0,total:branches.length};

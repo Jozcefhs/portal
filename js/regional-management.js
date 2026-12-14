@@ -1,6 +1,25 @@
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const option=(id,name)=>'<option value="'+esc(id)+'">'+esc(name)+'</option>';
 
+const locationHeaders=['Branch code','Time zone','Local currency'];
+export function regionalTotals(rows){
+  const totals=new Map();
+  for(const row of rows){
+    if(row.currency==='Unspecified'||row.currency==='—')continue;
+    const key=row.currency||'';
+    if(!totals.has(key))totals.set(key,{branch:'Total',...(key?{currency:key}:{})});
+    const total=totals.get(key);
+    for(const [k,v] of Object.entries(row)){
+      if(typeof v==='number')total[k]=(total[k]||0)+Math.round(v*1000);
+    }
+  }
+  return [...totals.values()].map(t=>Object.fromEntries(Object.entries(t).map(([k,v])=>[k,typeof v==='number'?v/1000:v])));
+}
+
+function today(now=new Date()){
+  return new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+}
+
 export function parseRegionalCsv(text,levels){
   const lines=text.trim().split(/\r\n?|\n/).filter(l=>l.trim());
   function fields(line){
@@ -24,10 +43,16 @@ export function parseRegionalCsv(text,levels){
   if(lines.length<2||lines.length>2001)throw Error('Supply a header and 1 to 2,000 branches.');
   const header=fields(lines.shift()).map(s=>s.toLowerCase());
   const indices=['Branch name',...levels].map(s=>header.indexOf(s.toLowerCase()));
-  if(indices.includes(-1)||header.length!==indices.length)throw Error('Use the column headings from the current template.');
+  const optional=locationHeaders.map(s=>header.indexOf(s.toLowerCase()));
+  if(indices.includes(-1)||new Set(header).size!==header.length||header.length!==indices.length+optional.filter(i=>i!==-1).length)
+    throw Error('Use the column headings from the current template.');
   return lines.map((l,i)=>{
     const values=fields(l),row=indices.map(j=>values[j]);
     if(values.length!==header.length||!row[0]||!row[1]||row.some((v,j)=>j&&v&&!row[j-1]))throw Error('Check branch and parent levels on row '+(i+2)+'.');
+    if(optional.some(j=>j!==-1)){
+      const [code,timeZone,currency]=optional.map(j=>values[j]||'');
+      row.push({code,timeZone,currency});
+    }
     return row;
   });
 }
@@ -85,12 +110,26 @@ export async function openRegionalManagement(staffFetch,signal,user,onSwitch,onR
   }
   function page(part){
     const list=find('[data-list]');
-    list.innerHTML=`<div class="rg-scroll"><table><thead><tr><th>Branch</th><th>Hierarchy</th><th>Workspace</th></tr></thead>
+    list.innerHTML=`<div class="rg-scroll"><table><thead><tr><th>Branch</th><th>Hierarchy</th><th>Code and location</th><th>Workspace</th></tr></thead>
       <tbody>${part.branches.map(b=>`<tr><td><label>${data.owner?`<input type="checkbox" value="${esc(b.id)}">`:''}${esc(b.name)}</label></td><td>${esc(data.labels.get(b.unit)||'Unassigned')}</td>
-      <td><button data-switch="${esc(b.id)}">Open</button></td></tr>`).join('')}</tbody></table></div>
+      <td>${[b.id,b.timeZone,b.currency].filter(Boolean).map(esc).join('<br>')}</td>
+      <td><button data-switch="${esc(b.id)}">Open</button> ${data.owner?`<button data-location="${esc(b.id)}">Edit location</button>`:''}</td></tr>`).join('')}</tbody></table></div>
       <div class="rg-row"><button data-prev ${offset?'':'disabled'}>Previous</button><span>${part.total?offset+1:0}–${offset+part.branches.length} of ${part.total}</span>
       <button data-next ${offset+40<part.total?'':'disabled'}>Next</button>${data.owner?'<button data-all>Select page</button>':''}</div>`;
     list.querySelectorAll('[data-switch]').forEach(b=>b.onclick=()=>{close();onSwitch(b.dataset.switch);});
+    const form=find('[data-locale]');
+    if(form)form.hidden=true;
+    list.querySelectorAll('[data-location]').forEach(button=>button.onclick=()=>{
+      const b=part.branches.find(b=>b.id===button.dataset.location);
+      find('[data-confirm]').hidden=true;
+      form.hidden=false;
+      find('[data-location-name]').textContent=b.name+' ['+b.id+']';
+      find('[data-zone]').value=b.timeZone||'';
+      find('[data-currency]').value=b.currency||'';
+      find('[data-review-location]').onclick=()=>run(()=>preview({locale:{id:b.id,
+        timeZone:find('[data-zone]').value.trim(),currency:find('[data-currency]').value.trim().toUpperCase()}}));
+      find('[data-zone]').focus();
+    });
     find('[data-prev]').onclick=()=>search(offset-40);
     find('[data-next]').onclick=()=>search(offset+40);
     if(data.owner)find('[data-all]').onclick=()=>list.querySelectorAll('input').forEach(el=>el.checked=true);
@@ -109,9 +148,10 @@ export async function openRegionalManagement(staffFetch,signal,user,onSwitch,onR
     const box=find('[data-confirm]');
     const explanation=change.assignment ? 'Manager for '+data.labels.get(change.assignment.id)+' · '+(change.assignment.manager||'None')+
       ' · '+(change.assignment.permissions.join(', ')||'No extra regional permissions') :
+      change.locale ? (change.locale.timeZone||'No time zone')+' · '+(change.locale.currency||'No local currency') :
       change.levels ? change.levels.join(' → ') : change.add ? 'Create '+change.add.name : '';
     box.hidden=false;
-    box.innerHTML=`<strong>Review before saving</strong><p>${esc(explanation)}</p><p>${result.created} new branches · ${result.addedUnits} new units · ${result.changed} assigned or moved · ${result.skipped} unchanged</p>
+    box.innerHTML=`<strong>Review before saving</strong><p>${esc(explanation)}</p><p>${result.created} new branches · ${result.addedUnits} new units · ${result.changed} branches updated · ${result.skipped} unchanged</p>
     <p>${result.sample.map(esc).join('<br>')}</p>
     <p>${result.effects.map(e=>esc(e.name)+' · '+e.before+' → '+e.after+' branches ('+e.added+' gained, '+e.removed+' lost)').join('<br>')}</p>
     <button data-save>Confirm and save</button> <button data-cancel>Cancel</button>`;
@@ -121,7 +161,7 @@ export async function openRegionalManagement(staffFetch,signal,user,onSwitch,onR
       await request({...change,action:'save',version:data.version});
       box.hidden=true;await load();
       if(result.created)await onRefresh();
-      return 'Saved. '+result.created+' new branches. '+result.changed+' assignments updated.';
+      return 'Saved. '+result.created+' new branches. '+result.changed+' branches updated.';
     });
     return 'Review the changes and confirm to save.';
   }
@@ -151,7 +191,8 @@ export async function openRegionalManagement(staffFetch,signal,user,onSwitch,onR
       <label><span data-label></span><input data-name maxlength="100"></label><button data-add>Review new unit</button></div></details>
     <details><summary>Batch create and assign branches</summary>
       <p>Up to 2,000 rows per file. Start with ${esc(levels[0])} and leave unused lower levels blank. Matching names link existing branches. Transfers require a separate move.</p>
-      <a download="Regional branches.csv" href="data:text/csv;charset=utf-8,%EF%BB%BF${encodeURIComponent(['Branch name',...levels].join(',')+'\r\n')}">Download CSV template</a>
+      <p>Branch code, time zone and local currency are optional. Use unique codes for branches with the same name in different locations. Copy saved codes from the list below. For example, use ca-1, America/Toronto and CAD.</p>
+      <a download="Regional branches.csv" href="data:text/csv;charset=utf-8,%EF%BB%BF${encodeURIComponent(['Branch name',...levels,...locationHeaders].join(',')+'\r\n')}">Download CSV template</a>
       <div class="rg-row"><label>Completed CSV<input type="file" accept=".csv"></label><button data-import>Preview import</button></div></details>
     ${units.length?`<details><summary>Assign managers and permissions</summary>
       <p>Only active staff with existing limited branch access are eligible. Assignment replaces their branch list with the branches in all their units. Removing their last assignment restores their original list. Configure module access and approval limits in Staff users.</p>
@@ -162,12 +203,20 @@ export async function openRegionalManagement(staffFetch,signal,user,onSwitch,onR
       <label><input type="checkbox" value="people">Attendance and membership reports</label><button data-assign>Review manager</button></div></details>`:''}`:''}
     ${reportUnits.length?`<details><summary>Compare branches and totals</summary>
       <div class="rg-row"><label>Unit<select data-report-unit>${reportUnits.map(u=>option(u.id,labels.get(u.id))).join('')}</select></label>
-      <label>Report<select data-metric></select></label><label>Day<input type="date" value="${new Date(Date.now()+3600000).toISOString().slice(0,10)}"></label><button data-report>Compare</button></div>
+      <label>Report<select data-metric></select></label><label>Day<input type="date" value="${today()}"></label><button data-report>Compare</button></div>
+      <p>Journal timestamps use each branch’s time zone when available. Saved calendar dates stay as recorded. Totals are separate for each recorded currency. Entries without a currency appear only under their branch.</p>
       <div data-results class="rg-scroll"></div></details>`:''}
     ${sendUnits.length?`<details><summary>Post a regional notice</summary><p>Shown in Regional management to staff in the unit and its branches.</p>
     <select aria-label="Notice audience" data-audience>${sendUnits.map(u=>option(u.id,labels.get(u.id))).join('')}</select><textarea aria-label="Notice" maxlength="600"></textarea><button data-send>Post notice</button></details>`:''}
-    <div class="rg-row"><label>Find a branch<input type="search"></label><label>Unit<select data-unit>${option('','All accessible branches')+option('-','Unassigned')+choices}</select></label><button data-find>Search</button></div>
+    <div class="rg-row"><label>Find a branch<input type="search" placeholder="Name, code or location"></label><label>Unit<select data-unit>${option('','All accessible branches')+option('-','Unassigned')+choices}</select></label><button data-find>Search</button></div>
     <div data-list></div>
+    ${owner?`<fieldset data-locale hidden><legend data-location-name></legend>
+      <div class="rg-row"><label>Time zone<input data-zone list="regional-zones" placeholder="Asia/Tokyo"></label>
+      <datalist id="regional-zones">${['UTC',...(Intl.supportedValuesOf?.('timeZone')||[])].map(v=>option(v,v)).join('')}</datalist>
+      <label>Local currency<input data-currency list="regional-currencies" maxlength="3" placeholder="JPY"></label>
+      <datalist id="regional-currencies">${(Intl.supportedValuesOf?.('currency')||[]).map(v=>option(v,v)).join('')}</datalist>
+      <button data-review-location>Review location</button></div>
+      <p>Leave a field blank to clear it. These details do not change ledger amounts, exchange rates or the branch’s regional assignment.</p></fieldset>`:''}
     ${owner&&units.length?`<p>Tick branches on this page to assign or move them.</p><div class="rg-row">
       <label>Destination<select data-destination><option disabled selected value="">Choose destination</option>${choices+option('-','Unassigned')}</select></label><button data-move>Review move</button></div>`:''}
     <div data-confirm hidden></div>`;
@@ -230,15 +279,13 @@ export async function openRegionalManagement(staffFetch,signal,user,onSwitch,onR
         do{
           const part=await request({action:'report',date:find('[type=date]').value,metric:metric.value,id:target.value,offset:next,version:data.version});
           rows.push(...part.rows);next=part.next;
-          status.textContent='Compared '+rows.length+' branches…';
+          status.textContent='Compared '+new Set(rows.map(r=>r.branch)).size+' branches…';
         }while(next&&d.open);
         if(!d.open||!rows.length)return 'No branches to compare.';
         const keys=Object.keys(rows[0]);
-        const total={branch:'Total'};
-        for(const k of keys.slice(1))total[k]=rows.reduce((sum,r)=>sum+Math.round(r[k]*100),0)/100;
-        output.innerHTML='<table><thead><tr>'+keys.map(k=>'<th>'+esc(k)+'</th>').join('')+'</tr></thead><tbody>'+
-          [total,...rows].map(r=>'<tr>'+keys.map(k=>'<td>'+esc(r[k].toLocaleString('en-NG'))+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
-        return 'Compared '+rows.length+' branches.';
+        output.innerHTML='<table><thead><tr>'+keys.map(k=>'<th>'+esc(k[0].toUpperCase()+k.slice(1).replace(/[A-Z]/g,c=>' '+c.toLowerCase()))+'</th>').join('')+'</tr></thead><tbody>'+
+          [...regionalTotals(rows),...rows].map(r=>'<tr>'+keys.map(k=>'<td>'+esc(r[k].toLocaleString())+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+        return 'Compared '+new Set(rows.map(r=>r.branch)).size+' branches.';
       });
     }
   }

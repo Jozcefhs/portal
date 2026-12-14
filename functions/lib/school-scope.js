@@ -27,6 +27,14 @@ export function canonicalSchoolBranchId(value, fallback = 'main') {
   return normalized === 'main-branch' ? 'main' : normalized;
 }
 
+export function newBranchId(name) {
+  const id = canonicalSchoolBranchId(name, '');
+  if (/[a-z0-9]/.test(id) || !/[\p{L}\p{N}]/u.test(name)) return id;
+  // Stable ASCII identifier for names written entirely in other scripts.
+  // The caller still checks collisions and can request an explicit code.
+  return 'branch-' + Array.from(name.normalize('NFC')).slice(0,12).map(c=>c.codePointAt(0).toString(36)).join('-');
+}
+
 export function normalizeSchoolStructure(saved = {}) {
   const sourceBranches = Array.isArray(saved?.Branches) && saved.Branches.length
     ? saved.Branches
@@ -40,6 +48,7 @@ export function normalizeSchoolStructure(saved = {}) {
     const mode = clean(objectRow?.SchoolSectionMode || objectRow?.schoolSectionMode).toLowerCase();
     return { Id: canonicalSchoolBranchId(rawId), Name: name || rawId,
       ...(objectRow?.RegionUnit ? { RegionUnit:objectRow.RegionUnit } : {}),
+      ...(objectRow?.RegionalLocale ? { RegionalLocale:{...objectRow.RegionalLocale} } : {}),
       ...(['primary', 'secondary', 'mixed'].includes(mode) ? { SchoolSectionMode: mode } : {}) };
   }).filter(row => {
     if (!row?.Id || seenBranchIds.has(row.Id)) return false;

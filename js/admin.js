@@ -2180,8 +2180,16 @@ function renderStaffBranchSelector(user = currentUser || {}) {
     branchSelector.replaceChildren();
     return;
   }
+  const labelCounts = new Map();
+  for (const {name} of options) {
+    const key = clean(name).toLowerCase();
+    labelCounts.set(key,(labelCounts.get(key)||0)+1);
+  }
   branchSelector.innerHTML = options
-    .map((branch) => `<option value="${escapeHtml(branch.id)}">${escapeHtml(branch.name)}</option>`)
+    .map((branch) => {
+      const label = labelCounts.get(clean(branch.name).toLowerCase()) > 1 ? branch.name + ' [' + branch.id + ']' : branch.name;
+      return `<option value="${escapeHtml(branch.id)}">${escapeHtml(label)}</option>`;
+    })
     .join('');
   const selectedOption = options.find((branch) => branch.id.toLowerCase() === clean(selectedBranchId).toLowerCase());
   const userOption = options.find((branch) => branch.id.toLowerCase() === clean(user.activeBranchId).toLowerCase());
@@ -26477,7 +26485,7 @@ async function openSchoolStructureSettings() {
 document.getElementById('regionalManagement').addEventListener('click', async () => {
   const signal=staffSessionAbortController.signal;
   try {
-    const {openRegionalManagement}=await import('./regional-management.js?v=20261214-regions');
+    const {openRegionalManagement}=await import('./regional-management.js?v=20261214-worldwide');
     if(!signal.aborted) await openRegionalManagement(staffFetch,signal,currentUser,switchStaffBranch,()=>loadDashboard({mode:'shell'}));
   } catch(error){
     if(!signal.aborted) void window.DynamaxDialogs.alert({title:'Regional management',message:error.message,tone:'danger'});

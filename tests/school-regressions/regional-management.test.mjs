@@ -110,7 +110,7 @@ test('manager levels resolve against the branch path in all four approval workfl
 test('journal comparison excludes other regions and drafts and keeps both sides of each posting',()=>{
   const posted={BranchId:'west',Status:'Posted',Lines:[{Debit:1.25},{Credit:1.25}]};
   assert.deepEqual(journalComparison([posted,{...posted,Status:'Draft'},{...posted,BranchId:'north'}],
-    [{Id:'west',Name:'West'}],'faith'),[{branch:'West',postings:1,debits:1.25,credits:1.25}]);
+    [{Id:'west',Name:'West'}],'faith'),[{branch:'West',currency:'Unspecified',postings:1,debits:1.25,credits:1.25}]);
 });
 
 test('an administrator cannot grant a whole-organisation or unrelated account regional rights, and notices follow branches',async()=>{
@@ -153,12 +153,16 @@ test('faith administrator opens the regional dialog, previews a unit, confirms o
     writeFileSync(file,`<!doctype html><body><output></output><script>
     ${editor}
     (async()=>{
-      let units=[],saves=0;
+      let units=[],saves=0,location={};
       const fetcher=async(url,init)=>{
         const b=JSON.parse(init.body);
-        if(b.action==='save'){saves++;units=[{id:'r1',name:b.add.name,parent:'',manager:'',permissions:[]}];}
+        if(b.action==='save'){
+          saves++;
+          if(b.add)units=[{id:'r1',name:b.add.name,parent:'',manager:'',permissions:[]}];
+          if(b.locale)location=b.locale;
+        }
         return {ok:true,json:async()=>({ok:true,version:'1',owner:true,levels:['Region','Area'],units,staff:[],managed:[],notices:[],
-          created:0,addedUnits:1,changed:0,skipped:0,sample:[],effects:[],total:1,branches:[{id:'west',name:'West',unit:'r1'}]})};
+          created:0,addedUnits:1,changed:0,skipped:0,sample:[],effects:[],total:1,branches:[{id:'west',name:'West',unit:'r1',...location}]})};
       };
       const open=()=>openRegionalManagement(fetcher,new AbortController().signal,{edition:'faith'},()=>{},()=>{});
       const find=s=>document.querySelector('dialog[open] '+s),wait=()=>new Promise(r=>setTimeout(r,20));
@@ -166,7 +170,15 @@ test('faith administrator opens the regional dialog, previews a unit, confirms o
       if(saves||find('[data-confirm]').hidden)throw Error('Missing review');
       find('[data-save]').click();await wait();find('[data-close]').click();await wait();
       await open();if(!find('[type=search]'))throw Error('reopen '+find('footer')?.textContent);find('[type=search]').value='west';find('[data-find]').click();await wait();
-      document.querySelector('output').textContent=[saves,find('[data-list] tbody').textContent].join(' ');
+      const before=[saves,find('[data-list] tbody').textContent].join(' ');
+      if(!decodeURIComponent(find('a[download]').href).includes('Branch name,Region,Area,Branch code,Time zone,Local currency'))throw Error('Wrong template');
+      find('[data-location]').click();
+      find('[data-zone]').value='Asia/Tokyo';find('[data-currency]').value='jpy';
+      find('[data-review-location]').click();await wait();
+      if(saves!==1||find('[data-confirm]').hidden||!find('[data-confirm]').textContent.includes('Asia/Tokyo'))throw Error('Missing location review');
+      find('[data-save]').click();await wait();find('[data-close]').click();await wait();
+      await open();find('[data-location]').click();
+      document.querySelector('output').textContent=[before,saves,find('[data-zone]').value,find('[data-currency]').value].join(' ');
     })().catch(e=>document.querySelector('output').textContent=e.message);
     </script>`);
     const chrome=process.env.CHROME_BIN || (process.platform==='win32'
@@ -176,6 +188,6 @@ test('faith administrator opens the regional dialog, previews a unit, confirms o
     const html=execFileSync(chrome,['--headless','--disable-gpu','--no-first-run','--disable-background-networking',
       '--user-data-dir='+join(folder,'profile'),'--virtual-time-budget=1500','--dump-dom',pathToFileURL(file).href],
       {encoding:'utf8',windowsHide:true,timeout:45000,stdio:['ignore','pipe','pipe']});
-    assert.match(html.match(/<output>([^<]*)<\/output>/)?.[1]||'',/^1 WestNorth/);
+    assert.match(html.match(/<output>([^<]*)<\/output>/)?.[1]||'',/^1 WestNorth.* 2 Asia\/Tokyo JPY$/s);
   } finally {rmSync(folder,{recursive:true,force:true,maxRetries:5,retryDelay:150});}
 });

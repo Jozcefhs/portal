@@ -24,7 +24,7 @@ import { runSchoolFeeCreditSchedule } from '../lib/school-fee-credit-scheduler.j
 import { financeMoney, financeDate, financeData, financeWrite, financeFailure, financeOperationId, journalFinancialSignature, assertFinanceRoleLimit } from '../lib/accounting-mutation-guards.js';
 import { accountingSettingPath, accountingSettingRows, getAccountingChartRows, invalidateAccountingChartRows, primeAccountingChartRows } from '../lib/accounting-reference-cache.js';
 import { continueRevenueSync, revenueSyncWrite, revenueSyncReader } from '../lib/accounting-revenue-sync.js';
-import { mergeSchoolBranchMetadata, saveBranchSchoolSection } from '../lib/branch-school-presentation.js';
+import { desktopBranchRows, mergeDesktopBranches, saveBranchSchoolSection } from '../lib/branch-school-presentation.js';
 import { canonicalSchoolBranchId, deleteSchoolDocument, getSchoolDocumentById, getSchoolDocumentsById, getSchoolStructure, invalidateSchoolStructureCache, listSchoolCollection, normalizeSchoolStructure, querySchoolCollection, safeScopeId, scopedCollectionPath, schoolCollectionPaths, schoolSectionFor, upsertSchoolDocument } from '../lib/school-scope.js';
 import { canonicalConfiguredClass, canonicalConfiguredClassRule, classNamesMatch } from '../lib/class-names.js';
 import { STUDENT_STATUSES } from '../lib/student-academic-status.js';
@@ -3131,10 +3131,10 @@ async function saveSchoolProfile(env, body, deploymentIdentity) {
     organizationProfile: existingOrganization,
     legacyProfile: existingProfile
   });
-  const branchValues = mergeSchoolBranchMetadata(
+  const branchValues = mergeDesktopBranches(
     Array.isArray(body.SchoolBranches) ? body.SchoolBranches
       : body.SchoolBranches || body.schoolBranches ? clean(body.SchoolBranches || body.schoolBranches).split(',') : null,
-    storedStructure?.Branches || []
+    storedStructure?.Branches || [], body.ActiveBranchId || body.activeBranchId || storedStructure?.ActiveBranchId || 'main'
   );
   const sections = [];
   if (yesNo(body.EnablePrimarySection ?? body.enablePrimarySection ?? 'YES') === 'YES') sections.push('primary');
@@ -3295,7 +3295,7 @@ function normalizedOrganisationStructure(body = {}, existing = {}) {
     ? existing.Sections
     : ['primary', 'secondary'];
   return normalizeSchoolStructure({
-    Branches: mergeSchoolBranchMetadata(rawBranches, existing.Branches || []),
+    Branches: mergeDesktopBranches(rawBranches, existing.Branches || [], body.ActiveBranchId || body.activeBranchId || existing.ActiveBranchId || 'main'),
     ActiveBranchId: body.ActiveBranchId || body.activeBranchId || existing.ActiveBranchId || 'main',
     Sections: savedSections
   });
@@ -3311,7 +3311,7 @@ async function saveOrganisationStructure(env, body, deploymentIdentity = null) {
       throw Object.assign(new Error('Only an organisation-wide Super Administrator can change branch terminology.'), { status: 403 });
     }
     const structure = await saveBranchSchoolSection(env, body.BranchSchoolSectionUpdate, actor.Username || actor.username);
-    return { ok: true, message: 'Branch school terminology saved. Records and access permissions are unchanged.', structure };
+    return { ok: true, message: 'Branch school terminology saved. Records and access permissions are unchanged.', structure: { ...structure, Branches:desktopBranchRows(structure.Branches) } };
   }
   const existing = await getDocument(env, 'settings', 'schoolStructure') || {};
   const structure = normalizedOrganisationStructure(body, existing);
@@ -3326,7 +3326,7 @@ async function saveOrganisationStructure(env, body, deploymentIdentity = null) {
   return {
     ok: true,
     message: `${structure.Branches.length} organisation branch${structure.Branches.length === 1 ? '' : 'es'} saved and shared with the web companion.`,
-    structure
+    structure: { ...structure, Branches:desktopBranchRows(structure.Branches) }
   };
 }
 
@@ -3334,7 +3334,7 @@ async function getSchoolProfile(env, options = {}) {
   let [profile, branding, storedStructure, documentSettings, organizationProfile, savedPublicContent, brevoSettings] = await Promise.all([
     getDocument(env, 'settings', 'schoolProfile').catch(() => null),
     getWebBranding(env).catch(() => null),
-    getDocument(env, 'settings', 'schoolStructure').catch(() => null),
+    getDocument(env, 'settings', 'schoolStructure'),
     getDocument(env, 'settings', 'admissionDocuments').catch(() => null),
     getDocument(env, 'settings', 'organisationProfile').catch(() => null),
     getDocument(env, 'settings', PUBLIC_PORTAL_CONTENT_DOCUMENT).catch(() => null),
@@ -3363,6 +3363,7 @@ async function getSchoolProfile(env, options = {}) {
     : emailProvider === 'brevo'
       ? Boolean(clean(emailEnv.BREVO_API_KEY) || (scopedEmail.mode === 'inherit' && clean(brevoSettings?.BrevoApiKey)))
       : false;
+  const desktopBranches = desktopBranchRows(structure.Branches);
   const baseProfile = { ...(profile || {
       SchoolName: 'Dynamax',
       SchoolCode: normalizeSchoolCode(env.SCHOOL_CODE),
@@ -3438,7 +3439,7 @@ async function getSchoolProfile(env, options = {}) {
       DataRetentionEndsAt: organization.DataRetentionEndsAt,
       SubscriptionReadOnly: organization.SubscriptionReadOnly,
       UserLimit: Math.max(1, Number(organizationProfile?.UserLimit || profile?.UserLimit || 5) || 5),
-      SchoolBranches: (structure.Branches || []).map((row) => clean(typeof row === 'string' ? row : row.Name || row.Id)).filter(Boolean).join(', '),
+      SchoolBranches: desktopBranches.map(row=>row.Name).join(', '),
       ActiveBranchId: clean(structure.ActiveBranchId || 'main'),
       EnablePrimarySection: (structure.Sections || []).includes('primary') ? 'YES' : 'NO',
       EnableSecondarySection: (structure.Sections || []).includes('secondary') ? 'YES' : 'NO',
@@ -3448,7 +3449,7 @@ async function getSchoolProfile(env, options = {}) {
       EnableMedicalReport: enabledDocuments.MedicalReport === false ? 'NO' : 'YES',
       EnableTransferCertificateDoc: enabledDocuments.TransferCertificateDoc === false ? 'NO' : 'YES',
       EnableAcceptanceForm: enabledDocuments.AcceptanceForm === false ? 'NO' : 'YES',
-      AvailableBranches: (structure.Branches || []).map((row) => ({ ...row, Id: clean(row.Id), Name: clean(row.Name || row.Id) })),
+      AvailableBranches: desktopBranches,
       WebLogoConfigured: Boolean(branding && clean(branding.WebLogoDataUrl)), WebLogoUrl: branding && clean(branding.WebLogoDataUrl) ? '/api/web-logo' : '' };
   const scopedProfile = await effectiveBranchProfile(env, baseProfile, options.branchId || options.BranchId);
   if (!options.includeTutorials) return { ok: true, profile: scopedProfile };
@@ -11868,6 +11869,7 @@ async function deleteStaffUserFromDesktop(env, body) {
   if (!existing) { const err = new Error('Staff account was not found.'); err.status = 404; throw err; }
   const deviceBranchId = clean(body.DeviceBranchId);
   assertStaffScopeManageable(desktopStaffAssignmentActor(body), existing);
+  if (existing.RegionalManager) throw Object.assign(new Error('Remove the regional manager assignment before deleting this account.'), {status:409});
   if (sameText(username, body.UserUsername || body.RecordedBy)) { const err = new Error('You cannot delete the account currently signed in.'); err.status = 409; throw err; }
   if (clean(existing.Role) === 'Super Admin' && staffUserIsActive(existing) && activeStaffSuperAdmins(users, username).length === 0) {
     const err = new Error('At least one active Super Admin must remain.'); err.status = 409; throw err;

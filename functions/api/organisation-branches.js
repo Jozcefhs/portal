@@ -1,6 +1,6 @@
 import { batchCommitLiteralDocuments, getDocument } from '../lib/firestore.js';
 import { requireStaffSession } from '../lib/staff-auth.js';
-import { canonicalSchoolBranchId, invalidateSchoolStructureCache, normalizeSchoolStructure } from '../lib/school-scope.js';
+import { newBranchId, invalidateSchoolStructureCache, normalizeSchoolStructure } from '../lib/school-scope.js';
 import { configuredStaffBranches } from '../lib/staff-branch-context.js';
 import { readJsonBody } from '../lib/request-security.js';
 
@@ -22,7 +22,7 @@ function planBranches(branches, names) {
   const seen = new Set();
   return names.map(input => {
     const name = cleanName(input);
-    const id = canonicalSchoolBranchId(name, '');
+    const id = newBranchId(name);
     const key = name.toLowerCase();
     if (!name || name.length > 160 || !id || !/[a-z0-9]/.test(id) || id === 'all' || /^__.*__$/.test(id) || /[\u0000-\u001f\u007f]/u.test(name)) {
       return { name, state:'invalid', issue:'Use up to 160 characters with a letter or number. Reserved names are unavailable.' };
