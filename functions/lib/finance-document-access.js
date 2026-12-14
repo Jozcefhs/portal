@@ -69,7 +69,9 @@ export function staffCanAccessFinanceDocument(user = {}, record = {}) {
   // Match finance-workflow scopedRows: viewing never depends on edit rights or status.
   if (['super admin', 'director', 'admin', 'management', 'accounts officer'].includes(lower(user.assignedRole || user.role))) return true;
   return lower(userDepartment(user)) === lower(record.Department)
-    || Boolean(record.ExpenseNo && hasPrincipalApprovalGrant(user));
+    || Boolean(record.ExpenseNo && hasPrincipalApprovalGrant(user))
+    || Boolean(record.ExpenseNo && record.ApprovalFlow?.Version === 2 && user.allowedSections?.includes('financeRequests')
+      && record.ApprovalFlow.Levels.some(l=>l.officers.includes(lower(user.username))));
 }
 
 export function storedFinanceDocumentUrl(record = {}, definition = null, lineIndex = '') {

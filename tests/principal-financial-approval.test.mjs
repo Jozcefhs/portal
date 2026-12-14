@@ -37,6 +37,23 @@ function fixture(initial=request) {
     advance:(user=principal,body={})=>api.advanceRequisition({},user,{recordId:'REQ-1',decision:'Approved',...body},{})};
 }
 
+test('staff custom levels require the current version, a different signer and an in-limit amount',async()=>{
+  const row={...request,Status:'Submitted',RequestedByUsername:'requester',ApprovalFlow:{Version:2,Name:'Supplies',
+    Levels:[{number:10,name:'Check',mode:'any',officers:['principal','requester']},{number:20,name:'Release',mode:'any',officers:['director']}]}};
+  const f=fixture(row), body={recordVersion:'r1',decision:'Submitted'};
+  await assert.rejects(f.advance(principal,{...body,recordVersion:'old'}),e=>e.status===409);
+  await assert.rejects(f.advance({...principal,username:'requester'},body),e=>e.status===403);
+  await assert.rejects(f.advance({...principal,approvalMaxAmount:399},body),e=>e.status===403);
+  await f.advance(principal,body);
+  assert.equal(f.row().ApprovalDecisions[0].Level,10);
+  assert.equal(f.row().RejectedAt,undefined);
+  assert.equal(f.row().Status,'Submitted');
+  const final=fixture({...f.row(),__updateTime:'r2'});
+  await final.advance({...principal,username:'director',role:'Director'},{recordVersion:'r2'});
+  assert.equal(final.row().Status,'Approved');
+  assert.equal(final.row().ApprovalDecisions.length,2);
+});
+
 test('principal grant permits only final-stage decisions within every account and amount limit',()=>{
   assert.equal(workflow.requisitionCapabilities(principal).canApproveRequisitions,true);
   assert.equal(workflow.requisitionCapabilities(principal).canPostRequisitions,false);

@@ -317,13 +317,13 @@
     }
     function requestCard(r) {
       const c = data.capabilities, stage = r.PendingApproval;
-      const next = stage && ((stage.nextStatus === 'Approved' && c.approveFinalStage) || ({ accounts: c.confirm, 'admin-review': c.review, director: c.approve })[stage.stage]) && stage.nextStatus;
+      const next = stage?.custom ? stage.canAct && stage.nextStatus : stage && ((stage.nextStatus === 'Approved' && c.approveFinalStage) || ({ accounts: c.confirm, 'admin-review': c.review, director: c.approve })[stage.stage]) && stage.nextStatus;
       return `<article class="vendor-card"><h3>${esc(r.VendorName)}</h3><span class="vendor-badge">${esc(r.Status)} · ${esc(r.PaymentStatus)}</span><small>${esc(r.SettlementId)} · revision ${r.Revision}</small>
         <p>${money(r.Amount)} requested · ${money(r.Paid)} paid<br>${esc(r.From)} — ${esc(r.To)}</p><div class="vendor-actions">
         <button data-request="${esc(r.SettlementId)}" data-action="print">Full list preview / print</button>
         <button data-request="${esc(r.SettlementId)}" data-action="print-summary">Summary preview / print</button>
         ${stage ? `<small>Next: ${esc(stage.role)} — ${esc(stage.verb)}</small>` : ''}
-        ${next ? `<button data-request="${esc(r.SettlementId)}" data-action="${next}">${esc(next)}</button><button data-request="${esc(r.SettlementId)}" data-action="Rejected">Reject</button>` : ''}
+        ${next ? `<button data-request="${esc(r.SettlementId)}" data-action="${esc(next)}">${esc(stage.custom ? "Approve level " + stage.level : next)}</button><button data-request="${esc(r.SettlementId)}" data-action="Rejected">Reject</button>` : ''}
         ${c.pay && r.Status === 'Approved' && r.Unpaid > 0 ? `<button data-request="${esc(r.SettlementId)}" data-action="pay">Record payment</button>` : ''}
         ${!c.approvalOnly && r.PaymentStatus !== 'Paid' && !['Cancelled','Rejected'].includes(r.Status) && (c.manage || c.vendor || r.Status === 'Submitted') ? `<button data-request="${esc(r.SettlementId)}" data-action="Cancelled">Withdraw unpaid claim</button>` : ''}
         ${!c.approvalOnly && ['Cancelled','Rejected'].includes(r.Status) && !r.ReplacedBy ? `<button data-request="${esc(r.SettlementId)}" data-action="revise">Revise & resubmit</button>` : ''}</div></article>`;
@@ -534,7 +534,7 @@
         if (action === 'print' || action === 'print-summary') return printRequest(r, action === 'print-summary');
         if (action === 'revise') { selected = r.VendorId; return requestForm(r); }
         const payment = action === 'pay';
-        showDialog(payment ? 'Record vendor payment' : action, payment ? `<p class="vendor-full">${esc(r.BankName)} · ${esc(r.BankAccountName)} · ${esc(r.BankAccountNumber || r.BankAccountMasked)}. Maximum unpaid ${money(r.Unpaid)}. Record an already-made payment; this does not send money.</p>${paymentFields(r.Unpaid)}${auth()}` : `${notes()}${action === 'Cancelled' && ['Submitted','Rejected'].includes(r.Status) ? '' : auth()}`,
+        showDialog(payment ? 'Record vendor payment' : r.PendingApproval?.custom && action !== 'Rejected' && action !== 'Cancelled' ? 'Approve level ' + r.PendingApproval.level : action, payment ? `<p class="vendor-full">${esc(r.BankName)} · ${esc(r.BankAccountName)} · ${esc(r.BankAccountNumber || r.BankAccountMasked)}. Maximum unpaid ${money(r.Unpaid)}. Record an already-made payment; this does not send money.</p>${paymentFields(r.Unpaid)}${auth()}` : `${notes()}${action === 'Cancelled' && ['Submitted','Rejected'].includes(r.Status) ? '' : auth()}`,
           payment ? 'pay' : 'decision', body => ({ ...body, SettlementId:r.SettlementId, VendorId:r.VendorId, RecordVersion:r.RecordVersion, ...(payment ? {} : { Status:action }) }));
       });
       root.querySelector('[data-opening]')?.addEventListener('click', () => selected ? historicalForm() : status('Select a vendor first.',true));

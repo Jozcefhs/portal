@@ -55,6 +55,17 @@ function approvalHarness(initial) {
   };
 }
 
+test('named officer sees a numbered approval action and an unassigned administrator does not', () => {
+  const row={ExpenseNo:'REQ',Status:'Submitted',__updateTime:'v3',ApprovalFlow:{Version:2},
+    PendingApproval:{custom:true,level:7,role:'Level 7 · Review',verb:'approve',nextStatus:'Submitted',canAct:true}};
+  const html=render(row,'requisition',access('Teacher'));
+  assert.match(html,/Approve level 7/);
+  assert.match(html,/data-decision="Submitted"/);
+  assert.match(html,/data-decision="Rejected".*data-record-version="v3"/);
+  row.PendingApproval.canAct=false;
+  assert.doesNotMatch(render(row,'requisition',access('Super Admin')),/data-decision=/);
+});
+
 test('Director sees why approval is unavailable at Accounts Confirmed, while Admin sees Review', () => {
   const record = { ExpenseNo: 'REQ-1', Status: 'Accounts Confirmed', ResubmittedAt: timestamp, RevisionNumber: 2 };
   for (const role of ['Director', 'Super Admin']) {

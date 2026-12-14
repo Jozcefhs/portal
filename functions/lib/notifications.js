@@ -794,6 +794,7 @@ function requisitionEventRecipients(requisition, event, settings) {
   }
   if (requisition.ApprovalFlow && ['Submitted', 'Confirmed', 'Reviewed', 'Authorized', 'Approved'].includes(event)) {
     const next = requisitionPendingTransition(requisition);
+    if (next?.custom) return { roles:[], usernames:next.officers };
     return { roles: next ? next.roles || [next.role] : [], usernames: [] };
   }
   if (event === 'Submitted') return { roles: ['Accounts Officer'], usernames: [] };

@@ -26,7 +26,7 @@ const walletSource = backendSource.slice(backendSource.indexOf('export async fun
 import { handleProductImport } from '../functions/lib/vendor-product-import.js';
 import { handleCardRefundBatch, CARD_REFUND_CAMPAIGN } from '../functions/lib/card-refund-batch.js';
 import * as productManagement from '../functions/lib/vendor-product-management.js';
-import { assertRequisitionTransition, withApprovalRoute, requisitionPendingTransition, approvalFlowLabel, requisitionCapabilities, hasPrincipalApprovalGrant } from '../functions/lib/requisition-workflow.js';
+import { checkRouteAmount, approvalDecisionFields, assertRequisitionTransition, withApprovalRoute, requisitionPendingTransition, approvalFlowLabel, requisitionCapabilities, hasPrincipalApprovalGrant } from '../functions/lib/requisition-workflow.js';
 import { assertFinanceRoleLimit } from '../functions/lib/accounting-mutation-guards.js';
 import { vendorRequestPrintReport } from '../functions/lib/vendor-request-print.js';
 import { validateRequisitionPosting } from '../functions/lib/requisition-posting.js';
@@ -193,8 +193,8 @@ function fixture(initial = [], options = {}) {
     readVendorRequests: (env,scope,ids,period) => readVendorRequests(env,scope,ids,period,readDeps),
     readVendorInventory: (env,c,branch,ids) => readVendorInventory(env,c,branch,ids,readDeps),
     organisationSalesEnabled, ...productManagement, handleProductImport, handleCardRefundBatch, commitWithReadChecks:commit, crypto:webcrypto, Intl, Date, TextEncoder, console, assertRequisitionTransition, validateRequisitionPosting, accountingChartChoicesForEdition,
-    withApprovalRoute, requisitionPendingTransition, approvalFlowLabel, vendorRequestPrintReport, requisitionCapabilities, hasPrincipalApprovalGrant, assertFinanceRoleLimit,
-    approvalSnapshot: async () => ({ Version: 1, Kind: 'vendor', Stages: [...(options.approvalStages || ['accounts', 'admin-review', 'director'])] }),
+    approvalDecisionFields, checkRouteAmount, withApprovalRoute, requisitionPendingTransition, approvalFlowLabel, vendorRequestPrintReport, requisitionCapabilities, hasPrincipalApprovalGrant, assertFinanceRoleLimit,
+    approvalSnapshot: async () => options.route || ({ Version: 1, Kind: 'vendor', Stages: [...(options.approvalStages || ['accounts', 'admin-review', 'director'])] }),
     staffAccessFor:async (_env, actor) => { accessReads.push(actor); return { featureFlags }; },
     getDocument:async (_env,c,id) => structuredClone(get(c,id) || null), listCollection:async (_env,c) => c === 'accountingPeriods' ? list(c) : list(c),
     getDocuments:async (_env,c,ids) => { batchReads.push({collection:c,ids:[...ids]}); return ids.map(id => structuredClone(get(c,id) || null)); },
@@ -228,6 +228,26 @@ const pay = async (amount,id = 'pay1') => { const r = get('vendorSettlementReque
     setFeatureFlags: flags => { featureFlags = flags; },
     setChart: rows => { currentChart = rows; }, conflict:() => { forcedConflict = true; } };
 }
+
+test('custom vendor route signs two levels before a separate Accounts payment',async()=>{
+  const f=fixture([],{route:{Version:2,Scope:'main',Name:'Stock',Levels:[
+    {number:1,name:'Check',mode:'any',officers:['admin']},
+    {number:5,name:'Sign',mode:'any',officers:['director']}
+  ]}});
+  await f.sale(); await f.request();
+  const row=()=>f.get('vendorSettlementRequests','VREQ-claim1');
+  await assert.rejects(f.decision('Approved','Director'),e=>e.status===403);
+  await f.decision('Submitted','Admin');
+  assert.equal(row().Status,'Submitted');
+  assert.equal(row().ApprovalDecisions[0].Username,'admin');
+  assert.equal((await f.run('bootstrap',{}, {...user,username:'director',role:'Director'})).requests[0].PendingApproval.canAct,true);
+  await assert.rejects(f.pay(100),e=>e.status===409);
+  await f.decision('Approved','Director');
+  assert.equal(row().PaidCents,0);
+  assert.equal(row().PaymentStatus,'Awaiting payment');
+  await f.pay(100);
+  assert.equal(row().PaymentStatus,'Paid');
+});
 
 test('active bulk refund hold blocks other refunds, new vendor requests and payment recording', async () => {
   const f = fixture(); await f.sale(); await f.request(); await f.approve();

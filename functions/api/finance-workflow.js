@@ -20,7 +20,7 @@ import { approvalSnapshot, canManageApprovalSettings } from '../lib/approval-set
 import {
   REQUISITION_STATUS,
   assertRequisitionTransition,
-  requisitionCapabilities, withApprovalRoute, approvalFlowLabel, requisitionPendingTransition, hasPrincipalApprovalGrant
+  approvalDecisionFields, checkRouteAmount, requisitionCapabilities, withApprovalRoute, approvalFlowLabel, requisitionPendingTransition, hasPrincipalApprovalGrant
 } from '../lib/requisition-workflow.js';
 import {
   IMPREST_ADVANCE_ACCOUNT,
@@ -171,6 +171,7 @@ export function buildRequisitionResubmission(existing = {}, body = {}, user = {}
     throw err;
   }
 
+  checkRouteAmount(existing.ApprovalFlow, value);
   const priorRevision = requisitionRevisionNumber(existing);
   const nextRevision = priorRevision + 1;
   const priorSnapshot = removeFirestoreMetadata({ ...existing });
@@ -194,6 +195,7 @@ export function buildRequisitionResubmission(existing = {}, body = {}, user = {}
     Notes: clean(body.notes ?? body.Notes),
     Status: 'Submitted',
     RevisionNumber: nextRevision,
+    ...(existing.ApprovalFlow?.Version === 2 ? { ApprovalDecisions:[] } : {}),
     OriginalRequestedAt: clean(existing.OriginalRequestedAt || existing.RequestedAt || existing.CreatedAt),
     PreviousStatus: clean(existing.Status || 'Submitted'),
     LastRevisionId: revisionId,
@@ -313,7 +315,7 @@ function userDepartment(user) {
 function capabilities(user) {
   return {
     canSubmit: Boolean(userDepartment(user)),
-    canConfigureApprovals: canManageApprovalSettings(user),
+    canConfigureApprovals: canManageApprovalSettings(user, true),
     canApprove: modulePermissionRole(user, 'financeRequests') === 'Super Admin' || Boolean(user.approvalEnabled),
     canAdminOverride: modulePermissionRole(user, 'financeRequests') === 'Super Admin',
     canEditRequisitions: canEditRequisitions(user),
@@ -361,7 +363,9 @@ function scopedRows(rows, user, access) {
   if (access.canViewAll) return schoolRows;
   const department = userDepartment(user);
   return schoolRows.filter((row) => same(row.Department, department)
-    || (row.ExpenseNo && hasPrincipalApprovalGrant(user)));
+    || (row.ExpenseNo && hasPrincipalApprovalGrant(user))
+    || (row.ExpenseNo && row.ApprovalFlow?.Version === 2 && user.allowedSections?.includes('financeRequests')
+      && row.ApprovalFlow.Levels.some(l=>l.officers.includes(lower(user.username)))));
 }
 
 function auditWrite(user, action, recordType, recordId, details = '', timestamp = nowIso(), scope = {}) {
@@ -422,7 +426,7 @@ async function listWorkflow(env, user, body = {}) {
     department: userDepartment(user),
     capabilities: access,
     approvalProfile: approvalProfileSummary,
-    requisitions: publicRows(sortRecent(scopedRows(requests, user, access))).map(withApprovalRoute),
+    requisitions: publicRows(sortRecent(scopedRows(requests, user, access))).map(row=>withApprovalRoute(row,user)),
     bills: publicRows(sortRecent(scopedRows(bills, user, access))),
     imprests: scopedImprests,
     imprestSummary: imprestReportSummary(scopedImprests)
@@ -453,7 +457,7 @@ async function submitRequisition(env, user, body) {
   const payload = {
     ExpenseNo: expenseNo,
     Date: requiredDate,
-    ApprovalFlow: await approvalSnapshot(env, 'staff'),
+    ApprovalFlow: await approvalSnapshot(env, 'staff', user.branchId || 'main', value, user.username),
     Vendor: clean(body.vendor || body.Vendor),
     Description: description,
     Amount: value,
@@ -508,7 +512,7 @@ async function submitMaterialRequisition(env, user, body) {
   const payload = {
     ExpenseNo: expenseNo,
     RequisitionType: 'Material',
-    ApprovalFlow: await approvalSnapshot(env, 'staff'),
+    ApprovalFlow: await approvalSnapshot(env, 'staff', user.branchId || 'main', value, user.username),
     Date: requiredDate,
     Vendor: clean(body.vendor || body.Vendor),
     Description: description,
@@ -724,8 +728,11 @@ async function advanceRequisition(env, user, body, request) {
   }
 
   const requestedStatus = requestedRequisitionStatus(body.decision || body.status);
+  if (existing.ApprovalFlow?.Version === 2 && (!body.recordVersion || body.recordVersion !== existing.__updateTime)) {
+    throw Object.assign(new Error('The request has changed. Refresh it to check the current approval level.'), {status:409});
+  }
   const transition = assertRequisitionTransition(existing, user, requestedStatus);
-  if (hasPrincipalApprovalGrant(user)) {
+  if (transition.custom || hasPrincipalApprovalGrant(user)) {
     assertFinanceRoleLimit(await accountingSettingRows(env, 'accountingApprovalLimits', existing.BranchId || 'main'), modulePermissionRole(user, 'financeRequests'), 'Expense', amount(existing.Amount));
   }
   if (transition.event === 'Posted') {
@@ -757,6 +764,7 @@ async function advanceRequisition(env, user, body, request) {
   const common = {
     ...existing,
     Status: transition.nextStatus,
+    ...(transition.custom ? approvalDecisionFields(existing,transition,user,timestamp,authorizationMethod,notes,Boolean(endorsement)) : {}),
     ReviewNotes: notes,
     UpdatedAt: timestamp,
     UpdatedBy: actor(user)
@@ -805,7 +813,7 @@ async function advanceRequisition(env, user, body, request) {
       RejectedByUsername: '',
       RejectedStage: ''
     };
-  } else if (transition.event === 'Approved') {
+  } else if (transition.event === 'Approved' || (transition.custom && transition.event === 'Reviewed')) {
     stageFields = {};
   } else {
     stageFields = {
@@ -1492,9 +1500,11 @@ async function documentRecord(env, user, body) {
   ]);
   return {
     ok: true,
-    record: publicRows([{ ...(isBill ? existing : withApprovalRoute(existing)), ...(!isBill ? { EditHistory: await resolvedRequisitionEditHistory(existing,
+    record: publicRows([{ ...(isBill ? existing : withApprovalRoute(existing,user)), ...(!isBill ? { EditHistory: await resolvedRequisitionEditHistory(existing,
       revision => getDocument(env, 'accountingExpenseRevisions', safeId(`${existing.ExpenseNo}-REV-${String(revision).padStart(3, '0')}`))) } : {}) }])[0],
     endorsements: {
+      ...Object.fromEntries(await Promise.all((existing.ApprovalDecisions || []).filter(v=>v.Signed)
+        .map(async v=>[v.Stage,await getDocument(env,'financeDocumentEndorsements',endorsementId(id,v.Stage))]))),
       approval: approvalEndorsement || null,
       admin: adminEndorsement || null,
       accounts: accountsEndorsement || null,

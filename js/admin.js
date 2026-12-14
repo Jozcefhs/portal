@@ -22644,7 +22644,7 @@ function renderSection(active) {
       const result = await response.json();
       if (!response.ok || !result.ok) throw new Error(result.message || 'Vendor request failed.');
       return result;
-    }, { configureApprovals: modulePermissionRole(currentUser, 'financeRequests') === 'Super Admin' ? configureRequisitionApprovals : null });
+    }, { configureApprovals: ['financeRequests','vendorSettlements'].some(k=>modulePermissionRole(currentUser,k)==='Super Admin') ? configureRequisitionApprovals : null });
   } else if (active === 'academics') {
     panelEl.innerHTML = '<p class="muted">Loading Academic Management...</p>';
     loadAcademicManagement();
@@ -23155,6 +23155,7 @@ function openFinanceDecision(button) {
               : requisitionAdvance
                 ? 'Approve Requisition — final enabled stage'
                 : posting ? 'Accounts Review / Posting' : imprestAction ? 'Approve Imprest' : 'Approve Document';
+  if (decision === 'Submitted' && requisitionAdvance) document.getElementById('financeDecisionTitle').textContent = button.textContent.trim();
   document.getElementById('financeDecisionRecord').textContent = button.dataset.recordId;
   document.getElementById('financeEndorsementOptions').hidden = !secureDecision || imprestAction;
   document.getElementById('financeDecisionVerification').hidden = !secureDecision;
@@ -23219,7 +23220,7 @@ async function verifyFinanceDecisionBiometric() {
       recordId: pendingFinanceDecision?.recordId,
       recordType: pendingFinanceDecision?.recordType,
       decisionAction: pendingFinanceDecision?.action === 'advanceRequisition'
-        ? `requisition:${clean(pendingFinanceDecision?.decision).toLowerCase().replace(/^accounts /, '').replace(/^management /, '').replace(/^admin /, '')}`
+        ? `requisition:${clean(pendingFinanceDecision?.decision).toLowerCase().replace(/^accounts /, '').replace(/^management /, '').replace(/^admin /, '').replace(/^submitted$/, 'reviewed')}`
         : pendingFinanceDecision?.action === 'accountsReview'
         ? 'accountsReview'
         : pendingFinanceDecision?.action === 'issueImprest'
@@ -23341,7 +23342,7 @@ async function configureRequisitionApprovals() {
     if (sessionController !== staffSessionAbortController || username !== currentUser?.username) throw new Error('Workspace or user changed. Close and reopen approval settings.');
   };
   try {
-    const { openRequisitionApprovalSettings } = await import('./requisition-approval-settings.js?v=20261015');
+    const { openRequisitionApprovalSettings } = await import('./requisition-approval-settings.js?v=20261214-routes');
     await openRequisitionApprovalSettings(async payload => {
       assertContext();
       const response = await staffFetch('/api/approval-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
@@ -23423,17 +23424,17 @@ function financeRecordRow(record, type, capabilities) {
       'management authorized': { stage: 'director', nextStatus: 'Approved', role: 'Director or Super Admin', verb: 'approve' },
       approved: { stage: 'posting', nextStatus: 'Posted', role: 'Accounts Officer', verb: 'post and pay' }
     })[workflowStatus] : null);
-    const permitted = pending && ((pending.nextStatus === 'Approved' && capabilities.canApproveFinalStage) || ({ accounts: capabilities.canConfirmRequisitions, 'admin-review': capabilities.canReviewRequisitions,
+    const permitted = pending?.custom ? pending.canAct : pending && ((pending.nextStatus === 'Approved' && capabilities.canApproveFinalStage) || ({ accounts: capabilities.canConfirmRequisitions, 'admin-review': capabilities.canReviewRequisitions,
       director: capabilities.canApproveRequisitions, posting: capabilities.canPostRequisitions })[pending.stage]);
     if (permitted) {
       nextDecision = pending.nextStatus;
       nextLabel = `${pending.verb} as ${pending.role}`;
-      buttonLabel = pending.nextStatus === 'Approved' ? 'Approve' : ({ accounts: 'Confirm', 'admin-review': 'Review', posting: 'Post / Pay' })[pending.stage];
+      buttonLabel = pending.custom ? `Approve level ${pending.level}` : pending.nextStatus === 'Approved' ? 'Approve' : ({ accounts: 'Confirm', 'admin-review': 'Review', posting: 'Post / Pay' })[pending.stage];
     }
     if (nextDecision) {
       actions += `<button type="button" class="compact-icon-action compact-approve-action finance-stage-action" data-workflow-action="advanceRequisition" data-decision="${escapeHtml(nextDecision)}" data-record-type="${type}" data-record-id="${escapeHtml(id)}" data-record-version="${escapeHtml(record.__updateTime || '')}" data-amount="${escapeHtml(record.Amount || 0)}" aria-label="${escapeHtml(nextLabel)} ${escapeHtml(id)}" title="${escapeHtml(nextLabel)}"><span aria-hidden="true">&#10003;</span> ${escapeHtml(buttonLabel)}</button>`;
       if (nextDecision !== 'Posted') {
-        actions += `<button type="button" class="compact-icon-action compact-reject-action" data-workflow-action="advanceRequisition" data-decision="Rejected" data-record-type="${type}" data-record-id="${escapeHtml(id)}" aria-label="Reject ${escapeHtml(id)} at the current stage" title="Reject at current stage"><span aria-hidden="true">&#10005;</span></button>`;
+        actions += `<button type="button" class="compact-icon-action compact-reject-action" data-workflow-action="advanceRequisition" data-decision="Rejected" data-record-type="${type}" data-record-id="${escapeHtml(id)}" data-record-version="${escapeHtml(record.__updateTime || '')}" aria-label="Reject ${escapeHtml(id)} at the current stage" title="Reject at current stage"><span aria-hidden="true">&#10005;</span></button>`;
       }
     }
   } else {
@@ -23530,6 +23531,7 @@ function openFinanceRecordPrint(record, type, endorsements = {}, printableWindow
          ${record.ManagementAuthorizedBy || record.ManagementAuthorizedAt || (!record.AdminReviewedAt && record.ApprovedBy) ? `<tr><th>Legacy Management Authorized By</th><td>${escapeHtml(record.ManagementAuthorizedBy || record.ApprovedBy || '-')}</td><th>Authorized At</th><td>${escapeHtml(record.ManagementAuthorizedAt || record.ApprovedAt || '-')}</td></tr>` : ''}
          <tr><th>Admin Reviewed By</th><td>${escapeHtml(record.AdminStageReviewedBy || '-')}</td><th>Reviewed At</th><td>${escapeHtml(record.AdminStageReviewedAt || '-')}</td></tr>
          <tr><th>${escapeHtml(record.FinalApprovedRole || 'Director / Super Admin')} Approved By</th><td>${escapeHtml(record.AdminReviewedBy || (record.AdminReviewedAt ? record.ApprovedBy : '') || '-')}</td><th>Approved At</th><td>${escapeHtml(record.AdminReviewedAt || '-')}</td></tr>
+         ${(record.ApprovalDecisions || []).map(v=>`<tr><th>Level ${escapeHtml(v.Level)}</th><td>${escapeHtml(v.By)}</td><td>${escapeHtml(v.Decision)}</td><td>${escapeHtml(v.At)}</td></tr>`).join('')}
          ${record.ApprovalFlowLabel ? `<tr><th>Saved approval path</th><td colspan="3">${escapeHtml(record.ApprovalFlowLabel)}</td></tr>` : ''}
          ${record.PostedAt ? `<tr><th>Posted By Accounts</th><td>${escapeHtml(record.PostedBy || '-')}</td><th>Posted At</th><td>${escapeHtml(record.PostedAt)}</td></tr><tr><th>Posting Date / Reference</th><td>${escapeHtml(record.PostingDate || record.Date || '-')} / ${escapeHtml(record.PaymentReference || record.Reference || '-')}</td><th>Journal</th><td>${escapeHtml(record.JournalNo || '-')}</td></tr>` : ''}
          ${clean(record.Status).toLowerCase() === 'rejected' ? `<tr><th>Rejected By</th><td>${escapeHtml(record.RejectedBy || record.UpdatedBy || '-')}</td><th>Rejected At</th><td>${escapeHtml(record.RejectedAt || '-')}</td></tr><tr><th>Officer Role</th><td>${escapeHtml(record.RejectedByRole || '-')}</td><th>Rejected At Stage</th><td>${escapeHtml(record.RejectedStage || '-')}</td></tr><tr><th>Action</th><td>Rejected</td><th></th><td></td></tr>` : ''}`
@@ -23539,6 +23541,7 @@ function openFinanceRecordPrint(record, type, endorsements = {}, printableWindow
     ? `${approvalEndorsementBlock('Accounts confirmation', record.AccountsConfirmedBy || record.AccountsReviewedBy, record.AccountsConfirmedAt || record.AccountsReviewedAt, endorsements.accounts)}
        ${approvalEndorsementBlock('Management authorization', record.ManagementAuthorizedBy || (!record.AdminReviewedAt ? record.ApprovedBy : ''), record.ManagementAuthorizedAt || (!record.AdminReviewedAt ? record.ApprovedAt : ''), endorsements.management || (!record.AdminReviewedAt ? endorsements.approval : null))}
        ${approvalEndorsementBlock('Admin review', record.AdminStageReviewedBy, record.AdminStageReviewedAt, endorsements['admin-review'])}
+       ${(record.ApprovalDecisions || []).filter(v=>v.Stage!==record.FinalApprovedStage && v.Signed).map(v=>approvalEndorsementBlock('Level '+v.Level, v.By, v.At, endorsements[v.Stage])).join('')}
        ${approvalEndorsementBlock(`${record.FinalApprovedRole || 'Director / Super Admin'} approval`, record.AdminReviewedBy || (record.AdminReviewedAt ? record.ApprovedBy : ''), record.AdminReviewedAt, endorsements[record.FinalApprovedStage] || endorsements.director || endorsements.admin)}
        ${approvalEndorsementBlock('Accounts posting / payment record', record.PostedBy, record.PostedAt, endorsements.posting)}
        ${clean(record.Status).toLowerCase() === 'rejected' ? approvalEndorsementBlock(`Rejection at ${record.RejectedStage || 'review'} stage`, record.RejectedBy || record.UpdatedBy, record.RejectedAt, null) : ''}`

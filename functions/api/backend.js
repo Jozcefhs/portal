@@ -9397,6 +9397,9 @@ async function saveAccountingExpense(env, body) {
     err.code = 'REQUISITION_REVIEW_LOCKED';
     throw err;
   } else if (requestedStatus !== currentWorkflowStatus) {
+    if (existing.ApprovalFlow?.Version === 2 && currentWorkflowStatus === 'Submitted') {
+      throw Object.assign(new Error('Open Finance requests in the staff portal to sign this numbered approval level.'), {status:409});
+    }
     transition = assertRequisitionTransition(existing, actorRole, requestedStatus);
   }
   const forcedDepartment = enforceDepartmentSubmission(body, existing, requestedStatus);
@@ -9404,7 +9407,7 @@ async function saveAccountingExpense(env, body) {
   const payload = {
     ...existing, ExpenseNo: expenseNo, BranchId: branchId, Date: expenseDate,
     ...((!existing.ExpenseNo || currentWorkflowStatus === 'Draft') && requestedStatus === 'Submitted'
-      ? { ApprovalFlow: await approvalSnapshot(env, 'staff') } : {}),
+      ? { ApprovalFlow: await approvalSnapshot(env, 'staff', branchId, amount, existing.RequestedByUsername || actorUsername) } : {}),
     Vendor: clean(body.Vendor || body.vendor), Description: clean(body.Description || body.description), Amount: amount,
     ExpenseAccount: clean(body.ExpenseAccount || body.expenseAccount) || '6090',
     PaymentAccount: clean(body.PaymentAccount || body.paymentAccount) || '1020',
@@ -11993,7 +11996,8 @@ async function routeAction(env, action, body = {}, deploymentIdentity = null, pu
         username: clean(body.UserUsername), role: clean(body.UserRole), assignedRole: clean(body.UserAssignedRole || body.UserRole),
         branchId: clean(body.UserBranchId), schoolSectionAccess: clean(body.UserSchoolSectionAccess), tabAccess: body.UserTabAccess
       });
-      return handleApprovalSettings(env, { ...access, ...accountingRequisitionActor(body) }, body);
+      return handleApprovalSettings(env, { ...access, ...accountingRequisitionActor(body),
+        branchAccess:body.UserAssignedBranchIds === null ? 'all' : 'selected', assignedBranchIds:body.UserAssignedBranchIds || [] }, body);
     }
     case 'vendorSettlements': {
       const access = await staffAccessFor(env, {

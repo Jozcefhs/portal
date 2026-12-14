@@ -62,7 +62,7 @@ function fixture(edition) {
     }
   });
   const env = { ORGANISATION_EDITION: edition };
-  const user = { username: 'owner', assignedRole: 'Super Admin', branchId: 'main' };
+  const user = { username: 'owner', assignedRole: 'Super Admin', branchId: 'main', branchAccess: 'all' };
   return { store, writes, run: (body = {}, actor = user) => handlers.handleApprovalSettings(env, actor, body),
     snapshot: kind => handlers.approvalSnapshot(env, kind) };
 }

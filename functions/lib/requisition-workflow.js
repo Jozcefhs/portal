@@ -118,11 +118,63 @@ export function assertPrincipalApprovalScope(user, record) {
   }
 }
 
+function customLevel(record) {
+  const flow = record.ApprovalFlow;
+  const decisions = record.ApprovalDecisions || [];
+  if (!Array.isArray(flow.Levels) || !flow.Levels.length || !Array.isArray(decisions)
+      || (flow.Scope && lower(record.BranchId || 'main') !== flow.Scope)) {
+    throw Object.assign(new Error('Check the saved approval route and branch.'),{status:409});
+  }
+  let cursor = 0;
+  for (const [index, level] of flow.Levels.entries()) {
+    const remaining = new Set(level.officers);
+    while (remaining.size && cursor < decisions.length) {
+      const vote = decisions[cursor++];
+      if (vote.Level !== level.number || vote.Decision !== 'Approved' || !remaining.delete(lower(vote.Username))) {
+        throw Object.assign(new Error('The approval history does not match this route.'),{status:409});
+      }
+      if (level.mode === 'any') remaining.clear();
+    }
+    if (remaining.size) {
+      const final = index === flow.Levels.length - 1 && (remaining.size === 1 || level.mode === 'any');
+      const officers = [...remaining];
+      return { custom:true, level:level.number, stage:'level-' + level.number + '-' + cursor + '-rev-' + (record.RevisionNumber || 1),
+        role:`Level ${level.number} · ${level.name} (${officers.join(level.mode === 'all' ? ' and ' : ' or ')})`,
+        officers, verb:'approve', nextStatus:final ? 'Approved' : 'Submitted', event:final ? 'Approved' : 'Reviewed' };
+    }
+  }
+  throw Object.assign(new Error('No further approval is due.'),{status:409});
+}
+
+export function approvalDecisionFields(record, transition, user, at, method, notes, signed = false) {
+  if (!transition?.custom) return {};
+  const vote = { Stage:transition.stage, Signed:signed, Level:transition.level, Username:lower(user.username), By:clean(user.displayName || user.username),
+    Decision:transition.event === 'Rejected' ? 'Rejected' : 'Approved', At:at, Method:method, Notes:clean(notes).slice(0,1000) };
+  return { ApprovalDecisions:[...(record.ApprovalDecisions || []),vote] };
+}
+
+export function checkRouteAmount(flow, value) {
+  if (flow?.Version === 2 && (!Number.isFinite(value) || value < flow.Minimum || (flow.NextMinimum != null && value >= flow.NextMinimum))) {
+    throw Object.assign(new Error('This amount changes the approval route. Create a new request for the revised amount.'),{status:409});
+  }
+}
+
+function customOfficerAllowed(record, transition, user) {
+  const username = lower(user.username), role = clean(user.assignedRole || user.role);
+  const branch = lower(user.branchId);
+  return transition.officers.includes(username) && username !== lower(record.RequestedByUsername)
+    && user.subscriptionReadOnly !== true && user.subscriptionActive !== false
+    && !['Vendor User','External Auditor','Sales Personnel'].includes(role)
+    && (!branch || branch === 'all' || branch === lower(record.BranchId || 'main'))
+    && (!Array.isArray(user.allowedSections) || user.allowedSections.includes(record.SettlementId ? 'vendorSettlements' : 'financeRequests'));
+}
+
 export function requisitionPendingTransition(record = {}) {
   const status = requisitionWorkflowStatus(record);
   if (!record.ApprovalFlow || !['Submitted', 'Accounts Confirmed', 'Admin Reviewed', 'Management Authorized'].includes(status)) {
     return TRANSITIONS[status] || null;
   }
+  if (record.ApprovalFlow.Version === 2) return customLevel(record);
   const stages = validateApprovalStages(record.ApprovalFlow.Stages);
   const completed = { Submitted: -1, 'Accounts Confirmed': 0, 'Admin Reviewed': 1, 'Management Authorized': 1 }[status];
   const stage = APPROVAL_STAGES.find((s, index) => index > completed && stages.includes(s.id));
@@ -148,12 +200,17 @@ export function validateApprovalStages(stages) {
 }
 
 export function approvalFlowLabel(record = {}) {
+  if (record.ApprovalFlow?.Version === 2) {
+    const flow = record.ApprovalFlow;
+    return flow.Name + ' · ' + [...flow.Levels.map(l=>l.number + '. ' + l.name + ' (' + l.officers.join(l.mode === 'all' ? ' and ' : ' or ') + ')'), 'Accounts records payment'].join(' → ');
+  }
   const stages = record.ApprovalFlow ? validateApprovalStages(record.ApprovalFlow.Stages) : APPROVAL_STAGES.map(s => s.id);
   return [...APPROVAL_STAGES.filter(s => stages.includes(s.id)).map(s => s.label), 'Accounts records payment'].join(' → ');
 }
 
-export function withApprovalRoute(record) {
+export function withApprovalRoute(record, user = {}) {
   const pending = requisitionPendingTransition(record);
+  if (pending?.custom) return { ...record, PendingApproval:{ ...pending, canAct:customOfficerAllowed(record,pending,user) }, ApprovalFlowLabel:approvalFlowLabel(record) };
   return { ...record, PendingApproval: pending?.nextStatus === 'Approved'
     ? { ...pending, role: `${pending.role} or authorised officer` } : pending, ApprovalFlowLabel: approvalFlowLabel(record) };
 }
@@ -175,6 +232,15 @@ export function assertRequisitionTransition(record = {}, userRole = '', requeste
     throw err;
   }
   const full = hasFullModuleAccess(user, record.SettlementId ? 'vendorSettlements' : 'financeRequests');
+  if (transition.custom) {
+    if (!customOfficerAllowed(record,transition,user)) {
+      throw Object.assign(new Error('Only a different, assigned officer at the current level can decide this request.'),{status:403});
+    }
+    if (hasPrincipalApprovalGrant(user)) assertPrincipalApprovalScope(user, record);
+    if (nextStatus === 'Rejected') return { ...transition, currentStatus, nextStatus, event:'Rejected' };
+    if (nextStatus !== transition.nextStatus) throw Object.assign(new Error('Approve the current level first.'),{status:409});
+    return { ...transition, currentStatus, nextStatus };
+  }
   const delegated = !full && transition.nextStatus === REQUISITION_STATUS.APPROVED && hasPrincipalApprovalGrant(user); // Any enabled final stage; never payment posting.
   if (!full && !(transition.roles || [transition.role]).includes(role) && !delegated) {
     const err = new Error(`Only ${transition.role} can ${transition.verb} a requisition at the ${currentStatus} stage.`);

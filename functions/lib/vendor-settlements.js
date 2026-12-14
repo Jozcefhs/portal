@@ -4,7 +4,7 @@ import { commitWithReadChecks } from './firestore-checked-commit.js';
 import { handleCardRefundBatch } from './card-refund-batch.js';
 import { accountingSettingRows, getAccountingChartRows } from './accounting-reference-cache.js';
 import { validateRequisitionPosting } from './requisition-posting.js';
-import { assertRequisitionTransition, withApprovalRoute, requisitionPendingTransition, approvalFlowLabel, requisitionCapabilities, hasPrincipalApprovalGrant } from './requisition-workflow.js';
+import { approvalDecisionFields, checkRouteAmount, assertRequisitionTransition, withApprovalRoute, requisitionPendingTransition, approvalFlowLabel, requisitionCapabilities, hasPrincipalApprovalGrant } from './requisition-workflow.js';
 import { assertFinanceRoleLimit } from './accounting-mutation-guards.js';
 import { approvalSnapshot } from './approval-settings.js';
 import { vendorRequestPrintReport } from './vendor-request-print.js';
@@ -141,7 +141,7 @@ async function requestReport(env, user, scope, body) {
     });
     if (request.Snapshot.length !== request.SnapshotCount) fail('The saved request snapshot is incomplete.', 409);
   }
-  return { ok: true, request: { ...publicRequest(request), PrintReport: vendorRequestPrintReport(request) } };
+  return { ok: true, request: { ...publicRequest(request,user), PrintReport: vendorRequestPrintReport(request) } };
 }
 function unpaidClaimPortions(allocations, paid, wanted) {
   const selected = [];
@@ -168,9 +168,9 @@ async function selectedClaimLots(env, scope, vendorId, allocations) {
   }
   return lots;
 }
-function publicRequest(request) {
+function publicRequest(request, user) {
   const { BankAccountNumber, ...rest } = plain(request);
-  return { ...withApprovalRoute(rest), BankAccountMasked: BankAccountNumber ? `••••${clean(BankAccountNumber).slice(-4)}` : '', RecordVersion: request.__updateTime,
+  return { ...withApprovalRoute(rest,user), BankAccountMasked: BankAccountNumber ? `••••${clean(BankAccountNumber).slice(-4)}` : '', RecordVersion: request.__updateTime,
     PrintReport: request.SnapshotChunkIds?.length ? { rows: [], total: request.SnapshotTotals, complete: false } : vendorRequestPrintReport(request),
     Amount: amount(request.AmountCents), Paid: amount(request.PaidCents), Unpaid: amount(request.AmountCents - (request.PaidCents || 0)) };
 }
@@ -336,7 +336,7 @@ async function bootstrap(env, user, scope) {
     (hasFullModuleAccess(user, 'vendorSettlements') || management.has(role(user))) ? listBranchCollection(env, 'accountingVendors', scope.BranchId) : Promise.resolve([]) ]);
   return { ok: true, vendors: vendors.map(publicVendor), balances: balances.filter(row => visible(row, scope) && ids.has(row.VendorId)).map(row => ({ VendorId: row.VendorId,
     ...balanceView(row), DirectSales: amount(row.DirectSalesCents), DirectChargeDue: amount(row.DirectChargeCents - row.DirectChargePaidCents) })),
-    requests: requests.filter(row => visible(row, scope) && ids.has(row.VendorId)).map(row => ({ ...publicRequest(row),
+    requests: requests.filter(row => visible(row, scope) && ids.has(row.VendorId)).map(row => ({ ...publicRequest(row,user),
       ...(role(user) === 'Accounts Officer' ? { BankAccountNumber: row.BankAccountNumber } : {}) })),
     suppliers: suppliers.filter(row => lower(row.BranchId || 'main') === scope.BranchId).map(row => ({ SupplierId: row.__id, Name: row.Name || row.VendorName })),
     settings: { ...plain(settings), RecordVersion: settings.__updateTime || '' },
@@ -504,7 +504,7 @@ async function statement(env, user, scope, body) {
     SettlementHold: lots.find(lot => lot.LotId === row.LotId)?.SettlementHold === true })),
     availableInPeriod: balanceView(balance).NeedsReview ? 0 : amount(Math.max(0, Math.min(Number(balance?.NetCents || 0) - Number(balance?.PaidCents || 0) - Number(balance?.ReservedCents || 0),
       lots.filter(inRange).reduce((sum, row) => sum + Math.max(0, row.NetCents - row.PaidCents - row.ReservedCents), 0)))),
-    requests: requests.map(publicRequest), payments: payments.filter(inRange).map(plain),
+    requests: requests.map(row=>publicRequest(row,user)), payments: payments.filter(inRange).map(plain),
     directSales: amount(balance?.DirectSalesCents), directChargeDue: amount((balance?.DirectChargeCents || 0) - (balance?.DirectChargePaidCents || 0)) };
 }
 async function requestHistory(env, user, scope, body) {
@@ -513,7 +513,7 @@ async function requestHistory(env, user, scope, body) {
   const from = dateOnly(body.From), to = dateOnly(body.To);
   if (from > to) fail('The start date must not follow the end date.');
   const requests = await readVendorRequests(env, scope, [vendor.VendorId], { from, to });
-  return { ok: true, from, to, VendorId: vendor.VendorId, requests: requests.filter(row => visible(row, scope) && row.VendorId === vendor.VendorId).map(row => ({ ...publicRequest(row),
+  return { ok: true, from, to, VendorId: vendor.VendorId, requests: requests.filter(row => visible(row, scope) && row.VendorId === vendor.VendorId).map(row => ({ ...publicRequest(row,user),
     ...(role(user) === 'Accounts Officer' ? { BankAccountNumber: row.BankAccountNumber } : {}) })) };
 }
 async function requestSettlement(env, user, scope, body) {
@@ -538,9 +538,10 @@ async function requestSettlement(env, user, scope, body) {
       || replaced.ReplacedBy) fail('Cancel or reject the previous request before revising it; completed claims cannot be resubmitted.', 409);
     checkVersion(body, replaced);
   }
+  if (replaced?.ApprovalFlow?.Version === 2) checkRouteAmount(replaced.ApprovalFlow,amount(wanted));
   const request = { ...scope, SchoolSection: vendor.SchoolSection, SettlementId: settlementId, VendorId: vendor.VendorId, VendorName: vendor.Name,
     From: from, To: to, AmountCents: wanted, PaidCents: 0, Status: 'Submitted', PaymentStatus: 'Awaiting approval',
-    ...(replaced ? (replaced.ApprovalFlow ? { ApprovalFlow: replaced.ApprovalFlow } : {}) : { ApprovalFlow: await approvalSnapshot(env, 'vendor') }),
+    ...(replaced ? (replaced.ApprovalFlow ? { ApprovalFlow: replaced.ApprovalFlow } : {}) : { ApprovalFlow: await approvalSnapshot(env, 'vendor', scope.BranchId, amount(wanted), user.username) }),
     Allocations: allocations.map(allocation => ({ ...allocation, PayableAccount: lotsById.get(allocation.LotId).PayableAccount })),
     Snapshot: lots.filter(row => selectedLots.has(row.LotId)).map(row => ({ LotId: row.LotId, SaleNo: row.SaleNo, Date: row.Date,
       Gross: amount(row.GrossCents), Refund: amount(row.RefundedCents), Charge: amount(row.ChargeCents), Net: amount(row.NetCents), RuleSnapshot: row.RuleSnapshot,
@@ -564,7 +565,7 @@ async function decision(env, user, scope, body, options) {
   const op = await operation(env, scope, user, { ...body, VendorId: request.VendorId }, 'decision'); if (op.replay) return op.replay;
   checkVersion(body, request);
   const next = clean(body.Status), timestamp = new Date().toISOString();
-  if (user.vendorSettlementApprovalOnly && !['Approved', 'Rejected'].includes(next)) {
+  if (user.vendorSettlementApprovalOnly && !['Approved', 'Rejected'].includes(next) && !(next === 'Submitted' && request.ApprovalFlow?.Version === 2)) {
     fail('Your permission is for final approval or rejection only.', 403);
   }
   let method = 'Authenticated session', transition = null;
@@ -580,7 +581,7 @@ async function decision(env, user, scope, body, options) {
     fail('Use Record payment; approval alone cannot mark a vendor paid.', 409);
   } else {
     transition = assertRequisitionTransition(request, user, next);
-    if (hasPrincipalApprovalGrant(user)) {
+    if (transition.custom || hasPrincipalApprovalGrant(user)) {
       assertFinanceRoleLimit(await accountingSettingRows(env, 'accountingApprovalLimits', scope.BranchId), modulePermissionRole(user, 'vendorSettlements'), 'Vendor Payment Request', amount(request.AmountCents));
     }
     method = await authorize(env, user, body, options);
@@ -609,13 +610,15 @@ async function decision(env, user, scope, body, options) {
   } else if (!['Rejected', 'Cancelled'].includes(next) && balanceView(previous).NeedsReview) fail('A refund or adjustment affected this claim. Accounts must reconcile it before approval.', 409);
   const vendor = await ownVendor(env, user, scope, request.VendorId);
   const updated = { ...request, Status: next, PaymentStatus: next === 'Approved' ? 'Awaiting payment' : ['Rejected', 'Cancelled'].includes(next) ? next : 'Awaiting approval',
+    ...(transition?.custom ? approvalDecisionFields(request,transition,user,timestamp,method,body.Notes) : {}),
     ...(next === 'Admin Reviewed' ? { AdminReviewedAt: timestamp } : {}),
     ...(next === 'Approved' ? { ApprovedAt: timestamp, ApprovedBy: actor(user), BankDetailsVersion: vendor.BankDetailsVersion,
       FinalApprovedRole: role(user), FinalApprovedStage: transition.stage,
       BankName: vendor.BankName, BankAccountName: vendor.BankAccountName, BankAccountNumber: vendor.BankAccountNumber } : {}),
-    History: [...request.History, { Action: next, Stage: transition?.stage || '', Role: role(user), By: actor(user), Username: user.username, At: timestamp, Notes: clean(body.Notes).slice(0, 2000), AuthorizationMethod: method }], UpdatedAt: timestamp };
+    History: [...request.History, { Action: transition?.custom && next !== 'Rejected' ? 'Approved level ' + transition.level : next, Stage: transition?.stage || '', Role: role(user), By: actor(user), Username: user.username, At: timestamp, Notes: clean(body.Notes).slice(0, 2000), AuthorizationMethod: method }], UpdatedAt: timestamp };
   await commit(env, [...writes, write(VENDOR_COLLECTIONS.requests, request.SettlementId, updated, request), operationWrite(op, { SettlementId: request.SettlementId }),
-    audit(scope, user, `Vendor payment request ${next.toLowerCase()}`, request.SettlementId, `${request.VendorName}; ${amount(request.AmountCents)}; ${request.Status} → ${next}; ${approvalFlowLabel(request)}`)]);
+    audit(scope, user, transition?.custom ? `Vendor request level ${transition.level} ${next === 'Rejected' ? 'rejected' : 'approved'}` : `Vendor payment request ${next.toLowerCase()}`, request.SettlementId, `${request.VendorName}; ${amount(request.AmountCents)}; ${request.Status} → ${next}; ${approvalFlowLabel(request)}`)]);
+  if (transition?.custom && next === 'Submitted') return {ok:true,message:'Approval recorded. Next up is ' + requisitionPendingTransition(updated).role};
   return { ok: true, message: `Vendor request ${next.toLowerCase()}. No bank transfer was initiated.` };
 }
 async function pay(env, user, scope, body, options) {
