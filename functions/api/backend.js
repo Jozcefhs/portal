@@ -24,6 +24,7 @@ import { runSchoolFeeCreditSchedule } from '../lib/school-fee-credit-scheduler.j
 import { financeMoney, financeDate, financeData, financeWrite, financeFailure, financeOperationId, journalFinancialSignature, assertFinanceRoleLimit } from '../lib/accounting-mutation-guards.js';
 import { accountingSettingPath, accountingSettingRows, getAccountingChartRows, invalidateAccountingChartRows, primeAccountingChartRows } from '../lib/accounting-reference-cache.js';
 import { continueRevenueSync, revenueSyncWrite, revenueSyncReader } from '../lib/accounting-revenue-sync.js';
+import { checkBranchAdditions, checkDesktopBranches } from '../lib/branch-retirements.js';
 import { desktopBranchRows, mergeDesktopBranches, saveBranchSchoolSection } from '../lib/branch-school-presentation.js';
 import { canonicalSchoolBranchId, deleteSchoolDocument, getSchoolDocumentById, getSchoolDocumentsById, getSchoolStructure, invalidateSchoolStructureCache, listSchoolCollection, normalizeSchoolStructure, querySchoolCollection, safeScopeId, scopedCollectionPath, schoolCollectionPaths, schoolSectionFor, upsertSchoolDocument } from '../lib/school-scope.js';
 import { canonicalConfiguredClass, canonicalConfiguredClassRule, classNamesMatch } from '../lib/class-names.js';
@@ -3136,6 +3137,7 @@ async function saveSchoolProfile(env, body, deploymentIdentity) {
       : body.SchoolBranches || body.schoolBranches ? clean(body.SchoolBranches || body.schoolBranches).split(',') : null,
     storedStructure?.Branches || [], body.ActiveBranchId || body.activeBranchId || storedStructure?.ActiveBranchId || 'main'
   );
+  await checkBranchAdditions(env,storedStructure,branchValues);
   const sections = [];
   if (yesNo(body.EnablePrimarySection ?? body.enablePrimarySection ?? 'YES') === 'YES') sections.push('primary');
   if (yesNo(body.EnableSecondarySection ?? body.enableSecondarySection ?? 'YES') === 'YES') sections.push('secondary');
@@ -3260,6 +3262,7 @@ async function saveSchoolProfile(env, body, deploymentIdentity) {
     await saveDocumentBranding(env, { ...documentAssets, UpdatedAt: nowIso() });
   }
   await upsertDocument(env, 'settings', 'schoolStructure', {
+    ...withoutFirestoreMetadata(storedStructure || {}),
     Branches: branches.length ? branches : [{ Id: 'main', Name: 'Main Branch' }], ActiveBranchId: activeBranchId,
     Sections: sections, UpdatedAt: nowIso(), UpdatedBy: profile.UpdatedBy
   }, storedStructure?.__updateTime ? { updateTime: storedStructure.__updateTime } : { exists: false });
@@ -3315,6 +3318,7 @@ async function saveOrganisationStructure(env, body, deploymentIdentity = null) {
   }
   const existing = await getDocument(env, 'settings', 'schoolStructure') || {};
   const structure = normalizedOrganisationStructure(body, existing);
+  await checkBranchAdditions(env,existing,structure.Branches);
   const updatedBy = clean(body.UserRole || body.UpdatedBy || body.updatedBy) || 'Super Admin';
   await upsertDocument(env, 'settings', 'schoolStructure', {
     ...withoutFirestoreMetadata(existing),
@@ -12851,6 +12855,7 @@ export async function onRequestPost(context) {
     // device scope both detects a user assigned elsewhere and preserves the
     // approved computer branch for downstream reads and writes.
     body = applyDesktopDeviceBranchScope(body, desktopAuthentication);
+    await checkDesktopBranches(env, action, body);
     const data = await routeAction(env, action, body, deploymentIdentity, new URL(request.url).origin);
     if (context.data && data.ok && (action === 'getBillingDiscountSettings' || action === 'saveBillingDiscountSettings' && data.changed === false)) context.data.securityAuditNoChange = true;
     if (context.data && data.ok && ['getPartPaymentSettings', 'savePartPaymentSettings'].includes(action)) context.data.securityAuditHandled = true;

@@ -13,6 +13,7 @@ import {
   defaultModulesForRole,
   withRequiredRoleModules
 } from './role-module-access.js';
+import { inactiveBranchIds } from './branch-retirements.js';
 import { getSchoolStructure } from './school-scope.js';
 import { requisitionEditGrant } from './requisition-edit-permission.js';
 import { applyStaffBranchContext } from './staff-branch-context.js';
@@ -498,7 +499,11 @@ export async function staffUserForRequest(env, user, request) {
   const requestedBranch = request.headers.get('X-Dynamax-Branch') || '';
   const needsConfiguredBranchValidation = (assignedStaffBranches(user)?.length > 1) || !clean(user.branchId)
     && clean(requestedBranch) && lower(requestedBranch) !== 'all';
-  const structure = needsConfiguredBranchValidation ? await getSchoolStructure(env) : {};
+  const [directory, inactive] = await Promise.all([
+    needsConfiguredBranchValidation ? getSchoolStructure(env) : {},
+    inactiveBranchIds(env,[requestedBranch,...(assignedStaffBranches(user) || [])])
+  ]);
+  const structure = inactive.length ? { ...directory, InactiveBranchIds:inactive } : directory;
   // Resolve and validate branch scope before looking up its role policy. Do not
   // combine branch grants into organisation-wide access or trust a raw header.
   const scopedUser = applyStaffBranchContext(user, requestedBranch, structure);

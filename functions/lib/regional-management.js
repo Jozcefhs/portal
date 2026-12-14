@@ -1,5 +1,6 @@
 import { getDocument, listCollection, batchCommitDocuments, queryCollectionPages } from './firestore.js';
 import { canonicalSchoolBranchId, newBranchId, normalizeSchoolStructure, invalidateSchoolStructureCache } from './school-scope.js';
+import { checkBranchAdditions } from './branch-retirements.js';
 import { assignedStaffBranches } from './staff-branch-access.js';
 import { accountingJournalsForEdition } from './accounting-edition-scope.js';
 import { staffRecordMatchesEdition } from './records-desk.js';
@@ -211,6 +212,29 @@ function plan(body,tree,root,staff) {
   return {units,levels,directory,changed,staffWrites,effects,created,skipped,sample};
 }
 
+// Reuse the regional plan when the active branch list changes. The same
+// manager safeguards and staff access changes apply as for a regional move.
+export async function regionalDirectoryChanges(env,user,root,branches,ids,stamp,io) {
+  const writes=[], effects=[];
+  const tree=await io.get(env,'settings','regionalManagement');
+  if(tree?.Units?.some(unit=>unit.manager)) {
+    const people=(await io.list(env,'staffUsers',{select:fields})).filter(s=>staffRecordMatchesEdition(s,user));
+    const result=plan({},tree,{...root,Branches:branches},people);
+    writes.push(...result.staffWrites);
+    effects.push(...result.effects);
+  }
+  const active=new Map(normalizeSchoolStructure({Branches:branches}).Branches.map(b=>[b.Id,b]));
+  for(const id of ids) {
+    const branch=active.get(id);
+    if(!branch) writes.push({collectionPath:'regionalBranches',documentId:id,operation:'delete'});
+    else if(branch.RegionUnit) {
+      if(!tree?.Units?.some(unit=>unit.id===branch.RegionUnit)) reject('The saved region is missing. Check Regional management before restoring.',409);
+      writes.push({collectionPath:'regionalBranches',documentId:id,data:{BranchId:id,UnitId:branch.RegionUnit,...stamp},restoreJsonTypes:true});
+    }
+  }
+  return {writes,effects};
+}
+
 export async function regionalAction(env,user,body,io=db) {
   const owner=(user.assignedRole||user.role)==='Super Admin' && user.branchAccess==='all' && user.canSwitchBranches===true &&
     !user.assignedBranchId&&!user.assignedBranchIds?.length;
@@ -258,6 +282,7 @@ export async function regionalAction(env,user,body,io=db) {
     if(['levels','add','rows','assignment','move','locale'].every(k=>!body[k]))reject('Choose a change to review.');
     if(body.levels&&!Array.isArray(body.levels))reject('Provide a list of level names.');
     const result=plan(body,tree,root,people);
+    if(result.created) await checkBranchAdditions(env,root,result.directory,io.list);
     const {created,skipped,sample,changed,effects,staffWrites}=result;
     const summary={created,skipped,sample,effects,changed:changed.size,addedUnits:result.units.length-units.length};
     if(action==='preview')return summary;

@@ -2584,7 +2584,8 @@ function showDashboard(user, options = {}) {
   desktopSetupButton.hidden = !canManageOrganisationSettings(user);
   document.getElementById('regionalManagement').hidden = !user.subscriptionActive || !['school','organization','faith'].includes(user.edition)
     || ['Sales Personnel','Vendor User','External Auditor'].includes(user.role);
-  document.getElementById('organisationBranchSettings').hidden = !['faith', 'organization'].includes(user.edition)
+  document.getElementById('organisationBranchSettings').hidden = !['school', 'faith', 'organization'].includes(user.edition)
+    || (user.edition === 'school' && (user.assignedRole || user.role) !== 'Super Admin')
     || !canManageOrganisationSettings(user) || user.branchAccess !== 'all' || user.canSwitchBranches !== true
     || !user.subscriptionActive || user.subscriptionReadOnly;
   document.getElementById('schoolStructureSettings').hidden = user.edition !== 'school' || !canManageOrganisationSettings(user);
@@ -26494,12 +26495,12 @@ document.getElementById('regionalManagement').addEventListener('click', async ()
 document.getElementById('organisationBranchSettings').addEventListener('click', async () => {
   const signal = staffSessionAbortController.signal;
   try {
-    const { openBranchManager } = await import('./organisation-branches.js?v=20261214-batch');
+    const { openBranchManager } = await import('./organisation-branches.js?v=20261214-lifecycle');
     if (signal.aborted) return;
     openBranchManager(staffFetch, signal, availableBranches, branches => {
       availableBranches = branches;
       renderStaffBranchSelector();
-    }, switchStaffBranch);
+    }, switchStaffBranch, currentUser.edition, (currentUser.assignedRole || currentUser.role) === 'Super Admin');
   } catch (error) {
     if (!signal.aborted) void window.DynamaxDialogs.alert({ title: 'Could not open branches', message: error.message, tone: 'danger' });
   }

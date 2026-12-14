@@ -2,7 +2,11 @@ import { batchCommitLiteralDocuments, getDocument } from '../lib/firestore.js';
 import { requireStaffSession } from '../lib/staff-auth.js';
 import { newBranchId, invalidateSchoolStructureCache, normalizeSchoolStructure } from '../lib/school-scope.js';
 import { configuredStaffBranches } from '../lib/staff-branch-context.js';
+import { branchLifecycle } from '../lib/branch-lifecycle.js';
+import { checkBranchAdditions } from '../lib/branch-retirements.js';
 import { readJsonBody } from '../lib/request-security.js';
+
+export { branchLifecycle };
 
 const fail = (message, status) => { throw Object.assign(new Error(message), { status }); };
 const cleanName = name => name.trim().replace(/\s+/gu, ' ');
@@ -55,6 +59,7 @@ export async function createBranches(env, username, names, preview = false, read
       fail(invalid.issue, invalid.state === 'conflict' ? 409 : 400);
     }
     const additions = items.filter(item => item.state === 'new').map(({ id, name }) => ({ id, name }));
+    if (additions.length) await checkBranchAdditions(env,structure,additions.map(b=>({Id:b.id,Name:b.name})));
     const seed = structure?.Branches?.length ? [] : current.Branches;
     const values = [...seed, ...additions.map(({ id, name }) => ({ Id:id, Name:name }))];
     // Leave headroom below Firestore's 1 MiB document limit for metadata and field encoding.
@@ -99,11 +104,15 @@ export async function onRequestPost({ env, request }) {
   const headers = { 'Cache-Control': 'no-store' };
   try {
     const user = await requireStaffSession(env, request);
-    requireBranchOwner(user);
     if (request.headers.get('Origin') !== new URL(request.url).origin || !request.headers.get('Content-Type')?.includes('application/json')) {
       fail('Open Manage branches on your organisation portal.', 403);
     }
     const input = await readJsonBody(request, { maxBytes: 1024 * 1024 });
+    if (input?.action) {
+      const result = await branchLifecycle(env,user,input);
+      return Response.json({ ok:true, ...result }, { headers });
+    }
+    requireBranchOwner(user);
     const result = Array.isArray(input?.names)
       ? await createBranches(env, user.username, input.names, input.preview ?? fail('Choose preview or save.', 400))
       : await createBranch(env, user.username, input?.name);

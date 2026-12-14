@@ -35,7 +35,12 @@ export function staffAssignmentActor(user = {}, environmentAdminUsername = '') {
 
 export function applyStaffBranchContext(user = {}, requestedBranch = '', structure = {}) {
   const branches = configuredStaffBranches(structure);
-  const assignedIds = assignedStaffBranches(user);
+  const inactive = new Set(structure.InactiveBranchIds || []);
+  const assigned = assignedStaffBranches(user);
+  const assignedIds = assigned === null ? null : assigned.filter(id => !inactive.has(id));
+  if (inactive.has(lower(requestedBranch)) || (assigned?.length && !assignedIds.length)) {
+    throw Object.assign(new Error('This branch was archived or retired. Contact your organisation administrator.'), {status:403});
+  }
   const assignedBranchId = assignedIds?.[0] || '';
   if (assignedIds !== null) {
     const requested = lower(requestedBranch);
@@ -44,7 +49,7 @@ export function applyStaffBranchContext(user = {}, requestedBranch = '', structu
       error.status = 403;
       throw error;
     }
-    const selected = selectAssignedStaffBranch(user, requested);
+    const selected = selectAssignedStaffBranch({...user,assignedBranchIds:assignedIds}, requested);
     if (structure.Branches?.length && !branches.some(branch => lower(branch.id) === selected)) {
       throw Object.assign(new Error('The assigned branch is no longer configured. Contact an administrator.'), {status:403});
     }

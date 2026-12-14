@@ -146,7 +146,10 @@ export async function listRootCollectionIds(env, options = {}) {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ pageSize, ...(pageToken ? { pageToken } : {}) })
     });
-    const data = await response.json().catch(() => ({}));
+    const data = await response.json().catch(() => null);
+    if (response.ok && (!data || typeof data !== 'object' || Array.isArray(data) || (data.collectionIds !== undefined && !Array.isArray(data.collectionIds)))) {
+      throw Object.assign(new Error('The database collection directory was incomplete.'),{status:502});
+    }
     if (!response.ok) {
       const error = new Error(data?.error?.message || `Database collection discovery failed (${response.status})`);
       const normalized = firestoreErrorStatus(data, response.status);
@@ -316,7 +319,7 @@ function documentWritePath(collectionPath, documentId, options = {}) {
 
 // Directory pages are updated with the versioned structure in one commit.
 // Keep the first page inline for older readers, and check the generation on every read.
-const branchPageSize = 1000;
+export const branchPageSize = 1000;
 const directoryError = () => { throw Object.assign(new Error('Branch directory changed or is incomplete. Reload before continuing.'),{status:409}); };
 export function directoryWrites(write) {
   const rows = write.data?.Branches;
@@ -781,6 +784,9 @@ export async function listCollectionPage(env, collectionPath, options = {}) {
   const normalized = listOptions(options);
   const params = listQueryParams(normalized);
   const data = await firestoreRequest(env, `${collectionPath}?${params.toString()}`);
+  if (!data || typeof data!=='object' || Array.isArray(data) || (data.documents !== undefined && !Array.isArray(data.documents))) {
+    throw Object.assign(new Error('The database list response was incomplete.'), {status:502});
+  }
   const documents = (data.documents || []).map(firestoreDocumentToObject);
   return {
     documents,

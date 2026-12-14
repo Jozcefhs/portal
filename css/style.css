@@ -4307,4 +4307,10 @@ html[data-theme="dark"] .external-audit-finding{background:#0d1a29}
 [data-organisation-branches] [data-review] { margin-top:12px; }
 [data-organisation-branches] [data-issue] { color:#b42318; background:#fff1ef; font-weight:bold; }
 [data-organisation-branches] textarea { resize:vertical; }
+[data-organisation-branches] [data-lifecycle] .branch-actions { margin:10px 0; }
+[data-organisation-branches] [data-list] label { display:flex; gap:10px; align-items:center; padding:9px 4px; cursor:pointer; border-bottom:1px solid var(--line); }
+[data-organisation-branches] [data-list] input { width:18px; height:18px; min-height:0; flex:none; margin:0; }
+[data-organisation-branches] [data-list] label:has(:disabled) { cursor:default; color:var(--muted); }
+[data-organisation-branches] [data-summary-list] li { padding:6px; }
+[data-organisation-branches] .branch-danger { background:#b42318; border-color:#b42318; color:white; }
 [data-organisation-branches] [role=status]:empty { display:none; }

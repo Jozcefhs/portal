@@ -1,6 +1,7 @@
 import { getDocument, batchCommitLiteralDocuments } from '../lib/firestore.js';
 import { canonicalSchoolBranchId, invalidateSchoolStructureCache, normalizeSchoolStructure } from '../lib/school-scope.js';
 import { requireStaffSession } from '../lib/staff-auth.js';
+import { checkBranchAdditions } from '../lib/branch-retirements.js';
 import { readJsonBody } from '../lib/request-security.js';
 
 const documents = ['BirthCertificate', 'PreviousSchoolReport', 'PassportPhotograph', 'MedicalReport', 'TransferCertificateDoc', 'AcceptanceForm'];
@@ -73,6 +74,8 @@ async function handle({ env, request }, writing) {
     const [structure, requirements] = await Promise.all(['schoolStructure', 'admissionDocuments'].map(id => getDocument(env, 'settings', id)));
     if (!writing) return json({ ok: true, settings: snapshot(structure, requirements) });
     const writes = schoolSettingsWrites(input, structure, requirements, user.username);
+    const updated = writes.find(write => write.documentId === 'schoolStructure');
+    if (updated) await checkBranchAdditions(env,structure,updated.data.Branches);
     if (writes.length) {
       await batchCommitLiteralDocuments(env, writes);
       if (writes.some(write => write.documentId === 'schoolStructure')) invalidateSchoolStructureCache();

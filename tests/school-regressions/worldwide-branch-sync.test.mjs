@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { checkBranchAdditions } from '../../functions/lib/branch-retirements.js';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {existsSync} from 'node:fs';
@@ -118,7 +119,9 @@ test('faith HQ loads the online profile into desktop settings, saves 1,206 branc
   // Exercise the desktop API functions with synthetic storage and no credentials.
   const backend=readFileSync(new URL('../../functions/api/backend.js',import.meta.url),'utf8');
   const source=backend.slice(backend.indexOf('function normalizedOrganisationStructure('),backend.indexOf('// Inspection only: classifications'));
-  const io={...desktop,normalizeSchoolStructure,clean:v=>String(v??'').trim(),PUBLIC_PORTAL_CONTENT_DOCUMENT:'test',
+  const retired=[];
+  const io={...desktop,normalizeSchoolStructure,
+    checkBranchAdditions:(env,root,next)=>checkBranchAdditions(env,root,next,async()=>retired),clean:v=>String(v??'').trim(),PUBLIC_PORTAL_CONTENT_DOCUMENT:'test',
     getDocument:async(_,c,id)=>id==='schoolStructure'?hydrate():null,getWebBranding:async()=>null,
     applyPublicPortalContent:p=>p,resolveOrganizationConfig:()=>({Edition:'faith'}),resolveBranchEmailEnvironment:async()=>({env:{}}),
     normalizeEntranceSubjects:()=>[],documentStorageConfigured:()=>false,normalizeSchoolCode:()=>'',effectiveBranchProfile:async(_,profile)=>profile,
@@ -140,6 +143,20 @@ test('faith HQ loads the online profile into desktop settings, saves 1,206 branc
   assert.equal(reloaded.SchoolBranches,profile.SchoolBranches);
   await assert.rejects(api.saveOrganisationStructure({},{SchoolBranches:payload.slice(0,1000)}),{status:409});
   assert.deepEqual((await hydrate()).Branches,expected);
+
+  // A second session archives City 1199 while this desktop still holds 1,206 entries.
+  const id='city-1199';
+  const before=await hydrate();
+  retired.push({__id:id,__updateTime:'1',State:'archived',Name:'City 1199',Branch:before.Branches.find(b=>b.Id===id)});
+  store({...before,InactiveBranchIds:[id],Branches:before.Branches.filter(b=>b.Id!==id)});
+  await assert.rejects(api.saveOrganisationStructure({},{SchoolBranches:payload}),/archived|retired/i);
+  const active=(await api.getSchoolProfile({})).profile;
+  const [fresh,permitted]=registry(active.AvailableBranches,manager,active.SchoolBranches);
+  assert.equal(fresh.length,1205);
+  assert.ok(!permitted.includes(id));
+  await api.saveOrganisationStructure({},{SchoolBranches:fresh});
+  assert.deepEqual((await hydrate()).InactiveBranchIds,[id]);
+  assert.equal((await hydrate()).Branches.length,1205);
 });
 
 test('regional finance compares a local day across midnight and totals actual journal currencies separately',()=>{
