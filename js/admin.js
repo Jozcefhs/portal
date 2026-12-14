@@ -26495,7 +26495,7 @@ document.getElementById('regionalManagement').addEventListener('click', async ()
 document.getElementById('organisationBranchSettings').addEventListener('click', async () => {
   const signal = staffSessionAbortController.signal;
   try {
-    const { openBranchManager } = await import('./organisation-branches.js?v=20261214-lifecycle');
+    const { openBranchManager } = await import('./organisation-branches.js?v=20261214-lifecycle-history');
     if (signal.aborted) return;
     openBranchManager(staffFetch, signal, availableBranches, branches => {
       availableBranches = branches;

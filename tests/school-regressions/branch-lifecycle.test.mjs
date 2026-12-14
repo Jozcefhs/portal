@@ -124,7 +124,9 @@ test('Used branch detection covers nested records, staff, devices, transfers and
     if(collection==='ledger')assert.equal(options.pageToken,'more');
     return {documents:collections[collection]};
   };
-  const used=await branchesInUse({},targets,roots,page);
+  const used=await branchesInUse({},targets,roots,page,{
+    children:async(_,path)=>path==='schoolBranches/school'?['attendance']:['churchDonations']
+  });
   assert.deepEqual([...used].sort(),['church','device','officer','payment','school','transfer']);
   const f=fixture();
   f.io.used=()=>branchesInUse({},targets,roots,async()=>{throw new Error('partial');});

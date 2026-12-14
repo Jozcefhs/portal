@@ -135,16 +135,28 @@ export function firestoreDatabaseUrl(env) {
 }
 
 export async function listRootCollectionIds(env, options = {}) {
+  return discoverCollectionIds(env, 'documents:listCollectionIds', options);
+}
+
+export async function listChildCollectionIds(env, documentPath, options = {}) {
+  const parts = documentPath.split('/');
+  if (parts.length % 2 || parts.some(p => !p || p === '.' || p === '..')) {
+    throw new Error('Expected a document path for collection discovery.');
+  }
+  return discoverCollectionIds(env, 'documents/' + parts.map(encodeURIComponent).join('/') + ':listCollectionIds', options);
+}
+
+async function discoverCollectionIds(env, path, options) {
   const token = await getFirestoreAccessToken(env);
   const requestedSize = Number(options.pageSize || 100);
   const pageSize = Math.min(1000, Math.max(1, Number.isFinite(requestedSize) ? Math.floor(requestedSize) : 100));
   const collectionIds = [];
   let pageToken = clean(options.pageToken);
   for (let page = 0; page < 100; page += 1) {
-    const response = await fetch(`${firestoreDatabaseUrl(env)}/documents:listCollectionIds`, {
+    const response = await fetch(`${firestoreDatabaseUrl(env)}/${path}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pageSize, ...(pageToken ? { pageToken } : {}) })
+      body: JSON.stringify({ pageSize, ...(pageToken ? { pageToken } : {}), ...(options.readTime ? { readTime: options.readTime } : {}) })
     });
     const data = await response.json().catch(() => null);
     if (response.ok && (!data || typeof data !== 'object' || Array.isArray(data) || (data.collectionIds !== undefined && !Array.isArray(data.collectionIds)))) {
@@ -158,7 +170,12 @@ export async function listRootCollectionIds(env, options = {}) {
       error.upstreamCode = normalized.upstreamCode;
       throw error;
     }
-    collectionIds.push(...(Array.isArray(data.collectionIds) ? data.collectionIds.map(clean).filter(Boolean) : []));
+    for (const id of data.collectionIds || []) {
+      if (typeof id !== 'string' || !id || clean(id) !== id || id.includes('/')) {
+        throw Object.assign(new Error('The database collection directory was incomplete.'),{status:502});
+      }
+      collectionIds.push(id);
+    }
     pageToken = clean(data.nextPageToken);
     if (!pageToken) return [...new Set(collectionIds)].sort((a, b) => a.localeCompare(b));
   }

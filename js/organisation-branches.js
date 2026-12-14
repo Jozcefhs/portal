@@ -194,7 +194,7 @@ export function openBranchManager(staffFetch, signal, branches, onSave, onSwitch
     find('[data-archived]').setAttribute('aria-pressed',String(archived));
     find('[data-hint]').textContent = archived
       ? 'Restore a branch to make it available again with its original records and settings.'
-      : 'Archive to keep records for later. Delete is permanent and only available for unused branches. Main, default and working branches are protected.';
+      : 'Delete is permanent. Activity logs and automatic settings are kept and do not block deletion. Archive branches with records instead. Main, default and working branches are protected.';
     find('[data-list]').replaceChildren(...visible.map(row=>{
       const li = document.createElement('li');
       const label = document.createElement('label');
@@ -262,7 +262,7 @@ export function openBranchManager(staffFetch, signal, branches, onSave, onSwitch
   const descriptions = {
     archive:'These branches will leave active lists on the portal and on the next desktop profile load. Records and settings will be kept. Staff assigned only to these branches will lose access until restored or reassigned.',
     restore:'These branches will be available again with their original IDs. Previous staff assignments will apply again.',
-    delete:'These branch entries cannot be restored. Their codes and names will stay reserved to prevent an older desktop from adding them back.'
+    delete:'These branch entries cannot be restored. Audit history will be kept. Their codes and names will stay reserved to prevent an older desktop from adding them back.'
   };
   actions.forEach(button => button.onclick = () => {
     const action = button.dataset.action, ids = [...selected];
