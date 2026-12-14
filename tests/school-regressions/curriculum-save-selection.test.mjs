@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-test('select a class, remove Music, add Art and save; the class and its saved subjects stay selected', () => {
+test('select a class, remove Music, add Art and save; the class and its saved subjects stay selected', () => runSave(false));
+test('Junior administrator sees the protected marks, cancels a blank subject removal and then confirms it', () => runSave(true));
+
+function runSave(junior) {
   const source = readFileSync(new URL('../../js/admin.js', import.meta.url), 'utf8');
   const names = ['academicIsActive', 'academicSavedClassSubjectIds', 'bindAcademicClassSubjectSelection',
     'academicCheckedValues', 'setAcademicCheckedValues', 'academicCheckboxInputs', 'updateAcademicCheckboxCount',
@@ -37,8 +40,20 @@ test('select a class, remove Music, add Art and save; the class and its saved su
     const setStatus = (_el, message) => { document.querySelector('output').textContent = message; };
     const row = SubjectId => ({ClassId:'Pre-nursery', SessionId:'Session', TermId:'First', SubjectId,
       OfferingId:SubjectId, RevisionToken:'v1', Status:'Active'});
-    let saved;
+    let saved, attempts=0;
+    const dialogs=[];
+    window.DynamaxDialogs={
+      alert:async options=>dialogs.push(options.items.join(' ')),
+      confirm:async options=>{dialogs.push(options.items.join(' '));return dialogs.length===3;}
+    };
     async function academicManagementRequest(action, payload) {
+      if (${junior}) {
+        attempts++;
+        if(payload.RemoveOfferings.some(r=>r.OfferingId==='Science'))
+          throw Object.assign(new Error('Saved marks'),{code:'ACADEMIC_OFFERING_SCORES_PROTECTED',issues:['JSS 3 / Gold / Science · P1 · CA1 0'],issueCount:1});
+        if(!payload.ConfirmSubjectRemoval)
+          throw Object.assign(new Error('Review changes'),{code:'ACADEMIC_CONFIRM_SUBJECT_REMOVAL',issues:['JSS 3 / Music · 5 active pupils']});
+      }
       saved = {action, removed:payload.RemoveOfferings.map(x => x.OfferingId), subjects:payload.SubjectIds};
       return {offerings:payload.SubjectIds.map(row)};
     }
@@ -48,6 +63,21 @@ test('select a class, remove Music, add Art and save; the class and its saved su
       bindAcademicClassSubjectSelection(panelEl.querySelector('form'), data.offerings);
       ${source.slice(start,end)}
     }
+    if (${junior}) {
+      renderAcademicManagement({offerings:[row('Math'),row('Music'),row('Science')]});
+      const toggle=v=>panelEl.querySelector('[value="'+v+'"]').click();
+      const submit=()=>panelEl.querySelector('button').click();
+      toggle('JSS 3');toggle('Science');submit();
+      setTimeout(()=>{
+        if(saved)throw Error('Protected subject saved');
+        toggle('Science');toggle('Music');submit();
+        setTimeout(()=>{
+          if(saved)throw Error('Cancellation saved');
+          submit();
+          setTimeout(()=>document.querySelector('output').textContent=JSON.stringify({attempts,dialogs,saved}),0);
+        },0);
+      },0);
+    } else {
     renderAcademicManagement({offerings:[row('Math'),row('Music')]});
     for (const value of ['Pre-nursery','Music','Art']) panelEl.querySelector('[value="'+value+'"]').click();
     panelEl.querySelector('button').click();
@@ -56,12 +86,13 @@ test('select a class, remove Music, add Art and save; the class and its saved su
       if (!observed.textContent) observed.textContent = JSON.stringify({saved,
         selected:[...panelEl.querySelectorAll(':checked')].map(x => x.value)});
     }, 0);
+    }
     </script>`;
 
   const directory = mkdtempSync(join(tmpdir(), 'school-curriculum-'));
   try {
     const path = join(directory, 'test.html');
-    writeFileSync(path, fixture);
+    writeFileSync(path, junior ? fixture.replaceAll('Pre-nursery','JSS 3').replaceAll('Art','Science') : fixture);
     const chrome = process.env.CHROME_BIN || (process.platform === 'win32'
       ? [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean)
         .map(base => join(base,'Google/Chrome/Application/chrome.exe')).find(existsSync)
@@ -72,9 +103,12 @@ test('select a class, remove Music, add Art and save; the class and its saved su
       {encoding:'utf8', timeout:45000, windowsHide:true, stdio:['ignore','pipe','pipe']});
     const value = html.match(/<output id="observed">([^<]*)<\/output>/)?.[1];
     assert.ok(value?.startsWith('{'), value || 'The browser did not complete the save.');
-    assert.deepEqual(JSON.parse(value), {saved:{action:'bulkApplyAcademicSubjects',removed:['Music'],subjects:['Math','Art']},
+    if(junior)assert.deepEqual(JSON.parse(value),{attempts:4,dialogs:['JSS 3 / Gold / Science · P1 · CA1 0',
+      'JSS 3 / Music · 5 active pupils','JSS 3 / Music · 5 active pupils'],
+      saved:{action:'bulkApplyAcademicSubjects',removed:['Music'],subjects:['Math','Science']}});
+    else assert.deepEqual(JSON.parse(value), {saved:{action:'bulkApplyAcademicSubjects',removed:['Music'],subjects:['Math','Art']},
       selected:['Pre-nursery','Math','Art']});
   } finally {
     rmSync(directory, {recursive:true, force:true, maxRetries:5, retryDelay:150});
   }
-});
+}

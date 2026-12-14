@@ -35,10 +35,96 @@ export function compulsoryMembershipUpdates(memberships,offerings,classes,remove
   });
 }
 
-// The setup change and its existing learner rosters commit together. Query only
-// selected classes/periods; transaction reads guard concurrent setup/placement
-// edits without writing unchanged catalogue rows or fetching any scores.
-export async function commitAcademicOfferingSetup(env,writes,offerings,state,user,dependencies={},removed=[]) {
+// Older pupil records may predate a compulsory subject. Derive the current
+// junior roster for score entry, review and results without writing on read.
+export function withJuniorCoreSubjects(state) {
+  const junior=new Set(state.classes.filter(c=>active(c)&&c.SchoolStage==='junior-secondary').map(c=>c.ClassId));
+  const available=new Set(state.subjects.filter(active).map(s=>s.SubjectId));
+  const byClass=new Map();
+  for(const row of state.offerings){
+    if(!active(row)||!junior.has(row.ClassId)||!available.has(row.SubjectId))continue;
+    if(!byClass.has(row.ClassId))byClass.set(row.ClassId,[]);
+    byClass.get(row.ClassId).push(row);
+  }
+  return state.studentMemberships.map(member=>{
+    if(!active(member)||member.SchoolSection!=='secondary'||!byClass.has(member.ClassId))return member;
+    const ids=byClass.get(member.ClassId).filter(o=>sameScope(o,member)&&(!o.ArmId||o.ArmId===member.ArmId)).map(o=>o.SubjectId);
+    if(!ids.length)return member;
+    return {...member,SubjectIds:unique([...(member.SubjectIds||[]),...ids]),
+      CoreSubjectIds:unique([...(member.CoreSubjectIds||[]),...ids])};
+  });
+}
+
+function markLabels(score,sheet) {
+  const names=new Map((sheet?.AssessmentComponents||[]).map(c=>[c.Id,c.Name||c.Id]));
+  return (score.ComponentScores||[]).flatMap(component=>{
+    const cells=component.Parts?.length?component.Parts:[component];
+    return cells.flatMap(cell=>{
+      const value=clean(cell.RawScore);
+      if(!value&&(!cell.State||cell.State==='Missing'))return [];
+      const label=names.get(component.ComponentId)||component.ComponentId||'Mark';
+      return [[label,cell.PartId,value||cell.State].filter(Boolean).join(' ')];
+    });
+  });
+}
+
+function removalError(code,message,issues) {
+  return Object.assign(new Error(message),{status:409,code,issues:issues.slice(0,500),issueCount:issues.length});
+}
+
+// Read affected subjects only, inside the membership transaction. A confirmation
+// never overrides recorded marks, even if the teacher saved during the prompt.
+async function checkRemovalHistory({removed,armOfferings,members,state,query,confirmRemoval}) {
+  const issues=[],summary=[];
+  const groupKey=r=>JSON.stringify([r.BranchId,r.SchoolSection,r.SessionId,r.TermId,r.ClassId]);
+  const groups=Map.groupBy(removed,groupKey);
+  for(const rows of groups.values()){
+    const target=rows[0];
+    const className=state.classes.find(c=>c.ClassId===target.ClassId)?.Name||target.ClassId;
+    const label=(row,armId)=>{
+      const arm=state.arms?.find(a=>a.ArmId===armId)?.Name||armId;
+      return [className,arm,state.subjects.find(s=>s.SubjectId===row.SubjectId)?.Name||row.SubjectId].filter(Boolean).join(' / ');
+    };
+    const losesOffering=(o,armId)=>(!o.ArmId||o.ArmId===armId)
+      &&!armOfferings.some(a=>active(a)&&sameScope(a,o)&&a.SubjectId===o.SubjectId&&a.ArmId===armId&&a.OfferingId!==o.OfferingId);
+    const roster=members.filter(m=>active(m)&&sameScope(m,target));
+    for(const o of rows){
+      const count=roster.filter(m=>losesOffering(o,m.ArmId)).length;
+      summary.push(label(o,o.ArmId)+' · '+count+' active pupil'+(count===1?'':'s'));
+    }
+    const ids=unique(rows.map(o=>o.SubjectId));
+    for(let i=0;i<ids.length;i+=10){
+      const subjects=ids.slice(i,i+10);
+      const filters=['BranchId','SessionId','TermId','ClassId'].map(field=>({field,op:'==',value:target[field]}));
+      filters.push({field:'SubjectId',op:'in',value:subjects});
+      const keys=['BranchId','SchoolSection','SessionId','TermId','ClassId','ArmId','SubjectId','SheetId'];
+      const affected=r=>sameScope({...r,SchoolSection:r.SchoolSection||target.SchoolSection},target)
+        &&subjects.includes(r.SubjectId)&&rows.some(o=>o.SubjectId===r.SubjectId&&losesOffering(o,r.ArmId));
+      const sheets=(await query('academicScoreSheets',filters,[...keys,'Status','AssessmentComponents','ComponentReviews'])).filter(affected);
+      const scores=(await query('academicStudentScores',filters,[...keys,'StudentRef','ComponentScores','CompletionStatus','LockedScoreCellIds'])).filter(affected);
+      const saved=new Map(sheets.map(s=>[s.SheetId,s]));
+      for(const sheet of sheets){
+        const reviews=Object.values(sheet.ComponentReviews||{}).filter(r=>r.Status&&r.Status!=='Draft');
+        if((sheet.Status&&sheet.Status!=='Draft')||reviews.length){
+          issues.push(label(sheet,sheet.ArmId)+' · '+[sheet.Status,...reviews.map(r=>[r.Name,r.Status].join(' '))].filter(Boolean).join(', '));
+        }
+      }
+      for(const score of scores){
+        const marks=markLabels(score,saved.get(score.SheetId));
+        if(!marks.length&&score.CompletionStatus!=='Complete'&&!score.LockedScoreCellIds?.length)continue;
+        const member=roster.find(m=>m.StudentRef===score.StudentRef);
+        issues.push([label(score,score.ArmId),member?.StudentName||member?.DisplayName,score.StudentRef,
+          marks.join(', ')||'Saved score record'].filter(Boolean).join(' · '));
+      }
+    }
+  }
+  if(issues.length)throw removalError('ACADEMIC_OFFERING_SCORES_PROTECTED',
+    'These subjects have recorded marks or submitted reviews. No changes were saved. Keep the listed subjects checked and save again.',issues);
+  if(!confirmRemoval)throw removalError('ACADEMIC_CONFIRM_SUBJECT_REMOVAL',
+    'Review the subjects and affected pupils. Removing these subjects changes the class register for this term. No recorded marks were found.',summary);
+}
+
+export async function commitAcademicOfferingSetup(env,writes,offerings,state,user,dependencies={},removed=[],options={}) {
   if(!removed.length&&!compulsoryMembershipUpdates(offerings.map(row=>({...row,SubjectIds:[],CoreSubjectIds:[]})),offerings,state.classes).length)
     return (dependencies.commit||batchCommitDocuments)(env,writes);
   const token=await (dependencies.token||getFirestoreAccessToken)(env),base=(dependencies.base||firestoreBaseUrl)(env);
@@ -65,7 +151,19 @@ export async function commitAcademicOfferingSetup(env,writes,offerings,state,use
     const response=await request(`${base}:batchGet`,{method:'POST',headers,body:JSON.stringify({documents:paths,transaction})});
     const documents=await response.json();
     if(!response.ok||!Array.isArray(documents)||documents.some(row=>row.error)||guards.some(row=>!documents.some(item=>item.found?.name===row.__name&&item.found.updateTime===row.__updateTime)))throw fail();
-    const changes=compulsoryMembershipUpdates(members,offerings,state.classes,removed,armOfferings),timestamp=new Date().toISOString();
+    if(removed.length){
+      const query=async(collection,filters,select)=>{
+        const {structuredQuery}=buildStructuredQuery(collection,{filters,select,limit:5001});
+        const result=await request(`${base}:runQuery`,{method:'POST',headers,body:JSON.stringify({structuredQuery,transaction})});
+        const data=await result.json();
+        if(!result.ok||!Array.isArray(data)||data.some(row=>row.error))throw fail();
+        const rows=data.filter(row=>row.document).map(row=>firestoreDocumentToObject(row.document));
+        if(rows.length>5000)throw fail();
+        return rows;
+      };
+      await checkRemovalHistory({removed,armOfferings,members,state,query,confirmRemoval:options.confirmRemoval===true});
+    }
+    const changes=options.historyOnly?[]:compulsoryMembershipUpdates(members,offerings,state.classes,removed,armOfferings),timestamp=new Date().toISOString();
     const actor=clean(user.displayName||user.DisplayName||user.username||user.Username)||'Academic Management';
     const finalWrites=[...writes,...changes.map(({member,data})=>({collectionPath:'academicStudentMemberships',documentId:member.__id,
       data:{...data,UpdatedAt:timestamp,UpdatedBy:actor},updateMask:[...Object.keys(data),'UpdatedAt','UpdatedBy'],updateTime:member.__updateTime}))];

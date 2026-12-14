@@ -17,7 +17,7 @@ import { academicResultWithSubjectLabels } from './academic-result-subject-label
 import { buildAcademicClassScoreRegister } from './academic-class-score-register.js';
 import { activeAcademicStudentRoster, academicRosterWithStudentStatuses } from './academic-student-status-roster.js';
 import { academicTeacherScoreClassrooms, loadAcademicClassroomScoreRegister } from './academic-classroom-score-register.js';
-import { commitAcademicOfferingSetup } from './academic-compulsory-subjects.js';
+import { commitAcademicOfferingSetup, withJuniorCoreSubjects } from './academic-compulsory-subjects.js';
 import { loadAcademicAuditLog, scoreCorrectionHistory } from './academic-audit-log.js';
 import { loadAcademicReviewArmSummary } from './academic-review-arm-summary.js';
 import { academicDuplicateScoreResolution } from './academic-duplicate-score-resolution.js';
@@ -1198,7 +1198,7 @@ const ACADEMIC_RECORD_DEPENDENCY_STATE_KEYS = Object.freeze({
   arm: Object.freeze(['classes', 'arms', 'offerings', 'teacherAllocations', 'studentMemberships', 'sessions', 'terms']),
   subject: Object.freeze(['subjects', 'departments', 'offerings', 'teacherAllocations', 'studentMemberships', 'sessions', 'terms', 'cbtTests', 'timetableEntries']),
   department: Object.freeze(['departments', 'arms', 'studentMemberships', 'sessions', 'terms']),
-  offering: Object.freeze(['offerings', 'teacherAllocations', 'studentMemberships', 'sessions', 'terms']),
+  offering: Object.freeze(['classes', 'arms', 'subjects', 'offerings', 'teacherAllocations', 'studentMemberships', 'sessions', 'terms']),
   teacherallocation: Object.freeze(['teacherAllocations'])
 });
 const ACADEMIC_RECORD_DEFAULT_VIEW = Object.freeze({
@@ -2130,6 +2130,19 @@ export function submissionCalendarState(branchState, scope) {
 
 async function loadScopedAcademicState(env, scope, requestedKeys, scoreReadScope = {}) {
   const state = scopedAcademicState(await loadAcademicState(env, scope.branchId, requestedKeys, scoreReadScope), scope);
+  // Resolve only the Junior curriculum needed for current academic work. Do
+  // not change historical score sheets, result snapshots or senior choices.
+  if (scope.section === 'secondary' && state.studentMemberships.length && requestedKeys.includes('subjects')
+      && (requestedKeys.includes('scoreSheets') || requestedKeys.includes('cbtTests') || requestedKeys.includes('termResults'))
+      && state.classes.some(row => row.SchoolStage === 'junior-secondary'
+        && (!scoreReadScope.ClassId || row.ClassId === scoreReadScope.ClassId))) {
+    const offerings = requestedKeys.includes('offerings') ? state.offerings : scopedAcademicRows(
+      await queryCollectionPages(env, ACADEMIC_MANAGEMENT_COLLECTIONS.offerings, {
+        filters: academicWorkspaceRecordFilters('offerings',scope.branchId,{...scoreReadScope,WorkspaceRead:true}),
+        pageSize:250,maxRows:50000
+      }),scope);
+    state.studentMemberships = withJuniorCoreSubjects({...state,offerings});
+  }
   if (scope.section !== 'primary' && requestedKeys.includes('subjects') && (requestedKeys.includes('departments') || scoreReadScope.IncludeCurriculumSettings)) state.curriculumSettings = await getDocument(env, 'settings', academicCurriculumSettingId(scope.branchId)) || {};
   return state;
 }
@@ -2639,6 +2652,9 @@ export async function saveAcademicManagementRecord(env, user = {}, input = {}) {
   if (existing && effectiveAcademicSection(existing, scope) !== scope.section) throw failure('This academic record belongs to another school section.', 403);
   const normalizedInput = type === 'studentmembership' && !existing ? { ...input, Status: 'Active' } : input;
   const record = definition.normalize(normalizedInput, scope, existing);
+  if (type === 'offering' && existing && ['SessionId','TermId','ClassId','SubjectId','ArmId'].some(key=>clean(record[key])!==clean(existing[key]))) {
+    throw failure('Remove the old subject assignment first, then add the new one. This keeps student marks linked to the correct classroom.',409,'ACADEMIC_OFFERING_SCOPE_CHANGED');
+  }
   if (type === 'armtemplate' && !existing) {
     if (existingAcademicArmTemplate(state.armTemplates, record)) {
       const response = await bootstrapAcademicManagement(env, user, {
@@ -2693,9 +2709,14 @@ export async function saveAcademicManagementRecord(env, user = {}, input = {}) {
     appendAcademicPlacementGuards(writes, state, scope);
   }
   try {
-    if (type === 'offering') await commitAcademicOfferingSetup(env,writes,[record],state,user);
+    if (type === 'offering' && existing && statusActive(existing) && !statusActive(record)) {
+      if (!existing.ArmId) throw failure('Uncheck this subject in the class curriculum and save to review affected pupils before removal.',409,'ACADEMIC_CURRICULUM_REMOVAL_REQUIRED');
+      await commitAcademicOfferingSetup(env,writes,[],state,user,{},[existing],{confirmRemoval:true,historyOnly:true});
+    }
+    else if (type === 'offering') await commitAcademicOfferingSetup(env,writes,[record],state,user);
     else await batchCommitDocuments(env, writes);
   } catch (error) {
+    if (error.code==='ACADEMIC_OFFERING_SCORES_PROTECTED'||error.code==='ACADEMIC_CURRICULUM_REMOVAL_REQUIRED') throw error;
     if ([409, 412].includes(Number(error?.status))) {
       throw failure('This academic record changed while it was being saved. Reload and try again.', 409, 'ACADEMIC_WRITE_CONFLICT');
     }
@@ -3395,10 +3416,12 @@ export async function bulkApplyAcademicSubjects(env, user = {}, input = {}) {
   if (createdRecords.length || removed.length) writes.push(auditWrite(user, 'BULK APPLY', 'offering', {
     BranchId: scope.branchId, SchoolSection: scope.section,
     SessionId: clean(input.SessionId), TermId: clean(input.TermId), OfferingId: `bulk-${Date.now()}`
-  }, `${createdRecords.length} class-subject offering(s) added; ${skipped} kept. Removed: ${removed.map(row => row.OfferingId).join(', ') || 'none'}.`));
+  }, `${createdRecords.length} class-subject offering(s) added; ${skipped} kept. Removed: ${removed.map(row =>
+    findById(state.classes,row.ClassId).Name+' / '+(findById(state.subjects,row.SubjectId)?.Name||row.SubjectId)).join(', ') || 'none'}.`));
   const linked = await commitAcademicOfferingSetup(env,writes,projected.offerings.filter(row =>
     row.SessionId === input.SessionId && row.TermId === input.TermId && classIds.includes(row.ClassId)
-    && subjectIds.includes(row.SubjectId) && !row.ArmId && statusActive(row)),state,user,{},removed);
+    && subjectIds.includes(row.SubjectId) && !row.ArmId && statusActive(row)),state,user,{},removed,
+    {confirmRemoval:input.ConfirmSubjectRemoval===true});
   const response = await bootstrapAcademicManagement(env, user, {
     ...input, BranchId: scope.branchId, SchoolSection: scope.section, View: 'offerings'
   });
@@ -5224,7 +5247,8 @@ export async function archiveAcademicManagementRecord(env, user = {}, input = {}
     auditWrite(user, 'ARCHIVE', type, archived, clean(existing.Name || existing.StudentRef || existing.TeacherUsername))
   ];
   if (catalogueChange) writes.push(branchClassCatalogueRevisionWrite(scope.branchId, catalogueRevision, actorName(user), nowIso()));
-  await commitAcademicBatch(env, writes, 'The classroom or academic record changed while archiving. Refresh and try again; no partial changes were saved.');
+  if (type==='offering') await commitAcademicOfferingSetup(env,writes,[],state,user,{},[existing],{confirmRemoval:true,historyOnly:true});
+  else await commitAcademicBatch(env, writes, 'The classroom or academic record changed while archiving. Refresh and try again; no partial changes were saved.');
   const response = await bootstrapAcademicManagement(env, user, {
     ...input, BranchId: scope.branchId, SchoolSection: scope.section,
     View: academicRecordResponseView(input, type)
@@ -5286,7 +5310,8 @@ export async function deleteAcademicManagementRecord(env, user = {}, input = {})
     for (const classroomRecord of classroomTargets) writes.push(...academicPermanentDeleteWrites(user, 'arm', classroomRecord));
   }
   if (catalogueChange) writes.push(branchClassCatalogueRevisionWrite(scope.branchId, catalogueRevision, actorName(user), nowIso()));
-  await commitAcademicBatch(env, writes, 'This academic record changed while it was being deleted. Reload and try again.');
+  if (type==='offering') await commitAcademicOfferingSetup(env,writes,[],state,user,{},[existing],{confirmRemoval:true,historyOnly:true});
+  else await commitAcademicBatch(env, writes, 'This academic record changed while it was being deleted. Reload and try again.');
   const response = await bootstrapAcademicManagement(env, user, {
     ...input, BranchId: scope.branchId, SchoolSection: scope.section,
     View: academicRecordResponseView(input, type)
@@ -6585,6 +6610,9 @@ async function academicScoreSheetContext(env, user, input, capability = 'canEnte
     && row.ClassId === candidate.ClassId && (!candidate.ArmId || clean(row.ArmId) === candidate.ArmId))
     : academicScoreRoster(state, candidate);
   const roster = await academicOperationalStudentRoster(env, scope, state, candidates, options.rosterProfiles);
+  if (!roster.length && existing && schoolClass.SchoolStage==='junior-secondary' && !candidates.length) {
+    throw failure(`No current pupil allocation for ${schoolClass.Name} / ${subject.Name}. Saved marks are preserved. Check Class subjects → Junior curriculum for this term, restore the subject if applicable, then reload the scorebook.`,409,'ACADEMIC_JUNIOR_SUBJECT_INACTIVE');
+  }
   if (!roster.length) throw failure('No students in this classroom are allocated to the selected subject.', 409, 'ACADEMIC_SCORE_ROSTER_EMPTY');
   let scheme;
   if (existing) {

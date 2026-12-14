@@ -13747,7 +13747,7 @@ function bindAcademicClassSubjectSelection(form, offerings = []) {
       : selectedClasses.length === 1
         ? `${savedCheckedCount} saved subject${savedCheckedCount === 1 ? '' : 's'} checked for this class.`
         : `${savedCheckedCount} subject${savedCheckedCount === 1 ? '' : 's'} shared by all selected classes checked. ${mixed.size} saved in only some classes and not auto-checked.`;
-    if (summary && form._academicOfferingRemovals.length) summary.textContent += ` Saving will remove ${form._academicOfferingRemovals.length} subject assignment(s).`;
+    if (summary && form._academicOfferingRemovals.length) summary.textContent += ` Saving will check ${form._academicOfferingRemovals.length} subject assignment(s) for recorded marks before removal.`;
   };
   form.addEventListener('change', (event) => {
     const input = event.target;
@@ -15086,7 +15086,7 @@ function academicOfferingsWorkspace(data, rows) {
       ${academicCheckboxField({
         name: 'SubjectIds', label: secondary ? 'Applicable Junior Secondary subjects' : 'Applicable Primary subjects', required: true, idPrefix: 'compulsory-curriculum-subjects',
         options: subjects.map((row) => ({ value: row.SubjectId, label: `${row.Code} - ${row.Name}` })),
-        help: 'Uncheck a saved subject and save to remove its class-wide assignment for the selected term. A dash means only some selected classes offer the subject.'
+        help: 'Uncheck a saved subject and save to review its removal for this term. Subjects with recorded marks or submitted sheets are protected. A dash means only some selected classes offer the subject.'
       })}
       <p class="muted" data-academic-curriculum-summary aria-live="polite">Select a class to see its saved subjects.</p>
       <button type="submit">Save subjects for selected ${secondary ? 'JSS' : 'Primary'} classes</button>
@@ -22001,7 +22001,21 @@ function bindAcademicManagement() {
         if (curriculum || allocation) form.inert = true;
         let data;
         try {
-          data = await academicManagementRequest(form.dataset.academicWorkflow, payload);
+          try {
+            data = await academicManagementRequest(form.dataset.academicWorkflow, payload);
+          } catch (error) {
+            if (!curriculum) throw error;
+            if (!form.isConnected || scope !== staffWorkspaceReadScope() || activeSection !== 'academics'
+                || academicManagementLoadRequest !== loadRequest) return;
+            if (error.code !== 'ACADEMIC_CONFIRM_SUBJECT_REMOVAL') throw error;
+            const confirmed = await window.DynamaxDialogs.confirm({
+              title: 'Remove unchecked subjects?', tone:'danger', confirmText:'Remove subjects',
+              message:error.message, items:error.issues, detailsLabel:'Class, subject and pupils affected'
+            });
+            if (!confirmed || !form.isConnected || scope !== staffWorkspaceReadScope() || activeSection !== 'academics'
+                || academicManagementLoadRequest !== loadRequest) return;
+            data = await academicManagementRequest(form.dataset.academicWorkflow, {...payload,ConfirmSubjectRemoval:true});
+          }
         } finally {
           if (curriculum || allocation) form.inert = false;
         }
@@ -22022,6 +22036,17 @@ function bindAcademicManagement() {
         }
         await showAcademicSubjectWorkflowFeedback(form, { data });
       } catch (error) {
+        if (error.code === 'ACADEMIC_OFFERING_SCORES_PROTECTED') {
+          if (!form.isConnected) return;
+          await window.DynamaxDialogs.alert({
+            title:'Subjects protected by saved scores', message:error.message, tone:'danger',
+            items:error.issues, confirmText:'Return to curriculum',
+            detailsLabel:error.issueCount > error.issues.length
+              ? `Showing ${error.issues.length} of ${error.issueCount} entries`
+              : 'Affected sheets, pupils and saved marks'
+          });
+          return;
+        }
         setStatus(status, error.message || String(error), 'bad');
         await showAcademicSubjectWorkflowFeedback(form, { error });
       }
