@@ -385,8 +385,25 @@ async function migrateStaffNames(env, actor) {
 }
 
 async function importUsers(env, actor, body) {
-  const users = Array.isArray(body.users) ? body.users.slice(0, 500) : [];
+  const users = Array.isArray(body.users) ? body.users : [];
   if (!users.length) { const err = new Error('Choose a CSV containing at least one staff row.'); err.status = 400; throw err; }
+  if (users.length > 500) throw Object.assign(new Error('Split this staff batch into smaller requests.'), {status:400});
+  const { importId, offset, total } = body;
+  let receiptId, scope;
+  if (importId !== undefined || offset !== undefined || total !== undefined) {
+    if (users.length > 25 || !/^[a-f0-9-]{36}$/i.test(clean(importId)) || !Number.isInteger(offset) || offset < 0
+      || !Number.isInteger(total) || total > 1000 || offset + users.length > total) {
+      throw Object.assign(new Error('Invalid staff batch. Choose up to 1,000 staff per CSV.'), {status:400});
+    }
+    receiptId = clean(importId) + '-' + offset;
+    scope = JSON.stringify([lower(actor.username), normalizeOrganizationEdition(actor.edition), actorBranchScope(actor),
+      total, users.map(row => lower(row?.Username || row?.username))]);
+    const saved = await getDocument(env, 'staffImportBatches', receiptId);
+    if (saved) {
+      if (saved.Scope !== scope) throw Object.assign(new Error('Staff batch belongs to another import or branch.'), {status:409});
+      return { ...saved.Result, replayed:true };
+    }
+  }
   let state = await beginStaffAccountChange(env);
   const existingRows = state.rows;
   const edition = normalizeOrganizationEdition(actor.edition);
@@ -500,17 +517,27 @@ async function importUsers(env, actor, body) {
     }
     batch.push(...group);
   }
-  if (batch.length) await commitStaffAccountChanges(env, state, batch);
   const imported = writes.length;
   const passwordSetupRequired = writes.filter((write) => write.data.PasswordSetupRequired === true).length;
-  await audit(env, actor, 'BULK IMPORT', `${imported} staff`, `${failures.length} failed`, actorBranchScope(actor) || 'main');
-  return {
+  const result = {
     ok: true,
     message: `${imported} staff account(s) uploaded${failures.length ? `; ${failures.length} failed` : ''}${passwordSetupRequired ? `; ${passwordSetupRequired} require password setup` : ''}.`,
     imported,
     failures,
     passwordSetupRequired
   };
+  if (receiptId) {
+    // Resumable uploads contain at most 25 staff. Commit their receipt, accounts
+    // and audits atomically, even if the browser misses the response.
+    batch.push({
+      collectionPath: 'staffImportBatches', documentId: receiptId, exists: false, restoreJsonTypes: true,
+      data: { Scope: scope, Result: result, CreatedAt: nowIso() }
+    });
+    batch.push(staffAuditWrite(actor, 'BULK IMPORT', `${imported} staff`, `${failures.length} failed`, actorBranchScope(actor) || 'main'));
+  }
+  if (batch.length) await commitStaffAccountChanges(env, state, batch);
+  if (!receiptId) await audit(env, actor, 'BULK IMPORT', `${imported} staff`, `${failures.length} failed`, actorBranchScope(actor) || 'main');
+  return result;
 }
 
 async function deleteUser(env, actor, body) {

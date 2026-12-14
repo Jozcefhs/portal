@@ -25332,7 +25332,7 @@ function renderStaffUsers() {
       <div class="workflow-primary-actions"><button type="button" id="newStaffUser">+ New Staff Account</button><button type="button" id="uploadStaffCsv">Upload Staff CSV</button><button type="button" class="workflow-icon-action" id="staffCsvTemplate">CSV Template</button><button type="button" class="workflow-icon-action" id="refreshStaffUsers">Refresh</button><input type="file" id="staffCsvFile" accept=".csv,text/csv" hidden></div>
     </div>
     <p id="staffUsersStatus" class="status"></p>
-    <p class="muted">Staff CSV imports require only Username, FirstName and Surname. All other columns are optional. If Password is blank, open the imported account and set one before that staff member signs in.</p>
+    <p class="muted">Upload up to 1,000 staff per CSV. Staff CSV imports require only Username, FirstName and Surname. All other columns are optional. Active accounts count towards your subscription limit. If interrupted, select the same CSV again in this tab to resume. If Password is blank, open the imported account and set one before that staff member signs in.</p>
     <div class="workflow-kpis staff-user-kpis">
       <div><small>Total Accounts</small><strong>${staffUsersData.length}</strong><span>Database staff users</span></div>
       <div><small>Active</small><strong>${activeUsers}</strong><span>${otherBranchActiveUsers ? `${otherBranchActiveUsers} more in other branches` : 'Can sign in'}</span></div>
@@ -25970,8 +25970,8 @@ async function importOrganizationCsv(event, options, status) {
 function downloadStaffCsvTemplate() {
   const schoolEdition = resolveDashboardEdition(currentUser || {}) === 'school';
   const content = schoolEdition
-    ? 'Username,FirstName,Surname,MiddleName,Role,Department,BranchId,SchoolSectionAccess,Password,Active,MustChangePassword,ApprovalEnabled,ApprovalMaxAmount,ApprovalAccounts,BiometricLookupEnabled,TabAccess\nada.okafor,Ada,Okafor,Grace,Front Desk,Administration,main,All,ChangeMe123,YES,YES,NO,0,"6010,6090",NO,"admissions,students"\n'
-    : 'Username,FirstName,Surname,MiddleName,Role,Department,BranchId,Password,Active,MustChangePassword,ApprovalEnabled,ApprovalMaxAmount,ApprovalAccounts,TabAccess\nada.okafor,Ada,Okafor,Grace,Church Administrator,Administration,main,ChangeMe123,YES,YES,NO,0,"6010,6090","members,services,offerings"\n';
+    ? 'Username,FirstName,Surname,MiddleName,Role,Department,BranchId,SchoolSectionAccess,Password,Active,MustChangePassword,ApprovalEnabled,ApprovalMaxAmount,ApprovalAccounts,BiometricLookupEnabled,TabAccess\nada.okafor,Ada,Okafor,Grace,Front Desk,Administration,main,All,,YES,YES,NO,0,,NO,\n'
+    : 'Username,FirstName,Surname,MiddleName,Role,Department,BranchId,Password,Active,MustChangePassword,ApprovalEnabled,ApprovalMaxAmount,ApprovalAccounts,TabAccess\nada.okafor,Ada,Okafor,Grace,Front Desk,Administration,main,,YES,YES,NO,0,,\n';
   downloadCsvFile('staff_upload_template.csv', content);
 }
 
@@ -25989,25 +25989,58 @@ async function importStaffCsv(event) {
   const normalText = clean(button?.textContent) || 'Upload Staff CSV';
   input.dataset.importing = 'true';
   if (button) setButtonLoading(button, true, 'Importing staff...', normalText);
+  const user = currentUser, branch = selectedBranchId;
+  const stillHere = () => user === currentUser && branch === selectedBranchId && input.isConnected;
+  let pending = false;
   try {
-    const users = parseCsv(await file.text());
+    const users = parseCsv(await file.text(), true);
+    if (users.length > 1000) throw new Error('Choose a CSV with at most 1,000 staff accounts.');
     if (!users.length) throw new Error('The CSV has no staff data rows. Download the template and try again.');
     const headers = new Set(Object.keys(users[0] || {}));
     const missing = STAFF_IMPORT_REQUIRED_COLUMNS.filter((column) => !headers.has(column));
     if (missing.length) throw new Error(`The CSV is missing required column${missing.length === 1 ? '' : 's'}: ${missing.join(', ')}.`);
+    const names = new Map();
+    users.forEach((row, index) => {
+      const missing = STAFF_IMPORT_REQUIRED_COLUMNS.find(key => !clean(row[key]));
+      if (missing) throw new Error('Row ' + (index + 2) + ' requires ' + missing + '.');
+      const name = clean(row.Username).toLowerCase();
+      if (names.has(name)) throw new Error('Duplicate username on rows ' + names.get(name) + ' and ' + (index + 2) + '.');
+      names.set(name, index + 2);
+    });
+    // Only an opaque file fingerprint and a random attempt ID live in this tab.
+    // Successful imports release the ID so a later intentional update can run.
+    const key = 'staff-csv:' + await sha256Hex(JSON.stringify([user.username, resolveDashboardEdition(user), branch, users]));
+    const importId = sessionStorage.getItem(key) || crypto.randomUUID();
+    sessionStorage.setItem(key, importId);
     const data = { imported: 0, failures: [], passwordSetupRequired: 0, message: '' };
-    for (let offset = 0; offset < users.length; offset += 25) {
-      const result = await staffUserRequest('import', { users: users.slice(offset, offset + 25) });
+    const status = document.getElementById('staffUsersStatus');
+    pending = true;
+    for (let offset = 0; offset < users.length;) {
+      if (!stillHere()) throw new Error('Return to the original branch and staff account.');
+      // Keep password hashing work bounded even on files with initial passwords.
+      let end = offset, passwords = 0;
+      while (end < users.length && end - offset < 25) {
+        if ((users[end].Password || users[end].password) && ++passwords > 5) break;
+        end++;
+      }
+      setStatus(status, offset + ' of ' + users.length + ' staff rows checked. Saving rows ' + (offset + 2) + ' to ' + (end + 1) + '…');
+      const result = await staffUserRequest('import', { importId, offset, total: users.length, users: users.slice(offset, end) });
+      if (Number(result.imported) + (result.failures || []).length !== end - offset) throw new Error('Incomplete batch response.');
       data.imported += Number(result.imported || 0);
       data.passwordSetupRequired += Number(result.passwordSetupRequired || 0);
       data.failures.push(...(result.failures || []).map((failure) => ({ ...failure, row: Number(failure.row || 2) + offset })));
+      offset = end;
     }
+    pending = false;
+    sessionStorage.removeItem(key);
+    if (!stillHere()) return;
     data.message = `${data.imported} staff account(s) uploaded${data.failures.length ? `; ${data.failures.length} failed` : ''}${data.passwordSetupRequired ? `; ${data.passwordSetupRequired} require password setup` : ''}.`;
     await loadStaffUsers();
     const failureText = (data.failures || []).slice(0, 5).map((row) => `Row ${row.row}: ${row.message}`).join(' | ');
     setStatus(document.getElementById('staffUsersStatus'), `${data.message}${failureText ? ` ${failureText}` : ''}`, data.failures?.length ? 'bad' : 'ok');
   } catch (error) {
-    setStatus(document.getElementById('staffUsersStatus'), error.message || String(error), 'bad');
+    if (stillHere()) setStatus(document.getElementById('staffUsersStatus'), (error.message || String(error))
+      + (pending ? ' Select the same CSV again in this tab to resume. Saved batches will be skipped.' : ''), 'bad');
   } finally {
     delete input.dataset.importing;
     input.value = '';
