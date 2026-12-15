@@ -26,7 +26,7 @@ async function load(env) {
   return { id, config, record, policies, edition: config.Edition };
 }
 
-async function eligibleOfficers(env, config, scope) {
+export async function eligibleOfficers(env, config, scope) {
   const select = ['Username','DisplayName','Role','AssignedRole','Active','BranchId','BranchIds','BranchAccess','Department','TabAccess','ApprovalEnabled'];
   const fields = select.flatMap(name=>[name, name[0].toLowerCase()+name.slice(1)]);
   const [users, roleAccess] = await Promise.all([listCollection(env,'staffUsers',{select:fields}),getDocument(env,'settings','roleModuleAccess')]);

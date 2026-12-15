@@ -770,6 +770,13 @@ export async function requireStaffSession(env, request) {
     if (clean(user.authEpoch) !== verifiedAuthEpoch) {
       throw Object.assign(new Error('Your account security changed. Please sign in again.'), { status: 401 });
     }
+    if (current.PendingPostingId && current.PostingDueAt <= new Date().toISOString()) {
+      const { processStaffPostings } = await import('./staff-postings.js');
+      const outcome = await processStaffPostings(env, undefined, current);
+      if (outcome.completed) {
+        throw Object.assign(new Error('Your branch transfer is complete. Sign in again to access your new branch.'), { status: 401 });
+      }
+    }
   } else if (lower(user.username) !== envAdmin || user.role !== 'Super Admin') {
     const err = new Error('This staff account has been disabled or deleted.');
     err.status = 401;

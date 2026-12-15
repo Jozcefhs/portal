@@ -166,6 +166,22 @@ test('stale run submission or approval cannot overwrite regeneration or a later 
   }
 });
 
+test('scheduled transfers protect the pay month, and a concurrent transfer invalidates an old payroll calculation',async()=>{
+  const run={RunId:'R1',Month:'2026-10'};
+  const f=lifecycleFixture('faith');
+  const original=f.get('payrollProfiles','E1');
+  f.put('payrollProfiles','E1',{...original,PostingPayrollUntil:'2026-10'});
+  await assert.rejects(f.run('generatePayrollRun',run),/scheduled staff transfers/);
+  assert.equal(f.commits.length,0);
+  f.put('payrollProfiles','E1',{...original,PostingPayrollFrom:'2026-11'});
+  await assert.rejects(f.run('generatePayrollRun',run),/active payroll profile/);
+  f.put('payrollProfiles','E1',original);
+  f.before(()=>f.put('settings','payrollPostingGuard',{Revision:'other-transfer'}));
+  await assert.rejects(f.run('generatePayrollRun',run),/changed during processing/);
+  assert.equal(f.commits.length,0);
+  assert.ok(f.get('payrollItems','I1'));
+});
+
 test('payroll regeneration exceeding one atomic batch is rejected before deleting old items', async () => {
   const f = lifecycleFixture();
   for (let index = 0; index < 499; index++) f.put('payrollItems', `OLD-${index}`, { ...f.get('payrollItems', 'I1'), ItemId: `OLD-${index}` });

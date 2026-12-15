@@ -20,6 +20,7 @@ function harness(failing, edition = 'school', body = {}, resultOverrides = {}) {
     calls.push(name); if (failing === name) throw error; return resultOverrides[name] || {};
   }]));
   const {onRequestPost} = vm.runInNewContext(`${source.replace(/^import[\s\S]*?;\r?\n/gm,'').replace(/\bexport\s+/g,'')}\n({onRequestPost})`, {
+    processStaffPostings:async()=>{calls.push('processStaffPostings');return {completed:1,held:0};},
     ...mocks, Response, notificationSchedulerDiagnostic, console:{error:value=>logs.push(value)},
     secureTextEqual:(a,b)=>a===b, readJsonBody:async()=>body,
     requiredDeploymentIdentity:()=>({edition,workspaceId:'synthetic'})
@@ -101,6 +102,15 @@ test('announcement-only runs never execute paper deletion or unrelated financial
   assert.deepEqual(h.calls, ['processScheduledSchoolAnnouncements', 'processSchoolAnnouncementPushQueue']);
 });
 
+
+test('only the authenticated posting heartbeat processes approved staff postings', async () => {
+  const h=harness(null,'faith',{announcementsOnly:true,includeStaffPostings:true});
+  assert.equal((await h.run(false)).status,401);
+  assert.deepEqual(h.calls,[]);
+  const response=await h.run();
+  assert.equal((await response.json()).staffPostings.completed,1);
+  assert.equal(h.calls.filter(c=>c==='processStaffPostings').length,1);
+});
 
 test('empty scheduler polls do not write audit noise, but deliveries, work and failures remain', async()=>{
  const empty=harness();await empty.run();assert.equal(empty.data.securityAuditHandled,true);

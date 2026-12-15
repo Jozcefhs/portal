@@ -1,3 +1,4 @@
+import { processStaffPostings } from '../lib/staff-postings.js';
 import { secureTextEqual } from '../lib/backend-security.js';
 import { processFeeReminderSchedule } from '../lib/notification-reminders.js';
 import { processDueSchoolFeeCredits } from './backend.js';
@@ -69,6 +70,13 @@ async function run(context) {
     if ([announcementsOnly, attendanceOnly, schoolFeeCreditsOnly, feeRemindersOnly, dailyMaintenanceOnly].filter(Boolean).length > 1) {
       throw Object.assign(new Error('Choose one scheduler mode.'), { status: 400 });
     }
+    // The announcement heartbeat runs in every edition, including branches abroad.
+    // A held posting must not prevent the independent notification jobs.
+    const staffPostings = body.includeStaffPostings === true && announcementsOnly
+      ? await processStaffPostings(context.env).catch(error => {
+        console.error('Staff posting scheduler could not finish', error.status || 500);
+        return { retry: true };
+      }) : { skipped: true };
     stage = 'school-fee-credits';
     const schoolFeeCredits = announcementsOnly || attendanceOnly || feeRemindersOnly || dailyMaintenanceOnly || identity.edition !== 'school'
       ? { skipped: true }
@@ -150,6 +158,7 @@ async function run(context) {
       workspaceId: identity.workspaceId,
       edition: identity.edition,
       schoolFeeCredits,
+      staffPostings,
       reminders,
       libraryReminders,
       announcements,

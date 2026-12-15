@@ -69,7 +69,7 @@ export async function runNotificationScheduler(env, options = {}) {
   let announcementResult = null;
   let announcementCalls = 0;
   for (; announcementCalls < settings.announcementCalls; announcementCalls += 1) {
-    announcementResult = await invoke({ announcementsOnly: true, pushJobLimit: 1 });
+    announcementResult = await invoke({ announcementsOnly: true, pushJobLimit: 1, includeStaffPostings: announcementCalls === 0 });
     if (Number(announcementResult?.announcements?.failed || 0) > 0) {
       throw new Error('One or more scheduled announcements could not be delivered.');
     }

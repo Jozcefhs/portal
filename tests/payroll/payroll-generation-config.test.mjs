@@ -29,6 +29,7 @@ for (const edition of ['school', 'faith', 'organization']) {
       let writes = 0, calculations = 0, strict = false;
       const clean = value => String(value ?? '').trim();
       const context = {
+        getDocument:async (_env,collection,id)=>{assert.equal(collection,'settings');assert.equal(id,'payrollPostingGuard');return null;},
         withStaffEmployment: async (_env, rows) => rows, employmentPayrollProfile: row => row,
         ...branch, clean, lower: value => clean(value).toLowerCase(), assertPayrollCanRegenerate,
         sameText: (a, b) => clean(a).toLowerCase() === clean(b).toLowerCase(), safeDocumentId: clean,

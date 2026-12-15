@@ -544,7 +544,8 @@ export function staffAttendanceDirectoryFor(staffUsers = [], employees = [], use
       DisplayName: clean(employment.DisplayName || row.DisplayName || row.Username || row.__id),
       Role: clean(row.Role),
       Department: clean(employment.Department || row.Department),
-      Position: clean(employment.Position || row.Position)
+      Position: clean(employment.Position || row.Position),
+      ...(row.PostingStart ? { PostingStart:row.PostingStart } : {})
     });
   }
   return [...identities.values()].sort((a, b) => a.DisplayName.localeCompare(b.DisplayName));
@@ -557,7 +558,7 @@ export function automaticAbsenceCandidates(directory = [], dailyRows = [], date 
   const groups = new Map();
   for (const row of directory) {
     const username = lower(row.Username);
-    if (!username) continue;
+    if (!username || (row.PostingStart && date < row.PostingStart)) continue;
     const id = dailyAttendanceId(date, username);
     if (!groups.has(id)) groups.set(id, new Map());
     if (!groups.get(id).has(username)) groups.get(id).set(username, { ...row, Username: username });
@@ -955,7 +956,10 @@ export async function listStaffAttendance(env, user, body = {}) {
   ]);
   const policy = normalizeAttendancePolicy(storedPolicy || { Active: 'NO' });
   const directory = staffAttendanceDirectoryFor(staffUsers, employees, user, branchId);
-  const scopedLeaveRows = leaveRows.filter((row) => attendanceHrRecordMatchesScope(row, staffUsers, user, branchId));
+  const scopedLeaveRows = leaveRows.map(row => {
+    if (!row.AttendanceFrom || row.AttendanceBranchId !== branchId) return row;
+    return { ...row, BranchId: branchId, StartDate: row.StartDate < row.AttendanceFrom ? row.AttendanceFrom : row.StartDate };
+  }).filter(row => attendanceHrRecordMatchesScope(row, staffUsers, user, branchId));
   const { dailyRows, processingWarnings } = await synchronizeRosterAbsences(env, branchId, policy, roster, new Date(), directory, scopedLeaveRows, dailySource);
   const sorted = events.sort((a, b) => clean(b.Timestamp).localeCompare(clean(a.Timestamp)));
   const sortedDaily = dailyRows.sort((a, b) => clean(b.Date).localeCompare(clean(a.Date)) || clean(a.DisplayName).localeCompare(clean(b.DisplayName)));

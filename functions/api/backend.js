@@ -11196,7 +11196,8 @@ async function savePayrollProfile(env, body) {
   if (!['TAXABLE', 'EXEMPT', 'TAX_EXEMPT'].includes(payload.TaxStatus)) { const err = new Error('Choose a valid employee tax status.'); err.status = 400; throw err; }
   if (!Object.hasOwn(profileValues, 'PensionRateOverride')) delete payload.PensionRateOverride;
   delete payload.__id; delete payload.__name;
-  await upsertDocument(env, 'payrollProfiles', safeDocumentId(employeeId), payload);
+  await upsertDocument(env, 'payrollProfiles', safeDocumentId(employeeId), payload,
+    existing.__updateTime ? {updateTime:existing.__updateTime} : {exists:false});
   await writePayrollAudit(env, existing.EmployeeId ? 'UPDATE' : 'CREATE', 'Payroll Profile', employeeId, body, displayName);
   return { ok: true, message: 'Payroll profile saved.', profile: payload };
 }
@@ -11429,7 +11430,12 @@ async function generatePayrollRun(env, body) {
   const existing = runs.find((row) => sameText(row.RunId, runId) || sameText(row.__id, safeDocumentId(runId))) || {};
   accountingWriteBranch(body, existing);
   assertPayrollCanRegenerate(existing);
-  let profiles = accountingRowsForBranch(await listCollection(env, 'payrollProfiles'), branchId).filter((row) => yesNo(row.Active ?? 'YES') === 'YES');
+  const postingGuard = await getDocument(env,'settings','payrollPostingGuard');
+  let profiles = accountingRowsForBranch(await listCollection(env, 'payrollProfiles'), branchId)
+    .filter(row => yesNo(row.Active ?? 'YES') === 'YES' && (!row.PostingPayrollFrom || month >= row.PostingPayrollFrom));
+  if (profiles.some(row => row.PostingPayrollUntil && month >= row.PostingPayrollUntil)) {
+    throw Object.assign(new Error('Review scheduled staff transfers in Human Resources before generating payroll for this period.'), {status:409});
+  }
   if (!profiles.length) { const err = new Error('Create at least one active payroll profile first.'); err.status = 400; throw err; }
   if (profiles.length > PAYROLL_GENERATION_PROFILE_LIMIT) {
     const err = new Error(`A payroll run supports at most ${PAYROLL_GENERATION_PROFILE_LIMIT} active profiles per request. Reduce the run scope before generating.`);
@@ -11483,6 +11489,7 @@ async function generatePayrollRun(env, body) {
     CreatedAt: existing.CreatedAt || nowIso(), CreatedBy: existing.CreatedBy || clean(body.RecordedBy), UpdatedAt: nowIso(), UpdatedBy: clean(body.RecordedBy)
   };
   await commitPayrollMutation(env, [...itemWrites,
+    financeWrite('settings','payrollPostingGuard',{Revision:ledgerDocumentId('PAYROLLPOST')},postingGuard || {}),
     financeWrite('payrollRuns', safeDocumentId(runId), run, existing),
     payrollAuditWrite(existing.RunId ? 'REGENERATE' : 'GENERATE', 'Payroll Run', runId, body, `${profiles.length} staff; net ${totalNet}`)
   ]);

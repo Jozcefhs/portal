@@ -10918,6 +10918,21 @@ function renderHumanResources(data) {
   ]);
   renderModuleSummary('humanResources', data);
 
+  if (capabilities.canManagePostings) {
+    const postingButton = document.createElement('button');
+    postingButton.type = 'button';
+    postingButton.textContent = 'Staff transfers & posting history';
+    panelEl.querySelector('.workflow-intro > div').append(postingButton);
+    postingButton.onclick = async () => {
+      const signal = staffSessionAbortController.signal;
+      try {
+        const { openStaffPostings } = await import('./staff-postings.js?v=20261215-postings');
+        if (!signal.aborted) await openStaffPostings(humanResourcesRequest, signal, loadHumanResources);
+      } catch (error) {
+        if (!signal.aborted) setStatus(document.getElementById('humanResourcesStatus'),error.message,'error');
+      }
+    };
+  }
   const onGradeChanged = bindHrWorkspaceSearch(panelEl, directory);
   if (capabilities.canManageSalaryStructure) panelEl.querySelector('.workflow-intro > div').append(payGradeToolsPanel);
   if (hasEmploymentTools) window.DynamaxHrEmployment?.mount(employmentToolsPanel, {

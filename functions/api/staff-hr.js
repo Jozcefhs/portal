@@ -1,3 +1,4 @@
+import { canManagePostings, postingAction } from '../lib/staff-postings.js';
 import { modulePermissionRole } from '../lib/module-authority.js';
 import { loadDatedHistory } from '../lib/history-date-range.js';
 import { listBranchCollection } from '../lib/branch-reads.js';
@@ -207,7 +208,7 @@ async function listWorkspace(env, user, body = {}) {
   }
   return {
     ok: true,
-    capabilities,
+    capabilities: { ...capabilities, canManagePostings: canManagePostings(user) },
     roles: [...new Set(directory.map((row) => row.Role).filter(Boolean))].sort(),
     payGradesLoaded,
     directory: visibleDirectory.sort((a, b) => clean(a.DisplayName).localeCompare(clean(b.DisplayName))),
@@ -709,6 +710,7 @@ export async function onRequestPost(context) {
       'previewemploymentletter', 'saveemploymentletter', 'loademploymentletter', 'sendemploymentletter', ...HR_PAY_GRADE_ACTIONS].includes(action)) {
       result = await handleHrEmploymentLetter(context.env, user, body);
     }
+    else if (action.startsWith('posting')) result = await postingAction(context.env,user,body);
     else if (action === 'list') result = await listWorkspace(context.env, user, body);
     else if (action === 'saveemployee') result = await saveEmployee(context.env, user, body, capabilities);
     else if (action === 'saveleave') result = await saveLeave(context.env, user, body, capabilities);
