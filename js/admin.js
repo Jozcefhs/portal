@@ -3062,6 +3062,29 @@ function dashboardAttendanceTime(value, timeZone = '') {
   return DynamaxTime.formatTime(value, timeZone);
 }
 
+function officeDepartureOptions() {
+  const signal = staffSessionAbortController.signal;
+  const branch = attendanceBranchId(), current = currentUser;
+  return {signal,verify:attendanceVerificationEvidence,request:async (action,body={}) => {
+    if (signal.aborted || current !== currentUser || branch !== attendanceBranchId()) throw new Error('Reopen attendance for your current branch.');
+    const response = await staffAttendanceRequest(action,{...body,BranchId:branch});
+    if (signal.aborted || current !== currentUser || branch !== attendanceBranchId()) throw new Error('Reopen attendance for your current branch.');
+    return response;
+  }};
+}
+
+function openOfficeDepartures() {
+  window.DynamaxDepartures.open(officeDepartureOptions());
+}
+
+if (window.DynamaxDepartures) window.DynamaxDepartures.fromNotice = params => {
+  const branch = params.get('branch');
+  window.DynamaxDepartures.open({
+    ...officeDepartureOptions(),initialView:params.get('officeDepartures'),shiftDate:params.get('shiftDate'),
+    branchMismatch:!!branch && branch !== attendanceBranchId()
+  });
+};
+
 function renderDashboardTimeAttendance(data = null, message = '', tone = '') {
   if (!dashboardClockEl || activeSection !== 'overview') return;
   const loading = dashboardAttendanceCache?.loading && !data;
@@ -3107,6 +3130,7 @@ function renderDashboardTimeAttendance(data = null, message = '', tone = '') {
                 ${identityControl}
                 <button type="button" id="dashboardAttendanceClockButton" ${sites.length && !complete && !offDuty && direction && !refreshing ? '' : 'disabled'}>${refreshing ? 'Refreshing...' : offDuty ? 'Off duty' : complete ? 'Completed' : direction === 'OUT' ? 'Clock out' : 'Clock in'}</button>
               </div>
+              ${!refreshing && state === 'CLOCKED_IN' && (daily.OfficeOutings?.at(-1)?.LeftAt || (policy.Active==='YES' && todaySchedule.Enabled)) ? window.DynamaxDepartures?.controls(daily) || '' : ''}
               ${presenceCheck.enabled && state === 'CLOCKED_IN'
                 ? `<div class="attendance-presence-check dashboard-attendance-presence${presenceCheck.status === 'OVERDUE' ? ' is-overdue' : presenceCheck.status === 'DUE' ? ' is-due' : ''}">
                     <div><strong>Random presence confirmation</strong><small>${escapeHtml(attendancePresenceStatusText(presenceCheck))}</small></div>
@@ -3114,6 +3138,7 @@ function renderDashboardTimeAttendance(data = null, message = '', tone = '') {
                   </div>`
                 : ''}`
             : '<p class="muted">Attendance information could not be loaded.</p>'}
+      ${data?.canViewDepartures ? '<button type="button" id="dashboardDepartures">Office departures</button>' : ''}
       <button type="button" id="dashboardStaffMeetings">Staff meetings</button>
       <p id="dashboardAttendanceStatus" class="status ${tone}">${escapeHtml(message)}</p>
     </article>`;
@@ -3124,6 +3149,11 @@ function renderDashboardTimeAttendance(data = null, message = '', tone = '') {
     void openStaffMeetingWorkspace().catch(error => setStatus(document.getElementById('dashboardAttendanceStatus'), error.message, 'bad'));
   }
   const siteSelect = document.getElementById('dashboardAttendanceSite');
+  document.getElementById('dashboardDepartures')?.addEventListener('click',openOfficeDepartures);
+  if (dashboardClockEl.querySelector?.('[data-outing]')) window.DynamaxDepartures.bind(dashboardClockEl,{
+    ...officeDepartureOptions(),policy,site:()=>siteSelect?.value,
+    reload:result=>loadDashboardAttendanceCard(true,result.message,'ok')
+  });
   siteSelect?.addEventListener('change', () => {
     try { window.localStorage.setItem(dashboardAttendanceSiteStorageKey(data?.branchId), clean(siteSelect.value)); } catch (_error) { /* Browser storage is optional. */ }
   });
@@ -9835,6 +9865,7 @@ async function loadStaffAttendance() {
     panelEl.innerHTML = `
       <div class="workflow-intro">
         <div><p class="eyebrow">People & attendance</p><h2>Staff attendance</h2><p class="muted">Verified clock-in/out with automatic lateness, absence, early-departure and overtime calculations.</p></div>
+        ${data.canViewDepartures ? '<button type="button" id="viewStaffDepartures">Office departures</button>' : ''}
         <button type="button" id="refreshStaffAttendance">Refresh</button>
       </div>
       ${(data.processingWarnings || []).map((warning) => `<p class="status bad" role="alert">${escapeHtml(warning)}</p>`).join('')}
@@ -9854,6 +9885,7 @@ async function loadStaffAttendance() {
         </div>
         ${identityMode === 'PASSKEY' ? '<div class="attendance-security-actions"><button type="button" class="secondary" id="setupAttendancePasskey">Set up device unlock</button></div>' : identityMode === 'FACE' ? '<div class="attendance-security-actions"><button type="button" class="secondary" id="setupAttendancePasskey">Set up device unlock</button><button type="button" class="secondary" id="enrollAttendanceFace">Enroll or replace my face</button><button type="button" class="secondary danger" id="removeAttendanceFace">Remove face enrollment</button></div>' : ''}
         ${presenceCheck.enabled && stateIn ? `<div class="attendance-presence-check ${presenceCheck.status === 'OVERDUE' ? 'is-overdue' : presenceCheck.status === 'DUE' ? 'is-due' : ''}"><div><strong>Random presence confirmation</strong><small>${escapeHtml(presenceStatusText)}</small></div><button type="button" id="staffPresenceButton" ${presenceCheck.canConfirm ? '' : 'disabled'}>Confirm presence</button></div>` : ''}
+        ${stateIn && (latestDaily?.OfficeOutings?.at(-1)?.LeftAt || (scheduleActive && todaySchedule.Enabled)) ? window.DynamaxDepartures?.controls(latestDaily) || '' : ''}
         <p class="status" id="staffAttendanceStatus"></p>
       </section>
       ${table('My daily attendance', myDailyRecords, [
@@ -10030,6 +10062,17 @@ async function loadStaffAttendance() {
     panelEl.querySelectorAll('#staffAttendancePolicyForm, #staffAttendanceSiteForm, #staffAttendanceManualForm').forEach((form) => {
       form.addEventListener('input', () => { staffAttendanceFormDirty = true; });
       form.addEventListener('change', () => { staffAttendanceFormDirty = true; });
+    });
+    document.getElementById('viewStaffDepartures')?.addEventListener('click',openOfficeDepartures);
+    if (panelEl.querySelector('[data-outing]')) window.DynamaxDepartures.bind(panelEl,{
+      ...officeDepartureOptions(),policy:myPolicy,site:()=>document.getElementById('staffAttendanceSite')?.value,
+      reload:async result=>{
+        dashboardAttendanceCache=null;
+        if (activeSection==='staffAttendance') {
+          await loadStaffAttendance();
+          setStatus(document.getElementById('staffAttendanceStatus'),result.message,'ok');
+        }
+      }
     });
     document.getElementById('refreshStaffAttendance')?.addEventListener('click', (event) => runButtonAction(event.currentTarget, 'Refreshing...', loadStaffAttendance));
     document.getElementById('checkAttendanceStorage')?.addEventListener('click', async (event) => {
@@ -10918,6 +10961,13 @@ function renderHumanResources(data) {
   ]);
   renderModuleSummary('humanResources', data);
 
+  if (capabilities.canViewDepartures) {
+    const departuresButton = document.createElement('button');
+    departuresButton.type = 'button';
+    departuresButton.textContent = 'Office departures';
+    departuresButton.onclick = openOfficeDepartures;
+    panelEl.querySelector('.workflow-intro > div').append(departuresButton);
+  }
   if (capabilities.canManagePostings) {
     const postingButton = document.createElement('button');
     postingButton.type = 'button';

@@ -305,6 +305,10 @@
         return;
       }
       const section = target.searchParams.get('section') || '';
+      if (section==='overview' && target.searchParams.has('officeDepartures') && window.DynamaxDepartures?.fromNotice) {
+        window.DynamaxDepartures.fromNotice(target.searchParams);
+        return;
+      }
       const button = section && document.querySelector(`[data-tab="${CSS.escape(section)}"]`);
       if (button) button.click();
       else if (target.pathname !== window.location.pathname) window.location.href = target.href;

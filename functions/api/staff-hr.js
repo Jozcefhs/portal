@@ -1,3 +1,4 @@
+import { departureAccess } from '../lib/staff-departures.js';
 import { canManagePostings, postingAction } from '../lib/staff-postings.js';
 import { modulePermissionRole } from '../lib/module-authority.js';
 import { loadDatedHistory } from '../lib/history-date-range.js';
@@ -208,7 +209,7 @@ async function listWorkspace(env, user, body = {}) {
   }
   return {
     ok: true,
-    capabilities: { ...capabilities, canManagePostings: canManagePostings(user) },
+    capabilities: { ...capabilities, canManagePostings: canManagePostings(user), canViewDepartures: departureAccess(user,null).canView },
     roles: [...new Set(directory.map((row) => row.Role).filter(Boolean))].sort(),
     payGradesLoaded,
     directory: visibleDirectory.sort((a, b) => clean(a.DisplayName).localeCompare(clean(b.DisplayName))),

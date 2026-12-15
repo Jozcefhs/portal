@@ -1,0 +1,37 @@
+.office-outing, .office-report .office-filters, .office-report .office-range, .office-report .office-tabs {
+  display:flex; flex-wrap:wrap; align-items:end; gap:.65rem;
+}
+.office-outing { margin:.75rem 0; padding:.65rem 0; border-block:1px solid #cadceb; }
+.office-outing small { flex-basis:100%; }
+.office-outing label, .office-report label { display:grid; min-width:0; gap:.25rem; font-size:.83rem; font-weight:700; }
+.office-outing label, .office-report .office-filters label { flex:1 1 12rem; }
+.office-outing strong { align-self:center; color:#895308; }
+.office-outing select, .office-report :is(input,select) { width:100%; min-width:0; max-width:100%; min-height:39px; margin:0; box-sizing:border-box; }
+.office-report[open] { width:min(1120px,96vw); max-width:96vw; max-height:92dvh; margin:auto; padding:0; box-sizing:border-box; border:1px solid #bed2e7; border-radius:16px; color:#143650; background:white; box-shadow:0 14px 60px #081e354d; }
+.office-report::backdrop { background:#071e35a3; }
+.office-report > header { display:flex; justify-content:space-between; gap:.5rem; align-items:center; padding:1rem 1.25rem; background:#f4f9fc; border-bottom:1px solid #cadceb; }
+.office-report h2,.office-report button,.office-outing button { margin:0; }
+.office-report h2 { font-size:1.3rem; }
+.office-report > header small { color:#006e60; font-weight:700; }
+.office-report .office-content { padding:1rem 1.25rem; }
+.office-report .office-tabs { margin:1rem 0; gap:.4rem; }
+.office-report .office-tabs button[aria-pressed=false] { background:white; border:1px solid #b5cde1; color:#164567; }
+.office-report [data-feedback] { color:#00614d; font-weight:600; }
+.office-report [data-feedback]:empty { display:none; }
+.office-report [data-feedback].bad { color:#a12028; }
+.office-report .office-count { background:#eff7fb; padding:.7rem; border-radius:7px; font-size:.88rem; }
+.office-report .office-table { overflow:auto; max-height:48dvh; margin:1rem 0 0; }
+.office-report table { width:100%; border-collapse:separate; border-spacing:0; font-size:.88rem; }
+.office-report :is(th,td) { text-align:left; padding:.75rem .6rem; border-bottom:1px solid #dce6ef; white-space:nowrap; }
+.office-report th { position:sticky; top:0; background:#e8f2f9; }
+.office-report td small { display:block; color:#49677e; margin-top:.25rem; }
+.office-report .office-tag { display:inline-block; border-radius:6px; padding:.2rem .5rem; font-weight:700; color:#84430b; background:#fff0d5; }
+.office-report .office-tag.returned { color:#096452; background:#def5ed; }
+.office-report .office-tag.early { color:#194f8d; background:#e7f1ff; }
+.office-report [hidden] { display:none!important; }
+.office-report [data-review]:not(:empty) { margin:.8rem 0; padding:.8rem; background:#f4f9fc; }
+@media(max-width:620px) {
+  .office-report .office-content,.office-report > header { padding:.75rem; }
+  .office-report .office-range label { flex:1 1 8rem; }
+  .office-report .office-tabs button { padding:.45rem .6rem; font-size:.83rem; }
+}

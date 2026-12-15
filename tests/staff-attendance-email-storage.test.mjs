@@ -6,12 +6,85 @@ import { webcrypto } from 'node:crypto';
 import { requiredDeploymentIdentity } from '../functions/lib/deployment-identity.js';
 import { safeScopeId } from '../functions/lib/school-scope.js';
 import { canonicalRecordEdition, staffRecordMatchesEdition } from '../functions/lib/records-desk.js';
-import { staffEmploymentDetails } from '../functions/lib/staff-employment.js';
+import { normalizeNotification } from '../functions/lib/notifications.js';
+import { modulePermissionRole } from '../functions/lib/module-authority.js';
+import { employmentDocumentId, staffEmploymentDetails } from '../functions/lib/staff-employment.js';
 import { hrCapabilitiesFor } from '../functions/lib/human-resources.js';
 
-const sources = Object.fromEntries(await Promise.all(['firestore', 'staff-attendance-storage', 'staff-attendance-schedules', 'staff-attendance-groups', 'staff-time-attendance', 'attendance-presence-notifications'].map(async name => [
+const sources = Object.fromEntries(await Promise.all(['firestore', 'staff-attendance-storage', 'staff-attendance-schedules', 'staff-attendance-groups', 'staff-departures', 'staff-time-attendance', 'attendance-presence-notifications'].map(async name => [
   name, await readFile(new URL(`../functions/lib/${name}.js`, import.meta.url), 'utf8')
 ])));
+
+test('Faith office attendance records verified outings without ending a shift, and routes early clock-outs and missed checks to the assigned HOD', async () => {
+  const f=fixture('faith');
+  const hr={...f.user,username:'hr',role:'HR Manager',allowedSections:['humanResources']};
+  const head={...f.user,username:'head',allowedSections:[]};
+  for(const user of [head,f.user]) f.put('staffUsers',user.username,{Username:user.username,BranchId:'main',Edition:'faith',
+    Role:user.role,Department:'Music',Active:'YES'});
+  f.user.department='Music';
+  const run=(who,action,data={},ctx=f.context)=>f.attendance.handleStaffAttendanceAction(f.env,who,{...f.body,action,...data},ctx);
+  await run(hr,'saveattendancehod',{Department:'Music',Username:'head'});
+  await f.clock('IN');
+  const read=()=>f.get(f.path('staffDailyAttendance'),f.dailyId());
+  assert.equal(read().DepartmentAtClockIn,'Music');
+  assert.equal((await run(head,'quick')).canViewDepartures,true);
+  await assert.rejects(run(f.user,'stepout',{Reason:'Break'},{clientIp:'192.0.2.99'}),{status:403});
+  await run(f.user,'stepout',{Reason:'Break',Username:'head'});
+  assert.equal((await run(head,'listdepartures')).departures[0].kind,'out');
+  await assert.rejects(run(f.user,'stepout',{Reason:'Break'}),{status:409});
+  f.setTime('2026-10-09T09:09:00Z');
+  await run(f.user,'returnoffice');
+  assert.equal(read().FirstClockIn,'2026-10-09T09:00:00.000Z');
+  assert.equal(read().LastClockOut,'');
+  f.setTime('2026-10-09T10:00:00Z');
+  const before=await run(hr,'listdepartures');
+  assert.equal(before.missed[0].count,1);
+  assert.equal(before.departures.length,1);
+  assert.equal(before.departures[0].minutes,9);
+  await f.clock('OUT');
+  const after=await run(head,'listdepartures');
+  assert.equal(after.missed[0].count,1);
+  assert.equal(after.departures.length,2);
+  assert.equal(after.departures[0].kind,'early');
+  assert.equal(f.count('notifications'),4);
+  assert.equal(read().WorkMinutes,60);
+  await run(hr,'saveattendancehod',{Department:'Music',Username:'',Revision:before.revision});
+  await assert.rejects(run(head,'listdepartures'),{status:403});
+  await assert.rejects(run(f.user,'listdepartures'),{status:403});
+});
+
+for (const edition of ['school','faith','organization']) {
+  test(edition+' HOD sees an overnight outing on the start date and no records outside the assigned department', async () => {
+    const f=fixture(edition);
+    const hr={...f.user,username:'hr',role:'Super Admin',allowedSections:['humanResources']};
+    const head={...f.user,username:'head',role:'Line Manager',allowedSections:['staffAttendance']};
+    const run=(user,action,body={})=>f.attendance.handleStaffAttendanceAction(f.env,user,{...f.body,action,...body},f.context);
+    configureAttendanceGroup(f,{}, {PresenceCheckMode:'NONE'});
+    f.put('hrEmployees',employmentDocumentId(f.user.username),{Username:f.user.username,Department:'Security',BranchId:'main',Edition:edition});
+    f.put('staffUsers','head',{Username:'head',Role:head.role,BranchId:'main',Edition:edition,Active:'YES'});
+    f.put(f.path('staffDailyAttendance'),'other',{DailyId:'other',Username:'another',BranchId:'main',DepartmentAtClockIn:'Accounts',
+      Date:'2026-10-09',FirstClockIn:'2026-10-09T07:00:00Z',LastClockOut:'2026-10-09T16:00:00Z',EarlyDepartureMinutes:60,MissedPresenceChecks:1});
+    await run(hr,'saveattendancehod',{Department:'Security',Username:'head'});
+    f.setTime('2026-10-09T21:00:00.000Z');
+    await f.clock('IN');
+    f.setTime('2026-10-09T23:50:00.000Z');
+    const tries=await Promise.allSettled([run(f.user,'stepout',{Reason:'Break'}),run(f.user,'stepout',{Reason:'Other'})]);
+    assert.equal(tries.filter(t=>t.status==='fulfilled').length,1);
+    f.setTime('2026-10-10T00:10:00.000Z');
+    await run(f.user,'returnoffice');
+    const report=await run(head,'listdepartures');
+    assert.equal(report.from,'2026-10-09');
+    assert.equal(report.departures.length,1);
+    assert.equal(report.departures[0].minutes,20);
+    assert.equal(report.missed.length,0);
+    assert.equal((await run(head,'listdepartures',{FromDate:'2026-10-10',ToDate:'2026-10-10'})).departures.length,0);
+    assert.equal((await run(hr,'listdepartures')).departures.length,2);
+    const list=await run(head,'list');
+    assert.equal(list.recentDailyRecords.some(row=>row.Username==='another'),false);
+    assert.equal(list.recentDailyRecords.some(row=>row.OfficeOutings),false);
+    await assert.rejects(run(head,'listdepartures',{BranchId:'west'}),{status:403});
+  });
+}
 
 // Run the actual storage, attendance and REST serialization code together. A
 // document-name-only stub would miss the @ versus literal %40 regression.
@@ -112,7 +185,13 @@ function fixture(edition = 'school', username = 'teacher@example.test') {
     './staff-attendance-storage.js': storage, './staff-attendance-schedules.js': schedules,
     './records-desk.js': { canonicalRecordEdition, staffRecordMatchesEdition }
   }, globals);
+  const departures = loadModule(sources['staff-departures'], {
+    './module-authority.js': { modulePermissionRole }, './firestore.js': firestore, './staff-attendance-storage.js': storage,
+    './notifications.js': { normalizeNotification }, './staff-employment.js': { employmentDocumentId },
+    './records-desk.js': { staffRecordMatchesEdition }
+  }, globals);
   const attendance = loadModule(sources['staff-time-attendance'], {
+    './staff-departures.js': departures,
     './firestore.js': firestore, './staff-attendance-storage.js': storage,
     './staff-attendance-schedules.js': schedules, './staff-attendance-groups.js': groups,
     './records-desk.js': { staffRecordMatchesEdition }, './human-resources.js': { hrCapabilitiesFor },

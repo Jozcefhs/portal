@@ -29,12 +29,12 @@ export async function onRequestPost(context) {
       error.status = 401;
       throw error;
     }
-    if (['savegroup', 'assigngroups', 'deletegroup'].includes(action) && user.subscriptionReadOnly) {
-      return Response.json({ ok: false, message: 'The subscription is read-only. Attendance group changes are disabled.' }, {
+    if (['savegroup', 'assigngroups', 'deletegroup', 'saveattendancehod', 'stepout', 'returnoffice'].includes(action) && user.subscriptionReadOnly) {
+      return Response.json({ ok: false, message: 'The subscription is read-only. Attendance changes are disabled.' }, {
         status: 403, headers: { 'Cache-Control': 'no-store' }
       });
     }
-    const personalClockingActions = new Set(['quick', 'presencequick', 'clock', 'presence']);
+    const personalClockingActions = new Set(['quick', 'presencequick', 'clock', 'presence', 'stepout', 'returnoffice', 'listdepartures', 'saveattendancehod']);
     if (!personalClockingActions.has(action) && !(user.allowedSections || []).includes('staffAttendance')) {
       return Response.json({ ok: false, message: 'Staff attendance administration is not available to this account.' }, { status: 403 });
     }
@@ -46,7 +46,7 @@ export async function onRequestPost(context) {
         ].filter(Boolean))
       ];
     }
-    if (!['list', 'quick', 'presencequick', 'storagestatus'].includes(action)) {
+    if (!['list', 'quick', 'presencequick', 'storagestatus', 'listdepartures'].includes(action)) {
       idempotency = await beginIdempotentRequest(context.env, context.request, body, {
         scope: `staff-attendance-${action}`,
         actor: user.username,
@@ -56,8 +56,8 @@ export async function onRequestPost(context) {
         return Response.json(idempotency.response, { status: idempotency.status || 200, headers: { 'Cache-Control': 'no-store' } });
       }
     }
-    const proofDirection = action === 'presence' ? 'CHECK' : clean(body.Direction).toUpperCase();
-    const identityProof = ['clock', 'presence'].includes(action)
+    const proofDirection = ['presence', 'stepout', 'returnoffice'].includes(action) ? 'CHECK' : clean(body.Direction).toUpperCase();
+    const identityProof = ['clock', 'presence', 'stepout', 'returnoffice'].includes(action)
       ? await readStaffAttendanceProof(context.env, body.AttendanceProof, user.username, {
         siteId: body.SiteId,
         branchId: resolveStaffAttendanceBranch(user, body.BranchId || body.branchId || 'main'),

@@ -79,6 +79,7 @@ function attendanceHarness(h, overrides = {}) {
       'staffAttendanceCollectionPath'].map((name) => [name, h.context[name]])),
     Date, Intl, crypto, resolveStaffAttendanceBranch, safeStaffAttendanceDocumentId, staffAttendanceWriteDocumentId,
     addAttendanceDays, attendanceGroupFor, attendanceShiftForDate, resolveAttendanceShift, staffRecordMatchesEdition, staffEmploymentDetails,
+    departureAccess: () => ({canView:false}), loadHeads: async () => null,
     batchCommitDocuments: h.context.batchCommitLiteralDocuments,
     listStaffAttendanceCollection: async () => [], queryStaffAttendanceCollection: async () => [],
     ...overrides

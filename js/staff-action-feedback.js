@@ -25,6 +25,8 @@
     // Meeting setup only reads the department roster and saved settings.
     if (url.pathname === '/api/staff-meetings' && action === 'setup') return false;
     // Issuing a camera challenge prepares a face check. The clock endpoint reports attendance.
+    // Office departures and assignments show their own inline outcomes.
+    if (url.pathname === '/api/staff-attendance' && ['stepout','returnoffice','saveattendancehod'].includes(action)) return false;
     if (url.pathname === '/api/staff-attendance-face' && (!action || action === 'challenge')) return false;
     // Identity challenges are intermediate steps, not completed business actions.
     if (/passkey|webauthn|staff-session|staff-mfa|approval-profile/.test(url.pathname)) return false;

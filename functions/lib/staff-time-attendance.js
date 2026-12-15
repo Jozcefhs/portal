@@ -1,5 +1,6 @@
 import { modulePermissionRole } from './module-authority.js';
 import { batchCommitLiteralDocuments as batchCommitDocuments, listCollection, patchDocumentFields, upsertDocument } from './firestore.js';
+import { loadHeads, departureAccess, saveDepartmentHead, attendanceDepartment, departureNotice, applyOuting, departureReport } from './staff-departures.js';
 import { staffEmploymentDetails } from './staff-employment.js';
 import {
   cleanupLegacyStaffAttendanceStorage,
@@ -896,6 +897,7 @@ export async function getStaffAttendanceQuickState(env, user, body = {}) {
     selfgroup: workspace.assignedGroup ? { GroupId: workspace.assignedGroup.GroupId, Name: workspace.assignedGroup.Name } : null,
     todayCalendarDate: workspace.todayCalendarDate,
     attendanceDate: workspace.attendanceDate,
+    canViewDepartures: await canViewDepartures(env,user,branchId),
     policyConfigured: Boolean(storedPolicy),
     todayAttendanceDate: today.date,
     todayAttendanceDay: today.day,
@@ -975,6 +977,14 @@ export async function listStaffAttendance(env, user, body = {}) {
     });
     reportDailyRows.sort((a, b) => clean(b.Date).localeCompare(clean(a.Date)) || clean(a.DisplayName).localeCompare(clean(b.DisplayName)));
   }
+  // Keep the detailed outing log in its own access-controlled report.
+  // A line manager's normal attendance report is limited to their direct team.
+  const lineManager = modulePermissionRole(user,'humanResources') === 'Line Manager'
+    && !REPORT_ROLES.has(modulePermissionRole(user,'staffAttendance'));
+  const team = new Set([username, ...employees.filter(row =>
+    lower(row.ManagerUsername) === username && attendanceHrRecordMatchesScope(row,staffUsers,user,branchId)
+  ).map(actorId)]);
+  const visible = row => !lineManager || team.has(actorId(row));
   const sortedSites = sites.sort((a, b) => clean(a.Name).localeCompare(clean(b.Name)));
   const own = sorted.filter((row) => actorId(row) === username).slice(0, 100);
   const ownDaily = sortedDaily.filter((row) => actorId(row) === username).slice(0, 100);
@@ -1005,6 +1015,7 @@ export async function listStaffAttendance(env, user, body = {}) {
     todayCalendarDate: personal.todayCalendarDate,
     attendanceDate: personal.attendanceDate,
     roster: canManage ? { Revision: clean(roster.Revision), Groups: roster.Groups || [], Assignments: roster.Assignments || [] } : undefined,
+    canViewDepartures: await canViewDepartures(env,user,branchId),
     policyConfigured: Boolean(storedPolicy),
     todayAttendanceDate,
     todayAttendanceDay: todayLocal.day,
@@ -1013,8 +1024,9 @@ export async function listStaffAttendance(env, user, body = {}) {
     processingWarnings: canReport ? processingWarnings : [],
     myEvents: own,
     myDailyRecords: ownDaily,
-    recentEvents: canReport ? sorted.slice(0, 250) : [],
-    recentDailyRecords: canReport ? reportDailyRows : [],
+    recentEvents: canReport ? sorted.filter(visible).slice(0, 250) : [],
+    recentDailyRecords: canReport ? reportDailyRows.filter(visible)
+      .map(({OfficeOutings,DepartmentAtClockIn,...record}) => record) : [],
     reportPeriod,
     reportTruncated: canReport && reportDailyRows.length >= ATTENDANCE_REPORT_LIMIT,
     state: todayState,
@@ -1174,6 +1186,7 @@ export async function clockStaffAttendance(env, user, body = {}, requestContext 
   };
   if (workspace.currentShift) event.ShiftSnapshot = workspace.currentShift;
   const daily = buildDailyAttendanceFromEvent(workspace.policy, event, existingDaily || {});
+  daily.DepartmentAtClockIn ??= await attendanceDepartment(env,user,branchId).catch(() => '');
   if (direction === 'OUT' && workspace.presenceCheck?.status === 'OVERDUE') {
     daily.MissedPresenceChecks = Number(daily.MissedPresenceChecks || 0) + 1;
     daily.PresenceStatus = 'Random presence check missed';
@@ -1208,6 +1221,9 @@ export async function clockStaffAttendance(env, user, body = {}, requestContext 
   };
   if (workspace.currentShift) stateDocument.ShiftSnapshot = workspace.currentShift;
   await batchCommitDocuments(env, [
+    ...await departureNotices(env,daily,eventId,
+      direction === 'OUT' && daily.EarlyDepartureMinutes > 0 && 'early',
+      direction === 'OUT' && workspace.presenceCheck?.status === 'OVERDUE' && 'missed'),
     { collectionPath: eventPath, documentId: eventId, data: event, exists: false },
     {
       collectionPath: workspace.statePath,
@@ -1311,6 +1327,7 @@ export async function recordPresenceCheck(env, user, body = {}, requestContext =
     state.ShiftSnapshot = workspace.currentShift;
   }
   await batchCommitDocuments(env, [
+    ...await departureNotices(env,daily,eventId,overdue && 'missed'),
     {
       collectionPath: staffAttendanceCollectionPath(env, 'events', branchId),
       documentId: eventId,
@@ -1498,6 +1515,83 @@ export async function cleanupStaffAttendanceStorage(env, user, body = {}) {
   };
 }
 
+async function canViewDepartures(env,user,branch) {
+  if (departureAccess(user,null).canView) return true;
+  // An unavailable assignment directory must never prevent personal clocking.
+  const heads = await loadHeads(env,branch).catch(() => null);
+  return departureAccess(user,heads).canView;
+}
+
+async function officeReport(env,user,body,action) {
+  const branch = branchFor(user,body);
+  const heads = await loadHeads(env,branch);
+  const access = departureAccess(user,heads);
+  if (!access.canView || (action === 'saveattendancehod' && !access.canAssign)) {
+    fail('You do not have access to this attendance action in this branch.',403);
+  }
+  const common = ['Username','BranchId','Department','DisplayName','Edition','OrganisationEdition','OrganizationEdition'];
+  const [staff, employees] = await Promise.all([
+    listCollection(env,'staffUsers',{select:[...common,'Role','Active','LoginUsername','PostingStart']}),
+    listCollection(env,'hrEmployees',{select:[...common,'Status']})
+  ]);
+  const directory = staffAttendanceDirectoryFor(staff,employees,user,branch);
+  if (action === 'saveattendancehod') return saveDepartmentHead(env,user,branch,body,directory,heads);
+  const policy = normalizeAttendancePolicy(await getStaffAttendanceDocument(env,'policy',branch,'default') || {Active:'NO'});
+  const now = nowIso(), today = localAttendanceParts(now,policy.TimeZone).date;
+  const period = normalizeAttendanceReportPeriod(body);
+  // Include yesterday for overnight shifts. Each shift belongs to its start date.
+  const from = period.FromDate || addAttendanceDays(today,-1), to = period.ToDate || today;
+  const range = (collection,field) => queryStaffAttendanceCollection(env,collection,branch,{
+    filters:[{field,op:'>=',value:from},{field,op:'<=',value:to}],
+    orderBy:[{field,direction:'DESCENDING'}],limit:ATTENDANCE_REPORT_LIMIT+1
+  });
+  const [days,states] = await Promise.all([
+    range('daily','Date'), policy.PresenceCheckMode === 'RANDOM' ? range('state','AttendanceDate') : []
+  ]);
+  if (Math.max(days.length,states.length) > ATTENDANCE_REPORT_LIMIT) fail('Too many attendance records. Choose a shorter date range.');
+  return {...departureReport({user,branch,directory,days,states,heads,now,policy}),from,to,today,zone:policy.TimeZone};
+}
+
+async function departureNotices(env,daily,eventId,...kinds) {
+  if (!daily.DepartmentAtClockIn || !kinds.some(Boolean)) return [];
+  const heads = await loadHeads(env,daily.BranchId).catch(() => null);
+  return kinds.filter(Boolean).map(kind => departureNotice(heads,daily,kind,eventId+'-'+kind,env.DYNAMAX_WORKSPACE_ID)).filter(Boolean);
+}
+
+async function recordOfficeOuting(env,user,body,requestContext,action) {
+  const branch = branchFor(user,body), username = actorId(user);
+  if (!username) fail('Sign in to record an outing.',401);
+  const siteId = safeStaffAttendanceDocumentId(body.SiteId);
+  if (!siteId) fail('Choose the attendance location.');
+  const workspace = await getStaffAttendanceActionState(env,branch,username,siteId);
+  const {existingDaily,policy,site,attendanceDate} = workspace;
+  if (workspace.state !== 'CLOCKED_IN' || actorId(existingDaily) !== username) fail('Clock in first. Your shift must still be open.',409);
+  const identity = verifiedAttendanceIdentity(policy,requestContext.identityProof,'CHECK');
+  const presence = evaluateAttendancePresence(site,body.Location || {},requestContext.clientIp || '');
+  if (!presence.passed) fail('Record departures and returns at an approved attendance location.',403);
+  const timestamp = nowIso(), id = crypto.randomUUID();
+  const shift = workspace.currentShift || recordedDefaultShift(policy,existingDaily,username,attendanceDate);
+  const daily = applyOuting(staffAttendanceDocumentData(existingDaily),shift,action,clean(body.Reason),timestamp);
+  daily.UpdatedAt = timestamp;
+  daily.UpdatedBy = actorName(user);
+  daily.ScheduledEndAt = shift.EndAt;
+  daily.DepartmentAtClockIn ??= await attendanceDepartment(env,user,branch);
+  const audit = {
+    AuditId:id,Action:action === 'stepout' ? 'STEP_OUT' : 'RETURN_TO_OFFICE',Timestamp:timestamp,
+    ActorUsername:username,Username:username,BranchId:branch,AttendanceDate:attendanceDate,
+    SiteId:siteId,SiteName:clean(site.Name),VerificationMethod:presence.verificationMethod+' + '+identity,
+    Reason:daily.OfficeOutings.at(-1).Reason
+  };
+  // A single conditional write keeps the outing, audit and targeted in-app notice together.
+  await batchCommitDocuments(env,[
+    {collectionPath:workspace.dailyPath,documentId:staffAttendanceWriteDocumentId(existingDaily,workspace.dailyId),
+      data:daily,restoreJsonTypes:true,...canonicalWritePrecondition(existingDaily)},
+    {collectionPath:staffAttendanceCollectionPath(env,'audit',branch),documentId:id,data:audit,exists:false},
+    ...await departureNotices(env,daily,id,action)
+  ]);
+  return {ok:true,message:action === 'stepout' ? 'Departure recorded. Record your return when you are back.' : 'Return recorded. You are still clocked in.'};
+}
+
 export async function handleStaffAttendanceAction(env, user, body = {}, requestContext = {}) {
   const action = lower(body.action || body.Action || 'list');
   if (['savegroup', 'assigngroups', 'deletegroup'].includes(action)) {
@@ -1507,6 +1601,11 @@ export async function handleStaffAttendanceAction(env, user, body = {}, requestC
     const policy = normalizeAttendancePolicy(await getStaffAttendanceDocument(env, 'policy', branchId, 'default') || { Active: 'NO' });
     const operation = { savegroup: saveAttendanceGroup, assigngroups: assignAttendanceGroups, deletegroup: deleteAttendanceGroup }[action];
     return operation(env, user, body, branchId, policy);
+  }
+  if (['listdepartures','saveattendancehod'].includes(action)) return officeReport(env,user,body,action);
+  if (['stepout','returnoffice'].includes(action)) {
+    if (user.subscriptionReadOnly) fail('The subscription is read-only.',403);
+    return recordOfficeOuting(env,user,body,requestContext,action);
   }
   if (action === 'list') return listStaffAttendance(env, user, body);
   if (action === 'quick') return getStaffAttendanceQuickState(env, user, body);

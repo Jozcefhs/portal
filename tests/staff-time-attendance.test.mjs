@@ -278,7 +278,7 @@ test('attendance UI and API support device unlock, guided live face checks, and 
   assert.match(adminJs, /payload\.DaySchedules/);
   assert.match(adminJs, /attendanceVerificationEvidence\(policy, siteId, nextDirection\)/);
   assert.match(attendanceApiSource, /readStaffAttendanceProof/);
-  assert.match(attendanceApiSource, /action === 'presence' \? 'CHECK'/);
+  assert.match(attendanceApiSource, /\['presence', 'stepout', 'returnoffice'\]\.includes\(action\) \? 'CHECK'/);
   assert.match(attendanceSource, /recordPresenceCheck/);
   assert.match(attendanceSource, /Random presence check missed/);
   assert.match(attendanceSource, /IDENTITY_VERIFICATION_MODES = new Set\(\['NONE', 'PASSKEY', 'FACE'\]\)/);
@@ -376,7 +376,7 @@ test('dashboard provides a live clock and protected attendance quick action', ()
   assert.match(attendanceSource, /export async function getStaffAttendancePresenceState/);
   assert.match(attendanceSource, /getCanonicalStaffAttendanceDocument/);
   assert.match(attendanceSource, /todayDaily: todayDaily \|\| null/);
-  assert.match(attendanceApiSource, /!\['list', 'quick', 'presencequick', 'storagestatus'\]\.includes\(action\)/);
+  assert.match(attendanceApiSource, /!\['list', 'quick', 'presencequick', 'storagestatus', 'listdepartures'\]\.includes\(action\)/);
   assert.match(attendanceApiSource, /action === 'presencequick'[\s\S]{0,100}readStaffSession/);
   assert.match(portalCss, /\.dashboard-time-attendance\{display:grid/);
   assert.match(portalCss, /\.dashboard-digital-clock strong\{/);
@@ -392,7 +392,7 @@ test('dashboard provides a live clock and protected attendance quick action', ()
 });
 
 test('every active staff account can use personal clocking while attendance administration remains permission-gated', () => {
-  assert.match(attendanceApiSource, /personalClockingActions = new Set\(\['quick', 'presencequick', 'clock', 'presence'\]\)/);
+  assert.match(attendanceApiSource, /personalClockingActions = new Set\(\['quick', 'presencequick', 'clock', 'presence', 'stepout', 'returnoffice', 'listdepartures', 'saveattendancehod'\]\)/);
   assert.match(attendanceApiSource, /!personalClockingActions\.has\(action\) && !\(user\.allowedSections \|\| \[\]\)\.includes\('staffAttendance'\)/);
   assert.match(attendanceApiSource, /Staff attendance administration is not available to this account/);
   assert.match(attendanceFaceApiSource, /const user = await requireStaffSession\(env, request\)/);
