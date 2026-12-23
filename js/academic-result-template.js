@@ -22,15 +22,47 @@
 `;
 
 function weightedMarkup(record) {
-  const columns = [...new Map((record.Subjects || []).flatMap(subject => (subject.WeightedComponents || [])
-    .map(component => [component.ComponentId, component]))).values()];
-  return `<table class="report-table subject-table" style="--report-column-count:${columns.length + 3}"><colgroup>${'<col>'.repeat(columns.length + 3)}</colgroup><thead><tr><th>Subject</th>${columns.map(component =>
-    `<th>${escapeHtml(component.Name || 'Assessment')}</th>`).join('')}<th>Total</th><th>Grade</th></tr></thead><tbody>${(record.Subjects || []).map(subject =>
-    `<tr><td>${escapeHtml(subject.SubjectName || 'Subject')}</td>${columns.map(column => {
+  const columnsById = new Map();
+  // Use the most frequent saved maximum. An exemption can redistribute the
+  // weights for just one subject, so list exceptions under the table.
+  for (const subject of record.Subjects || []) {
+    for (const component of subject.WeightedComponents || []) {
+      const { ComponentId, Name } = component;
+      if (!columnsById.has(ComponentId)) {
+        columnsById.set(ComponentId, { ComponentId, Name: Name || 'Assessment', counts: new Map(), maximum: '' });
+      }
+      const column = columnsById.get(ComponentId);
+      const maximum = clean(component.MaximumMark);
+      if (!maximum) continue;
+      const count = (column.counts.get(maximum) || 0) + 1;
+      column.counts.set(maximum, count);
+      if (count > (column.counts.get(column.maximum) || 0)) column.maximum = maximum;
+    }
+  }
+  const columns = [...columnsById.values()];
+  const references = [];
+  const headings = columns.map(column => {
+    const maximum = column.maximum ? ` (${escapeHtml(column.maximum)})` : '';
+    return `<th>${escapeHtml(column.Name)}${maximum}${column.counts.size > 1 ? '*' : ''}</th>`;
+  }).join('');
+  const rows = (record.Subjects || []).map(subject => {
+    const adjusted = [];
+    const marks = columns.map(column => {
       const component = (subject.WeightedComponents || []).find(row => row.ComponentId === column.ComponentId);
+      const maximum = clean(component?.MaximumMark);
+      if (maximum && maximum !== column.maximum) adjusted.push(`${column.Name} (${maximum})`);
       return `<td>${component?.State === 'Exempt' ? 'Exempt' : component?.WeightedMark == null ? '—'
-        : `${escapeHtml(component.WeightedMark)} / ${escapeHtml(component.MaximumMark)}`}</td>`;
-    }).join('')}<td>${escapeHtml(subject.Total ?? '—')}</td><td>${escapeHtml(subject.Grade || '—')}</td></tr>`).join('')}${clean(record.ResultType).toLowerCase() === 'mid-term' ? (record.NotTaughtSubjects || []).map(subject => `<tr><td>${escapeHtml(subject.SubjectName || 'Subject')}</td><td colspan="${columns.length + 2}">Not taught this mid-term · Not included in average</td></tr>`).join('') : ''}</tbody></table>`;
+        : escapeHtml(component.WeightedMark)}</td>`;
+    }).join('');
+    const name = subject.SubjectName || 'Subject';
+    if (adjusted.length) references.push(`${name} — ${adjusted.join(', ')}`);
+    return `<tr><td>${escapeHtml(name)}</td>${marks}<td>${escapeHtml(subject.Total ?? '—')}</td><td>${escapeHtml(subject.Grade || '—')}</td></tr>`;
+  }).join('');
+  const notTaught = clean(record.ResultType).toLowerCase() === 'mid-term' ? (record.NotTaughtSubjects || []).map(subject =>
+    `<tr><td>${escapeHtml(subject.SubjectName || 'Subject')}</td><td colspan="${columns.length + 2}">Not taught this mid-term · Not included in average</td></tr>`).join('') : '';
+  const note = references.length
+    ? `<div class="reference">* Adjusted maximum marks<br>${references.map(escapeHtml).join('<br>')}</div>` : '';
+  return `<table class="report-table subject-table" style="--report-column-count:${columns.length + 3}"><colgroup>${'<col>'.repeat(columns.length + 3)}</colgroup><thead><tr><th>Subject</th>${headings}<th>Total</th><th>Grade</th></tr></thead><tbody>${rows}${notTaught}</tbody></table>${note}`;
 }
 
 function formatAverage(value) {
