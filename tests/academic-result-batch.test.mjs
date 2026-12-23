@@ -1,3 +1,4 @@
+import {academicResultWithWeightedComponents} from '../functions/lib/academic-result-marks.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from './helpers/module-policy-vm.mjs';
@@ -72,7 +73,7 @@ test('absent/duplicate placements and recorded pending flags remain pending with
 });
 function endpointFixture(){
   const f=fixture(),writes=[],notified=[],reads=[];let serial=0;
-  const context=vm.createContext({planAcademicResultBatch,
+  const context=vm.createContext({planAcademicResultBatch,academicResultWithWeightedComponents,
     clean:value=>String(value??'').trim(),lower:value=>String(value??'').trim().toLowerCase(),
     failure:(message,status=400)=>Object.assign(new Error(message),{status}),requireWritableSubscription:user=>{if(user.readOnly)throw new Error('Read only');},
     requireCapability:(user,capability)=>{if(!user[capability])throw Object.assign(new Error('Forbidden'),{status:403});},

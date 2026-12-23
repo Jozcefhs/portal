@@ -1,5 +1,6 @@
 import * as placementGuards from '../functions/lib/academic-placement-guards.js';
 import assert from 'node:assert/strict';
+import {academicResultWithWeightedComponents} from '../functions/lib/academic-result-marks.js';
 import test from 'node:test';
 import vm from './helpers/module-policy-vm.mjs';
 import { readFile } from 'node:fs/promises';
@@ -49,7 +50,7 @@ function harness({ scores = [score], termResults = [], realAuthorization = false
   const queries = [];
   let revision = 1;
   const keyFor = collection => Object.keys(management.ACADEMIC_MANAGEMENT_COLLECTIONS).find(key => management.ACADEMIC_MANAGEMENT_COLLECTIONS[key] === collection);
-  const context = vm.createContext({ ...placementGuards, ...management, ...results, ...studentStatus, ...armTransfer, crypto: webcrypto, TextEncoder, TextDecoder, safeScopeId: String,
+  const context = vm.createContext({ academicResultWithWeightedComponents, ...placementGuards, ...management, ...results, ...studentStatus, ...armTransfer, crypto: webcrypto, TextEncoder, TextDecoder, safeScopeId: String,
     enforceActorBranch, academicPolicyIssues,
     getSchoolStructure: async () => ({ ActiveBranchId: 'main', Branches: [{ Id: 'main' }, { Id: 'other' }] }),
     getDocuments: async (_env, collection, ids) => ids.map(id => clone((state[keyFor(collection)] || []).find(row => (row.RecordId || row.SheetId) === id) || null)),

@@ -6,7 +6,11 @@ const round = value => Math.round((value + Number.EPSILON) * 100) / 100;
 
 export function academicWeightedResultComponents(subject = {}, policySnapshot = {}) {
   const definitions = policySnapshot.Assessment?.Components || [];
-  const scores = subject.ComponentScores || [];
+  // A layout change can leave the saved marks in entry order. Follow the
+  // report's own policy, keeping any unrecognised components at the end.
+  const order = new Map(definitions.map((row, index) => [clean(row.Id), index]));
+  const rank = score => order.get(clean(score.ComponentId)) ?? definitions.length;
+  const scores = [...(subject.ComponentScores || [])].sort((a, b) => rank(a) - rank(b));
   let completeMetadata = scores.length > 0;
   const components = scores.map(score => {
     const maximum = number(score.MaximumScore), weight = number(score.WeightPercentage);
@@ -43,7 +47,7 @@ export function academicWeightedResultComponents(subject = {}, policySnapshot = 
 }
 
 export function academicResultWithWeightedComponents(result = {}) {
-  return { ...result, Subjects: (result.Subjects || []).map(subject => ({ ...subject,
+  return { ...result, Subjects: (result.Subjects || []).map(subject => !subject.ComponentScores?.length ? { ...subject } : ({ ...subject,
     WeightedComponents: academicWeightedResultComponents(subject, result.PolicySnapshot || {})
   })) };
 }

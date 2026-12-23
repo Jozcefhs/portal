@@ -7877,7 +7877,7 @@ async function calculateAcademicResultsForType(env, user = {}, input = {}, resul
     });
     return {ok:true,partialAcademicManagement:true,message,
       resultCalculationPending:calculation.PendingResults || [],resultCalculationPreserved:preservedResults.length,
-      resultCalculationUpdate:{results:[...updatedResults.values()],events,scope:{BranchId:scope.branchId,SchoolSection:scope.section,
+      resultCalculationUpdate:{results:[...updatedResults.values()].map(academicResultWithWeightedComponents),events,scope:{BranchId:scope.branchId,SchoolSection:scope.section,
         SessionId:session.SessionId,TermId:term.TermId,ClassId:schoolClass.ClassId,ArmId:arm.ArmId,ResultType:resultType}}};
   }
   // Older desktop clients still expect the complete workspace response.
@@ -8022,7 +8022,8 @@ export async function batchChangeAcademicResultStatus(env, user = {}, input = {}
   });
   const updates=plan.outcomes.filter(row=>row.result).map(outcome=>{
     const index=resultWriteIndexes.get(outcome.ResultId);
-    outcome.result=publicRecord({...outcome.result,...(index===undefined?{}:{__updateTime:clean(committed?.writeResults?.[index]?.updateTime)})});
+    const saved=publicRecord({...outcome.result,...(index===undefined?{}:{__updateTime:clean(committed?.writeResults?.[index]?.updateTime)})});
+    outcome.result=academicResultWithWeightedComponents(saved);
     return outcome.result;
   });
   const notification=published.length?await notifyAcademicResultLifecycle(env,user,scope,published,'Published',students):null;
@@ -8119,7 +8120,7 @@ export async function changeAcademicTermResultStatus(env, user = {}, input = {})
     const changedResults = [], events = [];
     writes.forEach((write,index) => {
       const row=publicRecord({...write.data,__updateTime:committed?.writeResults?.[index]?.updateTime});
-      if (write.collectionPath===ACADEMIC_MANAGEMENT_COLLECTIONS.termResults) changedResults.push(row);
+      if (write.collectionPath===ACADEMIC_MANAGEMENT_COLLECTIONS.termResults) changedResults.push(academicResultWithWeightedComponents(row));
       if (write.collectionPath===ACADEMIC_MANAGEMENT_COLLECTIONS.resultEvents) events.push(row);
     });
     return {ok:true,partialAcademicManagement:true,resultCalculationUpdate:{results:changedResults,events},

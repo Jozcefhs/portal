@@ -18,7 +18,9 @@ export function openAcademicResultBatch({results,memberships,label,title,request
     <div class="admin-table-wrap" data-list></div><p data-status role="status" aria-live="polite"></p><button type="button" data-apply>Apply to selected students</button>`;
   const type=dialog.querySelector('[data-type]'),action=dialog.querySelector('[data-action]'),search=dialog.querySelector('[data-search]');
   const apply=dialog.querySelector('[data-apply]'),message=dialog.querySelector('[data-status]');
-  type.value=reportType || (results.some(row=>row.ResultType==='Mid-Term')?'Mid-Term':'End of Term');
+  // Follow the selected report. In the combined list, prefer the full term
+  // once it is available, even when a mid-term report is still published.
+  type.value=reportType || (results.length && results.every(row=>row.ResultType==='Mid-Term')?'Mid-Term':'End of Term');
   const selected=new Set(),outcomes=new Map();let busy=false;
   const reportRows=()=>results.filter(row=>(row.ResultType||'End of Term')===type.value);
   const scoped=()=>reportRows().filter(row=>`${label(row)} ${row.StudentRef}`.toLowerCase().includes(search.value.toLowerCase()));

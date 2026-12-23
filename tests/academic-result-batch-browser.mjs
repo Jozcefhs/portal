@@ -28,7 +28,7 @@ try{
             result:{...row,RevisionToken:'v2',...(pending?{CalculationPending:true}:{Status:'Published',PublicationStatus:'Published'})}};
         })};
       }};
-    openBatch(settings);
+    openBatch({...settings,reportType:'Mid-Term'});
   },await read('js/academic-result-batch.js'));
   let dialog=page.getByRole('dialog',{name:'Batch result actions'});
   assert.equal(await page.evaluate(()=>requests.length),0);

@@ -1,3 +1,4 @@
+import {academicResultWithWeightedComponents} from '../functions/lib/academic-result-marks.js';
 import test from 'node:test';
 import { registerLastDay } from '../functions/lib/academic-school-calendar.js';
 import assert from 'node:assert/strict';
@@ -24,7 +25,7 @@ function fixture(){
   const context={state,scope:{branchId:'main',section:'secondary'},session:{SessionId:'s1',Name:'2026/2027'},term:{TermId:'t1',Name:'First Term'},
     schoolClass:{ClassId:'c1',Name:'Grade 10'},arm:{ArmId:'a1',Name:'Brilliance'},policy,policyRevisionIds:['r1'],policyFingerprint:'fingerprint'};
   const writes=[];
-  const sandbox=vm.createContext({registerLastDay, clean:v=>String(v??'').trim(),lower:v=>String(v??'').trim().toLowerCase(),
+  const sandbox=vm.createContext({academicResultWithWeightedComponents,registerLastDay, clean:v=>String(v??'').trim(),lower:v=>String(v??'').trim().toLowerCase(),
     activeAcademicStudentRoster, studentReference:row=>row.AdmissionNo,
     getDocument: async (_env, collection, id) => {
       assert.equal(collection, 'settings');

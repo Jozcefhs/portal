@@ -17270,7 +17270,10 @@ function bindAcademicResultRecalculation(panel) {
           ...(midTerm ? {NotTaughtSubjectIds:exclusions.map(row=>row.SubjectId),
             NotTaughtReason:[...new Set(exclusions.map(row=>row.Reason).filter(Boolean))].join('; ')} : {})
         });
-        if (isCurrent()) renderAcademicManagement(data,data.message);
+        if (isCurrent()) {
+          academicResultDraft.workflowFilters = {status: 'All', type: midTerm ? 'Mid-Term' : 'End of Term'};
+          renderAcademicManagement(data, data.message);
+        }
       } catch(error) {
         if (isCurrent()) await showAcademicCalculationFailure(document.getElementById('academicManagementStatus'),error,{
           title:'Result needs attention',shortMessage:'This result was not recalculated.',
@@ -17320,7 +17323,7 @@ function academicTermResultsWorkspace(data, rows) {
     <div class="academic-management-editor-heading"><div><small>Milestone 9 term reporting</small><h3>Calculate classroom results</h3><p class="muted">Only complete student scores from Approved or Locked subject sheets are included. The calculation stores the exact score, grading, position, attendance and policy snapshots used.</p></div><strong>${selectedResults.length} results</strong></div>
     <div class="academic-score-import-toolbar"><button type="button" class="secondary" data-academic-result-sample="nursery">Preview Nursery</button><button type="button" class="secondary" data-academic-result-sample="primary">Preview Primary</button><button type="button" class="secondary" data-academic-result-sample="secondary">Preview Secondary</button></div>
     <input type="hidden" name="SchoolSection" value="${escapeHtml(academicManagementFilters.section)}"><input type="hidden" name="SessionId" value="${escapeHtml(academicManagementFilters.sessionId)}"><input type="hidden" name="TermId" value="${escapeHtml(academicManagementFilters.termId)}">
-    <div class="academic-management-form-grid academic-management-form-grid-3"><label>Classroom<select name="ArmId" data-academic-result-classroom required>${academicSelectOptions(classrooms, selectedArm?.ArmId, classroomLabel, 'Choose classroom')}</select></label><div class="academic-result-policy-note"><small>Attendance source</small><strong>Daily school presence</strong><span>Only the class register contributes to result attendance; lesson attendance is separate.</span></div><input type="hidden" name="AttendanceMode" value="Daily"><div class="academic-result-policy-note"><small>Publication lifecycle</small><strong>Calculated Draft → Reviewed → Approved → Published → Locked</strong><span>Published corrections must be withdrawn with a reason and reapproved.</span></div></div>
+    <div class="academic-management-form-grid academic-management-form-grid-3"><label>Classroom<select name="ArmId" data-academic-result-classroom required>${academicSelectOptions(classrooms, selectedArm?.ArmId, classroomLabel, 'Choose classroom')}</select></label><div class="academic-result-policy-note"><small>Attendance source</small><strong>Daily school presence</strong><span>Only the class register contributes to result attendance; lesson attendance is separate.</span></div><input type="hidden" name="AttendanceMode" value="Daily"><div class="academic-result-policy-note"><small>Publication lifecycle</small><strong>Calculated Draft → Reviewed → Approved → Published → Locked</strong><span>You can calculate and publish the end of term while mid-term stays published. To correct a published report, withdraw that report with a reason and get it reapproved.</span></div></div>
     ${academicMidTermNotTaughtMarkup(rows, selectedArm, midTermResults)}
     <p class="academic-batch-check">Complete students are calculated; incomplete students remain pending.</p>
     <p class="muted">A student who missed tests does not hold back others. Missing marks remain missing. Existing reviewed, approved or published results are preserved. Class averages and positions use only students included in this calculation.</p>
@@ -21390,7 +21393,10 @@ function bindAcademicManagement() {
           ...(midTerm ? {NotTaughtSubjectIds: notTaughtIds, NotTaughtReason: notTaughtReason} : {}),
           RevisionTokens: Object.fromEntries(existing.map((row) => [row.ResultId, row.RevisionToken]))
         });
-        if (isCurrentCalculation()) renderAcademicManagement(data, data.message);
+        if (isCurrentCalculation()) {
+          academicResultDraft.workflowFilters = {status: 'All', type: midTerm ? 'Mid-Term' : 'End of Term'};
+          renderAcademicManagement(data, data.message);
+        }
       } catch (error) {
         if (!isCurrentCalculation()) return;
         await showAcademicCalculationFailure(status, error, {
@@ -21421,7 +21427,7 @@ function bindAcademicManagement() {
           if(isCurrent())openResultAttendanceComparison(response.summary);
           return;
         }
-        const {openAcademicResultBatch}=await import('./academic-result-batch.js?v=20261210-batch-reopen-delta');if(!isCurrent())return;
+        const {openAcademicResultBatch}=await import('./academic-result-batch.js?v=20261223-full-term');if(!isCurrent())return;
         const rows=academicCurrentRows(academicManagementData),inRoom=row=>row.ClassId===scope.ClassId&&row.ArmId===scope.ArmId;
         openAcademicResultBatch({reportType:panelEl.querySelector('[data-academic-result-workflow-type]')?.value,results:rows.termResults.filter(inRoom),memberships:rows.studentMemberships.filter(row=>inRoom(row)&&academicIsActive(row)),scope,
           title:[academicLabel(rows.classes,arm.ClassId),arm.Name,academicLabel(academicManagementData.sessions,scope.SessionId),academicLabel(academicManagementData.terms,scope.TermId)].join(' · '),
