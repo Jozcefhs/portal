@@ -389,11 +389,19 @@ export function calculateAcademicTermResultDrafts(input = {}) {
   return { Ready: true, Issues: [], Results: results, Partial:pendingResults.length > 0, PendingResults:pendingResults };
 }
 
-export function academicResultMembership(membership, resultType) {
-  const saved = membership?.MidTermSubjectSelection;
-  if (!saved || lower(resultType) !== 'mid-term') return membership;
-  return { ...membership, SubjectIds: saved.SubjectIds, CoreSubjectIds: saved.CoreSubjectIds,
-    TradeSubjectIds: saved.TradeSubjectIds, OptionalSubjectIds: saved.OptionalSubjectIds };
+export function academicResultMembership(membership, resultType, subjects = []) {
+  const saved = lower(resultType) === 'mid-term' && membership?.MidTermSubjectSelection;
+  const selection = saved ? { ...membership, SubjectIds: saved.SubjectIds, CoreSubjectIds: saved.CoreSubjectIds,
+    TradeSubjectIds: saved.TradeSubjectIds, OptionalSubjectIds: saved.OptionalSubjectIds } : membership;
+  // Exclude only known timetable entries. Unknown IDs still require review.
+  const excluded = new Set(subjects.filter(s => s.AssessmentCategory === 'TimetableOnly')
+    .flatMap(s => [s.SubjectId, s.RecordId, s.__id, s.Id]).map(lower).filter(Boolean));
+  if (!selection || !excluded.size) return selection;
+  const graded = { ...selection };
+  for (const key of ['SubjectIds','CoreSubjectIds','TradeSubjectIds','OptionalSubjectIds']) {
+    if (Array.isArray(selection[key])) graded[key] = selection[key].filter(id => !excluded.has(lower(id)));
+  }
+  return graded;
 }
 
 export function calculateAcademicMidTermResultDrafts(input = {}) {

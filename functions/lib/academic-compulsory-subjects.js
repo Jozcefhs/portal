@@ -39,7 +39,7 @@ export function compulsoryMembershipUpdates(memberships,offerings,classes,remove
 // junior roster for score entry, review and results without writing on read.
 export function withJuniorCoreSubjects(state) {
   const junior=new Set(state.classes.filter(c=>active(c)&&c.SchoolStage==='junior-secondary').map(c=>c.ClassId));
-  const available=new Set(state.subjects.filter(active).map(s=>s.SubjectId));
+  const available=new Set(state.subjects.filter(s=>active(s)&&s.AssessmentCategory!=='TimetableOnly').map(s=>s.SubjectId));
   const byClass=new Map();
   for(const row of state.offerings){
     if(!active(row)||!junior.has(row.ClassId)||!available.has(row.SubjectId))continue;

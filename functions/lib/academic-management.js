@@ -7821,7 +7821,7 @@ async function calculateAcademicResultsForType(env, user = {}, input = {}, resul
     const existing = findById(existingResults, draft.ResultId);
     const result = {
       ...(existing || {}), ...draft,
-      SubjectSelectionSnapshot: subjectSelection(academicResultMembership(memberships.find((row) => lower(row.StudentRef) === lower(draft.StudentRef)), resultType)),
+      SubjectSelectionSnapshot: subjectSelection(academicResultMembership(memberships.find((row) => lower(row.StudentRef) === lower(draft.StudentRef)), resultType, state.subjects)),
       SubjectChangeRecalculationRequired: false,
       CalculationPending: false, CalculationPendingIssues: [],
       RecordId: draft.ResultId,
@@ -8060,7 +8060,8 @@ export async function changeAcademicTermResultStatus(env, user = {}, input = {})
       const membership = state.studentMemberships.find((row) => row.SessionId === result.SessionId && row.TermId === result.TermId
         && lower(row.StudentRef) === lower(result.StudentRef));
       const stale = result.CalculationPending || result.SubjectChangeRecalculationRequired || (membership && result.SubjectSelectionSnapshot
-        && (academicSubjectSelectionChanged(academicResultMembership(membership, result.ResultType), result.SubjectSelectionSnapshot)
+        && (academicSubjectSelectionChanged(academicResultMembership(membership, result.ResultType, state.subjects),
+          academicResultMembership(result.SubjectSelectionSnapshot, result.ResultType, state.subjects))
           || membership.ClassId !== result.ClassId || membership.ArmId !== result.ArmId));
       const error = stale
         ? failure(result.CalculationPending ? `${result.StudentRef}'s result is pending incomplete assessments. Complete the missing tests and recalculate; other complete students may proceed.` : `${result.StudentRef}'s subjects changed after this result was calculated. Recalculate the draft before reviewing or publishing it.`, 409, 'ACADEMIC_SUBJECT_RESULT_STALE')

@@ -31,7 +31,7 @@ export function buildAcademicResultsReadiness(state, scope, policyView = {}, stu
   const session = (state.sessions || []).find(row => row.SessionId === scope.SessionId);
   const term = (state.terms || []).find(row => row.TermId === scope.TermId && row.SessionId === scope.SessionId);
   const memberships = (state.studentMemberships || []).filter(row => inClass(row, scope));
-  const current = memberships.filter(active).map(row => academicResultMembership(row, resultType));
+  const current = memberships.filter(active).map(row => academicResultMembership(row, resultType, state.subjects));
   const arms = new Map((state.arms || []).map(row => [row.ArmId, row]));
   const subjects = new Map((state.subjects || []).flatMap(row => ['SubjectId','RecordId','__id','Id']
     .filter(field => clean(row[field])).map(field => [lower(row[field]), row])));
@@ -83,8 +83,9 @@ export function buildAcademicResultsReadiness(state, scope, policyView = {}, stu
     if (/pending/i.test(clean(membership.CurriculumStatus)) && !(!academicTradeRequired(state) && lower(membership.CurriculumStatus) === 'pending trade selection')) {
       add(warnings, 'SAVED_CURRICULUM_FLAG', `Saved curriculum flag: ${membership.CurriculumStatus}. Actual subject and mark checks below determine readiness; this flag alone does not block results.`, membership);
     }
+    const snapshot = academicResultMembership(result?.SubjectSelectionSnapshot, resultType, state.subjects);
     if (result && (result.ArmId !== membership.ArmId || result.SubjectChangeRecalculationRequired || (result.SubjectSelectionSnapshot &&
-      ['SubjectIds', 'CoreSubjectIds', 'TradeSubjectIds', 'OptionalSubjectIds'].some(field => JSON.stringify(ids(membership[field])) !== JSON.stringify(ids(result.SubjectSelectionSnapshot[field])))))) {
+      ['SubjectIds', 'CoreSubjectIds', 'TradeSubjectIds', 'OptionalSubjectIds'].some(field => JSON.stringify(ids(membership[field])) !== JSON.stringify(ids(snapshot[field])))))) {
       add(blockers, 'RESULT_SUBJECTS_CHANGED', 'Subject selections changed after calculation. Recalculate the draft; published results require controlled withdrawal before correction.', membership);
     }
     if (result && !isPublished && academicPolicyIssues(result.PolicySnapshot || {}, {forActivation:true}).length) {
