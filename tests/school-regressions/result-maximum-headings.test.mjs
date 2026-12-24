@@ -26,8 +26,8 @@ test('Main Grade 7 Brilliance staff open View / Print and a parent views and pri
   for(const html of [staffHtml,context.academicResultPrintMarkup(child,record),table]){
     assert.ok(html.includes(table));
     assert.equal(table.match(/<thead>.*?<\/thead>/s)[0],
-      '<thead><tr><th>Subject</th><th>CA1 (10)</th><th>CA2 (10)</th><th>CA3 (10)</th><th>Exam (70)</th><th>Total</th><th>Highest</th><th>Lowest</th><th>Grade</th></tr></thead>');
-    assert.equal(html.split('<td>8.5</td><td>10.0</td><td>9.0</td><td>59.0</td><td>86.5</td><td>—</td><td>—</td><td>A</td>').length-1,17);
+      '<thead><tr><th>Subject</th><th>CA1 (10)</th><th>CA2 (10)</th><th>CA3 (10)</th><th>Exam (70)</th><th>Total</th><th>Highest</th><th>Lowest</th><th>Class average</th><th>Grade</th></tr></thead>');
+    assert.equal(html.split('<td>8.5</td><td>10.0</td><td>9.0</td><td>59.0</td><td>86.5</td><td>—</td><td>—</td><td>—</td><td>A</td>').length-1,17);
     assert.doesNotMatch(table,/ \/ (10|70)</);
   }
   assert.deepEqual(record,before);

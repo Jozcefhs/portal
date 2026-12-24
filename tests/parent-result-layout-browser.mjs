@@ -47,13 +47,33 @@ try {
     await report.setViewportSize(viewport);
     await report.setContent(await page.evaluate(({child,record,options})=>DynamaxAcademicResultTemplate.render(child,record,{...options,sampleLabel:''}),fixture));
     assert.deepEqual(await metrics(report),reference,`${stage}: parent and sample geometry must match exactly`);
-    assert.equal(await report.locator('.subject-table th').count(),9);
+    assert.equal(await report.locator('.subject-table th').count(),10);
     assert.equal(await report.locator('.sample').count(),0);
     assert.equal(await report.locator('.subject-table th').first().evaluate(node=>getComputedStyle(node).backgroundColor),'rgb(22, 74, 120)');
     assert.equal(await report.locator('.identity-table tbody tr').count(),2);
     assert.match(await report.locator('.identity-table').innerText(),/DATE OF BIRTH/);
     assert.match(await report.locator('.identity-table').innerText(),/26 Oct 2026/);
     assert.doesNotMatch(await report.locator('.subject-table').innerText(),/WEIGHTED/);
+    if(stage==='primary'){
+      const four=structuredClone(fixture.record);
+      four.Subjects=Array.from({length:17},(_,i)=>({
+        SubjectName:i===0?'Physical and Health Education':'Agriculture Science',
+        Highest:100,Lowest:52,SubjectAverage:85.25,Grade:'A',Total:90,
+        WeightedComponents:['CA1','CA2','CA3','CA4','Exam'].map(Name=>({
+          ComponentId:Name,Name,MaximumMark:Name==='Exam'?60:10,WeightedMark:Name==='Exam'?50:10
+        }))
+      }));
+      await report.setViewportSize({width:703,height:1031});
+      await report.emulateMedia({media:'print'});
+      await report.setContent(await page.evaluate(({child,record,options})=>DynamaxAcademicResultTemplate.render(child,record,{...options,sampleLabel:''}),{...fixture,record:four}));
+      assert.equal(await report.locator('.subject-table th').count(),11);
+      assert.equal(await report.locator('.subject-table tbody tr:first-child td').nth(9).innerText(),'85.3');
+      assert.ok(await report.locator('.subject-table').evaluate(table=>
+        table.getBoundingClientRect().right<=document.querySelector('.report').getBoundingClientRect().right &&
+        [...table.querySelectorAll('td,th')].every(cell=>cell.scrollWidth<=cell.clientWidth+1)));
+      const pdf=await report.pdf({preferCSSPageSize:true,printBackground:true});
+      assert.equal(pdf.toString('latin1').match(/\/Type\s*\/Page\b/g)?.length,1,'Four CAs and 17 subjects must fit one A4 page');
+    }
     if(stage==='secondary') {
       await report.screenshot({path:'tmp/parent-result-matched-layout.png',fullPage:true});
       fixture.child.DisplayName='Chinwendu Chiamaka Oluwaseun Oghenekevwe Okafor';

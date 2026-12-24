@@ -88,7 +88,7 @@ test('Main secondary reviewer calculates Grade 7 Brilliance with a published mid
   for(const w of writes.filter(w=>w.collectionPath==='academicResults'))assert.equal(w.data.Subjects[0].WeightedComponents,undefined);
   for(const report of [draft,published.batchResults[0].result,published.resultCalculationUpdate.results[0]]){
     const html=globalThis.DynamaxAcademicResultTemplate.weightedMarkup(report);
-    assert.match(html,/<th>Subject<\/th><th>CA1 \(10\)<\/th><th>CA2 \(10\)<\/th><th>CA3 \(10\)<\/th><th>Exam \(70\)<\/th><th>Total<\/th><th>Highest<\/th><th>Lowest<\/th><th>Grade<\/th>/);
+    assert.match(html,/<th>Subject<\/th><th>CA1 \(10\)<\/th><th>CA2 \(10\)<\/th><th>CA3 \(10\)<\/th><th>Exam \(70\)<\/th><th>Total<\/th><th>Highest<\/th><th>Lowest<\/th><th>Class average<\/th><th>Grade<\/th>/);
     assert.match(html,/<td>8\.0<\/td><td>9\.0<\/td><td>10\.0<\/td><td>65\.0<\/td><td>92\.0<\/td><td>92\.0<\/td><td>92\.0<\/td>/);
   }
 });

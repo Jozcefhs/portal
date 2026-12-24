@@ -150,12 +150,13 @@ test('older parent result loads only aggregate scores from published classmates 
     assert.equal(name,'academicResults');
     assert.deepEqual(Object.fromEntries(filters.map(x=>[x.field,x.value])),{
       BranchId:'west',SchoolSection:'secondary',SessionId:'s1',TermId:'t1',ClassId:'c1',ArmId:'gold'});
-    return [90,65,100].map(Total=>({...row,StudentRef:'private-peer',Status:Total===100?'Approved':'Published',
-      Subjects:[{SubjectId:'math',Total}]}));
+    return [row,...[90,65,100].map(Total=>({...row,StudentRef:'private-peer',Status:Total===100?'Approved':'Published',
+      Subjects:[{SubjectId:'math',Total}]}))];
   };
   const [report]=await f.run();
   assert.equal(report.Subjects[0].Highest,90);
   assert.equal(report.Subjects[0].Lowest,65);
+  assert.equal(report.Subjects[0].SubjectAverage,230/3);
   assert.ok(!JSON.stringify(report).includes('private-peer'));
 });
 

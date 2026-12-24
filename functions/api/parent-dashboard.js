@@ -1397,7 +1397,7 @@ async function parentAcademicResults(env, {
     let report = result;
     const fields = ['BranchId','SchoolSection','SessionId','TermId','ClassId','ArmId'];
     if (access.Allowed && fields.every(field => clean(result[field])) &&
-        result.Subjects?.some(subject => subject.Highest == null || subject.Lowest == null)) {
+        result.Subjects?.some(subject => subject.Highest == null || subject.Lowest == null || subject.SubjectAverage == null)) {
       const filters = fields.map(field => ({field,op:'==',value:result[field]}));
       const key = JSON.stringify(filters);
       if (!publishedClasses.has(key)) {
@@ -1408,7 +1408,8 @@ async function parentAcademicResults(env, {
         publishedClasses.set(key,peers.filter(academicResultIsPublished));
       }
       const peers = publishedClasses.get(key);
-      if (peers.length) [report] = withAcademicSubjectRanges([result,...peers]);
+      // The class query already includes this pupil. Count each result once.
+      if (peers.length) [report] = withAcademicSubjectRanges([result],peers);
     }
     output.push(publicAcademicResult(report, access, activePolicy, academicTermRows));
   }

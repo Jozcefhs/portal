@@ -165,6 +165,7 @@ test('calculation saves the subject range independently of position visibility',
     const math=row.Subjects.find(subject=>subject.SubjectId==='math');
     assert.equal(math.Highest,80);
     assert.equal(math.Lowest,60);
+    assert.equal(math.SubjectAverage,70);
     const english=row.Subjects.find(subject=>subject.SubjectId==='eng');
     assert.equal(english.Highest,70);
     assert.equal(english.Lowest,70);

@@ -168,22 +168,27 @@ export function evaluateAcademicResultAccess({
 
 // Older results predate the saved subject ranges. Project the same columns
 // from eligible reports without changing the published documents.
-export function withAcademicSubjectRanges(rows) {
+export function withAcademicSubjectRanges(rows, cohort = rows) {
   const ranges = new Map();
   const key = (row,subject) => JSON.stringify([row.BranchId,row.SchoolSection,row.SessionId,row.TermId,
     row.ClassId,row.ArmId,lower(row.ResultType || 'End of Term'),lower(subject.SubjectId)]);
-  for (const row of rows) {
+  for (const row of cohort) {
     if (row.CalculationPending || row.SubjectChangeRecalculationRequired ||
         !['calculated draft','reviewed','approved','published','locked'].includes(lower(row.Status || row.PublicationStatus))) continue;
     for (const subject of row.Subjects || []) {
       const total = Number(subject.Total);
       if (!subject.SubjectId || !clean(subject.Total) || !Number.isFinite(total)) continue;
       const id = key(row,subject), range = ranges.get(id);
-      ranges.set(id,{Highest:Math.max(range?.Highest ?? total,total),Lowest:Math.min(range?.Lowest ?? total,total)});
+      ranges.set(id,{Highest:Math.max(range?.Highest ?? total,total),Lowest:Math.min(range?.Lowest ?? total,total),
+        sum:(range?.sum ?? 0)+total,count:(range?.count ?? 0)+1});
     }
   }
-  return rows.map(row => ({...row,Subjects:(row.Subjects || []).map(subject =>
-    subject.Highest != null && subject.Lowest != null ? subject : {...subject,...ranges.get(key(row,subject))})}));
+  return rows.map(row => ({...row,Subjects:(row.Subjects || []).map(subject => {
+    const range = ranges.get(key(row,subject));
+    if (!range) return subject;
+    return {...subject, Highest:subject.Highest ?? range.Highest, Lowest:subject.Lowest ?? range.Lowest,
+      SubjectAverage:subject.SubjectAverage ?? range.sum / range.count};
+  })}));
 }
 
 function publicSubjectResult(subject = {}, positionMode = 'none', snapshot = {}) {
@@ -193,6 +198,7 @@ function publicSubjectResult(subject = {}, positionMode = 'none', snapshot = {})
     Total: subject.Total ?? subject.Score ?? '',
     Highest: subject.Highest ?? '',
     Lowest: subject.Lowest ?? '',
+    SubjectAverage: subject.SubjectAverage ?? '',
     Grade: clean(subject.Grade),
     GradePoint: subject.GradePoint ?? subject.Point ?? '',
     Remark: clean(subject.Remark),

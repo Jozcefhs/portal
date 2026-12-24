@@ -368,9 +368,11 @@ export function calculateAcademicTermResultDrafts(input = {}) {
     const totals = ranked.map(row => row.Subject.Total).filter(value => clean(value) && Number.isFinite(Number(value))).map(Number);
     const highest = totals.length ? Math.max(...totals) : null;
     const lowest = totals.length ? Math.min(...totals) : null;
+    const subjectAverage = totals.length ? totals.reduce((sum,total)=>sum+total,0) / totals.length : null;
     ranked.forEach((row) => {
       row.Subject.Highest = highest;
       row.Subject.Lowest = lowest;
+      row.Subject.SubjectAverage = subjectAverage;
       row.Subject.AssessedCount = rows.length;
       if (['subject-only', 'internal-only'].includes(positionMode)) row.Subject.Position = row.__rank;
     });

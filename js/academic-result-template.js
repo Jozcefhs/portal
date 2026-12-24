@@ -13,12 +13,25 @@
     .subject-table th,.subject-table td{width:auto;padding:3px 6px}
     .subject-table th:first-child,.subject-table td:first-child{white-space:nowrap;overflow-wrap:normal;word-break:normal}
     .subject-table tr{break-inside:avoid}
+    .subject-table :is(th,td):not(:first-child){padding-inline:2px}
+    .subject-table td:not(:first-child):not([colspan]){white-space:nowrap}
     .identity-table{table-layout:auto}
     .identity-table tr:first-child td:first-child{width:1%;white-space:nowrap;overflow-wrap:normal;word-break:normal}
     .report-table thead{display:table-header-group}
     .identity-table,.summary-table,.remarks-table,.verification-table{break-inside:avoid}
     @media screen and (max-width:740px){body{margin:12px}.report{min-width:680px}}
-    @media print{html,body{print-color-adjust:exact;-webkit-print-color-adjust:exact}.report{min-width:0}}
+    @media print{
+      html,body{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+      .report{min-width:0;padding:10px;line-height:1.22}
+      .letterhead{padding-bottom:5px}
+      .title{margin:5px 0}
+      .report-table:not(.identity-table){margin-top:5px}
+      .report-table th,.report-table td{padding-block:3px}
+      .subject-table td{padding-block:1px}
+      .stamp{height:62px}
+      .verification-table img{width:60px;height:60px}
+      .reference{margin:2px 0}
+    }
 `;
 
 function weightedMarkup(record) {
@@ -56,13 +69,13 @@ function weightedMarkup(record) {
     }).join('');
     const name = subject.SubjectName || 'Subject';
     if (adjusted.length) references.push(`${name} — ${adjusted.join(', ')}`);
-    return `<tr><td>${escapeHtml(name)}</td>${marks}<td>${formatScore(subject.Total)}</td><td>${formatScore(subject.Highest)}</td><td>${formatScore(subject.Lowest)}</td><td>${escapeHtml(subject.Grade || '—')}</td></tr>`;
+    return `<tr><td>${escapeHtml(name)}</td>${marks}<td>${formatScore(subject.Total)}</td><td>${formatScore(subject.Highest)}</td><td>${formatScore(subject.Lowest)}</td><td>${formatScore(subject.SubjectAverage)}</td><td>${escapeHtml(subject.Grade || '—')}</td></tr>`;
   }).join('');
   const notTaught = clean(record.ResultType).toLowerCase() === 'mid-term' ? (record.NotTaughtSubjects || []).map(subject =>
-    `<tr><td>${escapeHtml(subject.SubjectName || 'Subject')}</td><td colspan="${columns.length + 4}">Not taught this mid-term · Not included in average</td></tr>`).join('') : '';
+    `<tr><td>${escapeHtml(subject.SubjectName || 'Subject')}</td><td colspan="${columns.length + 5}">Not taught this mid-term · Not included in average</td></tr>`).join('') : '';
   const note = references.length
     ? `<div class="reference">* Adjusted maximum marks<br>${references.map(escapeHtml).join('<br>')}</div>` : '';
-  return `<table class="report-table subject-table" style="--report-column-count:${columns.length + 5}"><colgroup>${'<col>'.repeat(columns.length + 5)}</colgroup><thead><tr><th>Subject</th>${headings}<th>Total</th><th>Highest</th><th>Lowest</th><th>Grade</th></tr></thead><tbody>${rows}${notTaught}</tbody></table>${note}`;
+  return `<table class="report-table subject-table" style="--report-column-count:${columns.length + 6}"><colgroup>${'<col>'.repeat(columns.length + 6)}</colgroup><thead><tr><th>Subject</th>${headings}<th>Total</th><th>Highest</th><th>Lowest</th><th>Class average</th><th>Grade</th></tr></thead><tbody>${rows}${notTaught}</tbody></table>${note}`;
 }
 
 const scoreFormatter = new Intl.NumberFormat('en', {
@@ -174,11 +187,11 @@ function render(child, record, options = {}) {
     || /(?:nursery|primary|grade\s*[1-6]\b)/i.test(String(record.ClassName || child.ClassName || ''));
   const learnerLabel = primary ? 'Pupil' : 'Student';
   const executiveLabel = primary ? 'Head Teacher' : 'Principal';
-  const reportTitle = clean(record.ResultType) === 'Mid-Term' ? 'Mid-Term Academic Result' : 'Academic Result';
+  const reportTitle = clean(record.ResultType).toLowerCase() === 'mid-term' ? 'Progressive Report' : 'End of Term Result';
   const passport = options.passportDataUrl
     ? `<img class="passport" src="${escapeHtml(options.passportDataUrl)}" alt="Student passport photograph">`
     : `<div class="passport passport-empty" aria-label="Passport photograph unavailable">${escapeHtml(initials(child.DisplayName || child.StudentName || record.StudentName || 'Student'))}</div>`;
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(record.Term || 'Academic Result')}</title><style>${styles}</style></head><body><main class="report"><header class="letterhead"><img class="logo" src="${escapeHtml(logoUrl)}" alt="${escapeHtml(schoolName)} logo" onerror="this.style.visibility='hidden'"><div class="school"><h1>${escapeHtml(schoolName)}</h1><p>${escapeHtml(profile.SchoolAddress || '')}</p><p>${escapeHtml([profile.SchoolPhone, profile.SchoolEmail].filter(Boolean).join(' · '))}</p></div>${passport}</header><section class="title"><h2>${escapeHtml(reportTitle)}</h2></section>${staffWarning ? `<p class="sample">${escapeHtml(staffWarning)}</p>` : ''}${academicResultIdentityMarkup(child, record, learnerLabel)}
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(record.Term || reportTitle)}</title><style>${styles}</style></head><body><main class="report"><header class="letterhead"><img class="logo" src="${escapeHtml(logoUrl)}" alt="${escapeHtml(schoolName)} logo" onerror="this.style.visibility='hidden'"><div class="school"><h1>${escapeHtml(schoolName)}</h1><p>${escapeHtml(profile.SchoolAddress || '')}</p><p>${escapeHtml([profile.SchoolPhone, profile.SchoolEmail].filter(Boolean).join(' · '))}</p></div>${passport}</header><section class="title"><h2>${escapeHtml(reportTitle)}</h2></section>${staffWarning ? `<p class="sample">${escapeHtml(staffWarning)}</p>` : ''}${academicResultIdentityMarkup(child, record, learnerLabel)}
   ${weightedMarkup(record)}
   ${academicResultSummaryMarkup(record)}
   <table class="report-table remarks-table"><tbody><tr><td><p><strong>Form Teacher:</strong> ${escapeHtml(record.TeacherRemark || '-')}</p><p><strong>${executiveLabel}:</strong> ${escapeHtml(record.PrincipalRemark || '-')}</p></td><td class="endorsement result-signatory"><strong class="decision">${escapeHtml(record.Recommendation || record.OverallRemark || 'Pending review')}</strong>${stampUrl ? `<img class="stamp" src="${escapeHtml(stampUrl)}" alt="Official stamp" onerror="this.style.visibility='hidden'">` : ''}<strong>${escapeHtml(profile.ResultSignatoryName || 'Authorized school officer')}</strong><br><small>${escapeHtml(profile.ResultSignatoryTitle || 'Official result signatory')}</small></td></tr></tbody></table>

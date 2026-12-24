@@ -44,12 +44,12 @@ test('custom assessments, exemptions, zero and unavailable marks retain their re
   const html=template.render(child,record,options);
   assert.match(html,/Research project \(30\)/);assert.match(html,/<td>0\.0<\/td><td>Exempt<\/td><td>—<\/td>/);
   assert.doesNotMatch(html,/project-internal|>null<|>undefined</);
-  assert.match(html,/<td>72\.0<\/td><td>—<\/td><td>—<\/td><td>A<\/td>/,'Saved total and grade must not be recalculated');
+  assert.match(html,/<td>72\.0<\/td><td>—<\/td><td>—<\/td><td>—<\/td><td>A<\/td>/,'Saved total and grade must not be recalculated');
 });
 
 test('not-taught subjects remain visible on mid-term reports, without fake marks or staff-only reasons',()=>{
   const html=template.render(child,{...result,ResultType:'Mid-Term',NotTaughtSubjects:[{SubjectName:'Technical Drawing',Reason:'Private staff reason'}]},options);
-  assert.match(html,/<td>Technical Drawing<\/td><td colspan="6">Not taught this mid-term · Not included in average/);
+  assert.match(html,/<td>Technical Drawing<\/td><td colspan="7">Not taught this mid-term · Not included in average/);
   assert.doesNotMatch(html,/Private staff reason/);
   assert.match(html,/<td>72.0%<\/td>/,'Existing average is retained, displayed to one decimal place');
 });
@@ -60,7 +60,7 @@ test('report dates use saved birth and publication values; the term does not rep
   assert.match(html,/<span>Result release date<\/span><strong>28 Oct 2026<\/strong>/,'Release date uses WAT even on another device time zone');
   assert.match(html,/<span>Term<\/span><strong>First Term<\/strong>/);
   assert.doesNotMatch(html,/<span>Period<\/span>|First Term · Mid-Term/);
-  assert.match(html,/Mid-Term Academic Result/);
+  assert.match(html,/Progressive Report/);
   const legacy=template.render({...child,DateOfBirth:'',dateOfBirth:'14/05/2011'},{...result,PublicationStatus:'Locked'},options);
   assert.match(legacy,/<span>Date of birth<\/span><strong>14 May 2011<\/strong>/);
   assert.match(legacy,/<span>Result release date<\/span><strong>28 Oct 2026<\/strong>/);
@@ -105,7 +105,7 @@ test('nursery and primary use pupil and head teacher; drafts remain clearly iden
     assert.match(html,/<span>Pupil<\/span>/);assert.match(html,/<strong>Head Teacher:<\/strong>/);
     assert.match(html,/STAFF PREVIEW, NOT A PUBLISHED RESULT/);
   }
-  assert.match(template.render(child,{...result,ResultType:'Mid-Term'},options),/Mid-Term Academic Result/);
+  assert.match(template.render(child,{...result,ResultType:'Mid-Term'},options),/Progressive Report/);
 });
 
 test('both entry points load the same template before their consumers and cache it together',async()=>{
