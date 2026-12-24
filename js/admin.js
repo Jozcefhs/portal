@@ -17338,7 +17338,7 @@ function academicTermResultsWorkspace(data, rows) {
     { label: learner.Singular, render: (row) => `<strong class="academic-result-student-name">${escapeHtml(academicLabel(data.students, row.StudentRef, row.StudentRef))}</strong><small>${escapeHtml(row.StudentRef)}</small>` },
     { label: 'Report', render: (row) => `<strong>${escapeHtml(row.ResultType || 'End of Term')}</strong><small>${escapeHtml((row.IncludedAssessmentComponentIds || []).join(', '))}</small>` },
     { label: 'Subjects', value: (row) => row.SubjectCount || (row.Subjects || []).length },
-    { label: 'Average', render: (row) => `<strong>${escapeHtml(row.OverallAverage)}%</strong>` },
+    { label: 'Average', render: (row) => `<strong>${window.DynamaxAcademicResultTemplate.formatAverage(row.OverallAverage)}</strong>` },
     { label: 'Grade', value: (row) => row.OverallGrade || '—' },
     { label: 'Attendance', value: (row) => `${row.Attendance?.AttendancePercentage ?? 0}%` },
     { label: 'Position context', value: (row) => row.OverallPosition ? `${row.OverallPosition} of ${row.AssessedStudentCount}` : row.PerformanceBand || `${row.AssessedStudentCount || 0} assessed` },
@@ -17436,7 +17436,7 @@ function academicSessionOutcomesWorkspace(data, rows) {
   const cumulativeRegister = table('Cumulative Result Workflow', cumulativeRows, [
     { label: 'Student', render: (row) => `<strong class="academic-result-student-name">${escapeHtml(academicLabel(data.students, row.StudentRef, row.StudentRef))}</strong><small>${escapeHtml(row.StudentRef)}</small>` },
     { label: 'Subjects', value: (row) => row.SubjectCount || (row.Subjects || []).length },
-    { label: 'Annual average', render: (row) => `<strong>${escapeHtml(row.OverallAverage)}%</strong>` },
+    { label: 'Annual average', render: (row) => `<strong>${window.DynamaxAcademicResultTemplate.formatAverage(row.OverallAverage)}</strong>` },
     { label: 'Grade', value: (row) => row.OverallGrade || '—' },
     { label: 'Attendance', value: (row) => `${row.Attendance?.AttendancePercentage ?? 0}%` },
     { label: 'Terms', value: (row) => `${(row.ContributingResultIds || []).length} contributing` },
@@ -17477,7 +17477,7 @@ function academicSessionOutcomesWorkspace(data, rows) {
   </form>` : '<div class="academic-view-only-note" data-academic-promotion-editor><strong>Choose a Draft or Approved decision from the register.</strong><span>Draft decisions can be corrected; Approved decisions can be committed to the permanent record.</span></div>';
   const promotionRegister = table('Promotion Decisions', promotionRows, [
     { label: 'Student', render: (row) => `<strong class="academic-result-student-name">${escapeHtml(academicLabel(data.students, row.StudentRef, row.StudentRef))}</strong><small>${escapeHtml(row.StudentRef)}</small>` },
-    { label: 'Average', value: (row) => `${row.OverallAverage}%` },
+    { label: 'Average', value: (row) => `${window.DynamaxAcademicResultTemplate.formatAverage(row.OverallAverage)}` },
     { label: 'Rule', render: (row) => `<strong>${escapeHtml(row.PolicyDivision === 'junior-secondary' ? 'Junior average' : row.PolicyDivision === 'senior-secondary' ? 'Senior Core credits' : 'General')}</strong>${row.CoreCreditCount === null || row.CoreCreditCount === undefined ? '' : `<small>${escapeHtml(row.CoreCreditCount)} of ${escapeHtml(row.CoreSubjectCount)} Core credits</small>`}` },
     { label: 'Recommendation', render: (row) => `<strong>${escapeHtml(row.RecommendedOutcome)}</strong><small>${escapeHtml(row.RecommendationType)}</small>` },
     { label: 'Final outcome', value: (row) => row.FinalOutcome },
@@ -17798,7 +17798,7 @@ async function printAcademicTranscript(transcript) {
   }
   popup.opener = null;
   popup.document.write('<p style="font:16px Arial;padding:24px">Preparing transcript...</p>');
-  const sessions = (transcript.Sessions || []).map((session) => `<section><h2>${escapeHtml(session.AcademicSession)} · ${escapeHtml(session.ClassName || '')}</h2><table><thead><tr><th>Subject</th><th>Annual total</th><th>Grade</th><th>Point</th></tr></thead><tbody>${(session.Subjects || []).map((subject) => `<tr><td>${escapeHtml(subject.SubjectName)}</td><td>${escapeHtml(subject.AnnualTotal)}</td><td>${escapeHtml(subject.Grade)}</td><td>${escapeHtml(subject.GradePoint ?? '')}</td></tr>`).join('')}</tbody></table><p><strong>Overall average:</strong> ${escapeHtml(session.OverallAverage)}% · <strong>Class average:</strong> ${escapeHtml(session.ClassAverage ?? '—')}% · <strong>Grade:</strong> ${escapeHtml(session.OverallGrade || '—')}</p></section>`).join('');
+  const sessions = (transcript.Sessions || []).map((session) => `<section><h2>${escapeHtml(session.AcademicSession)} · ${escapeHtml(session.ClassName || '')}</h2><table><thead><tr><th>Subject</th><th>Annual total</th><th>Grade</th><th>Point</th></tr></thead><tbody>${(session.Subjects || []).map((subject) => `<tr><td>${escapeHtml(subject.SubjectName)}</td><td>${window.DynamaxAcademicResultTemplate.formatScore(subject.AnnualTotal)}</td><td>${escapeHtml(subject.Grade)}</td><td>${escapeHtml(subject.GradePoint ?? '')}</td></tr>`).join('')}</tbody></table><p><strong>Overall average:</strong> ${window.DynamaxAcademicResultTemplate.formatAverage(session.OverallAverage)} · <strong>Class average:</strong> ${window.DynamaxAcademicResultTemplate.formatAverage(session.ClassAverage)} · <strong>Grade:</strong> ${escapeHtml(session.OverallGrade || '—')}</p></section>`).join('');
   const outcomes = (transcript.Outcomes || []).map((row) => {
     const resit = row.ProbationResit;
     const resitText = resit?.Status ? ` · Probation re-sit ${resit.Result || resit.Status}${resit.Percentage === '' || resit.Percentage === undefined ? '' : ` (${resit.Percentage}%)`}` : '';

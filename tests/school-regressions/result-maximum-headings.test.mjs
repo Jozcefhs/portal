@@ -27,7 +27,7 @@ test('Main Grade 7 Brilliance staff open View / Print and a parent views and pri
     assert.ok(html.includes(table));
     assert.equal(table.match(/<thead>.*?<\/thead>/s)[0],
       '<thead><tr><th>Subject</th><th>CA1 (10)</th><th>CA2 (10)</th><th>CA3 (10)</th><th>Exam (70)</th><th>Total</th><th>Grade</th></tr></thead>');
-    assert.equal(html.split('<td>8.5</td><td>10</td><td>9</td><td>59</td><td>86.5</td><td>A</td>').length-1,17);
+    assert.equal(html.split('<td>8.5</td><td>10.0</td><td>9.0</td><td>59.0</td><td>86.5</td><td>A</td>').length-1,17);
     assert.doesNotMatch(table,/ \/ (10|70)</);
   }
   assert.deepEqual(record,before);
@@ -45,7 +45,7 @@ test('a parent checking adjusted or exempt subjects sees the correct maximum ref
   const html=template.weightedMarkup({Subjects:[adjusted,subject('Maths'),subject('Language'),unavailable]});
   assert.match(html,/<th>CA2 \(10\)<\/th>/);
   assert.match(html,/Science &amp; Technology[^<]*CA1 \(11.11\).*CA3 \(11.11\).*Exam \(77.78\)/);
-  assert.match(html,/<td>8.5<\/td><td>Exempt<\/td><td>0<\/td><td>59<\/td>/);
+  assert.match(html,/<td>8.5<\/td><td>Exempt<\/td><td>0\.0<\/td><td>59\.0<\/td>/);
   assert.match(html,/<td>Legacy<\/td><td>—<\/td>/);
   assert.doesNotMatch(html,/null|undefined/);
 });

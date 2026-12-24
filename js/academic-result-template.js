@@ -52,11 +52,11 @@ function weightedMarkup(record) {
       const maximum = clean(component?.MaximumMark);
       if (maximum && maximum !== column.maximum) adjusted.push(`${column.Name} (${maximum})`);
       return `<td>${component?.State === 'Exempt' ? 'Exempt' : component?.WeightedMark == null ? '—'
-        : escapeHtml(component.WeightedMark)}</td>`;
+        : formatScore(component.WeightedMark)}</td>`;
     }).join('');
     const name = subject.SubjectName || 'Subject';
     if (adjusted.length) references.push(`${name} — ${adjusted.join(', ')}`);
-    return `<tr><td>${escapeHtml(name)}</td>${marks}<td>${escapeHtml(subject.Total ?? '—')}</td><td>${escapeHtml(subject.Grade || '—')}</td></tr>`;
+    return `<tr><td>${escapeHtml(name)}</td>${marks}<td>${formatScore(subject.Total)}</td><td>${escapeHtml(subject.Grade || '—')}</td></tr>`;
   }).join('');
   const notTaught = clean(record.ResultType).toLowerCase() === 'mid-term' ? (record.NotTaughtSubjects || []).map(subject =>
     `<tr><td>${escapeHtml(subject.SubjectName || 'Subject')}</td><td colspan="${columns.length + 2}">Not taught this mid-term · Not included in average</td></tr>`).join('') : '';
@@ -65,8 +65,17 @@ function weightedMarkup(record) {
   return `<table class="report-table subject-table" style="--report-column-count:${columns.length + 3}"><colgroup>${'<col>'.repeat(columns.length + 3)}</colgroup><thead><tr><th>Subject</th>${headings}<th>Total</th><th>Grade</th></tr></thead><tbody>${rows}${notTaught}</tbody></table>${note}`;
 }
 
+const scoreFormatter = new Intl.NumberFormat('en', {
+  minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false
+});
+
+function formatScore(value) {
+  return present(value) && clean(value) && Number.isFinite(Number(value)) ? scoreFormatter.format(Number(value)) : '—';
+}
+
 function formatAverage(value) {
-  return present(value) && clean(value) && Number.isFinite(Number(value)) ? `${Number(value).toFixed(1)}%` : '—';
+  const score = formatScore(value);
+  return score === '—' ? score : score + '%';
 }
 
 function reportDate(value, birthDate = false) {
@@ -177,5 +186,5 @@ function render(child, record, options = {}) {
 }
 
 
-  globalThis.DynamaxAcademicResultTemplate = Object.freeze({ render, weightedMarkup, formatAverage, styles });
+  globalThis.DynamaxAcademicResultTemplate = Object.freeze({ render, weightedMarkup, formatScore, formatAverage, styles });
 })();

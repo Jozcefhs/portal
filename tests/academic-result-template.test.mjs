@@ -42,9 +42,9 @@ test('custom assessments, exemptions, zero and unavailable marks retain their re
     {ComponentId:'old',Name:'Practical',State:'Unavailable',WeightedMark:null,MaximumMark:null}
   ];
   const html=template.render(child,record,options);
-  assert.match(html,/Research project \(30\)/);assert.match(html,/<td>0<\/td><td>Exempt<\/td><td>—<\/td>/);
+  assert.match(html,/Research project \(30\)/);assert.match(html,/<td>0\.0<\/td><td>Exempt<\/td><td>—<\/td>/);
   assert.doesNotMatch(html,/project-internal|>null<|>undefined</);
-  assert.match(html,/<td>72<\/td><td>A<\/td>/,'Saved total and grade must not be recalculated');
+  assert.match(html,/<td>72\.0<\/td><td>A<\/td>/,'Saved total and grade must not be recalculated');
 });
 
 test('not-taught subjects remain visible on mid-term reports, without fake marks or staff-only reasons',()=>{
