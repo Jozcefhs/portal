@@ -18799,7 +18799,39 @@ async function loadAcademicManagement(options = {}) {
   const requestedView = academicManagementView;
   const requestId = ++academicManagementLoadRequest;
   try {
-    const data = await academicManagementRequest('bootstrap', {
+    const bootstrap = async (payload, hooks) => {
+      const scope = academicManagementData;
+      if (requestedView !== 'analysis' || !options.records || payload.RecordClassId || options.armId
+          || scope?.teacherWorkspace || !scope?.classes?.length) {
+        return academicManagementRequest('bootstrap', payload, hooks);
+      }
+      const ids = [...new Set(scope.classes.map(row => clean(row.ClassId)).filter(Boolean))];
+      const workspace = staffWorkspaceReadScope();
+      const current = () => hooks.current() && workspace === staffWorkspaceReadScope();
+      const students = new Map();
+      const keys = ['arms','teacherAllocations','studentMemberships','termResults','cumulativeResults','promotionDecisions'];
+      const records = Object.fromEntries(keys.map(key => [key, []]));
+      let first;
+      for (const [index, id] of ids.entries()) {
+        if (!current()) return;
+        const status = document.getElementById('academicManagementStatus');
+        if (status) status.textContent = `Loading session analysis · Class ${index + 1} of ${ids.length}…`;
+        const part = await academicManagementRequest('bootstrap', {...payload, RecordClassId:id}, hooks);
+        if (!current()) return;
+        if (part.workspaceRecordSelection?.ClassId !== id || part.workspaceDataDeferred) {
+          throw new Error('Class selection changed. Reload Session Analysis.');
+        }
+        first ??= part;
+        for (const student of part.students) students.set(student.StudentRef, student);
+        for (const key of keys) {
+          for (const row of part[key]) if (row.ClassId === id) records[key].push(row);
+        }
+      }
+      if (!first) throw new Error('No classes are available for Session Analysis.');
+      return {...first, ...records, students:[...students.values()],
+        workspaceRecordSelection:{...first.workspaceRecordSelection, ClassId:''}};
+    };
+    const data = await bootstrap({
       SchoolSection: section,
       SessionId: academicManagementFilters.sessionId,
       TermId: academicManagementFilters.termId,
@@ -18815,7 +18847,7 @@ async function loadAcademicManagement(options = {}) {
         if (status) status.textContent = `Loading class register · ${count.toLocaleString()} attendance entries received…`;
       }
     });
-    if (activeSection !== 'academics' || requestId !== academicManagementLoadRequest || requestedView !== academicManagementView) return;
+    if (!data || activeSection !== 'academics' || requestId !== academicManagementLoadRequest || requestedView !== academicManagementView) return;
     academicManagementFilters.section = section || academicManagementFilters.section;
     renderAcademicManagement(data, options.message || (data.workspaceSetup
       ? requestedView === 'classrooms' ? 'Classroom setup ready. Open a classroom to view its pupils and assignments.' : 'Settings and assignments ready.'
