@@ -531,14 +531,25 @@ export async function queryCollectionPages(env, collectionPath, options = {}) {
   let startAfterFieldValue;
   const cursorField = String(options.cursorField || '').trim();
   const orderBy = cursorField ? [{ field: cursorField }, { field: '__name__' }] : [{ field: '__name__' }];
+  let readSize = pageSize;
+  let retries = 2;
   while (true) {
-    const limit = Math.min(pageSize, maxRows - rows.length + 1);
-    const page = await queryCollection(env, collectionPath, {
-      ...options,
-      orderBy,
-      limit,
-      ...(startAfterName ? { startAfterName, startAfterFieldValue } : {})
-    });
+    const limit = Math.min(readSize, maxRows - rows.length + 1);
+    let page;
+    try {
+      page = await queryCollection(env, collectionPath, {
+        ...options, orderBy, limit,
+        ...(startAfterName ? { startAfterName, startAfterFieldValue } : {})
+      });
+    } catch (error) {
+      // Only retry a broken read at the same snapshot and cursor. Never
+      // replay a mutation or treat an unreadable page as an empty register.
+      if (!options.readTime || error.code !== 'FIRESTORE_RESPONSE_INVALID'
+        || error.status !== 502 || !retries) throw error;
+      retries--;
+      readSize = Math.max(1, Math.floor(limit / 2));
+      continue;
+    }
     rows.push(...page);
     if (rows.length > maxRows) {
       const error = new Error(`The selected ${collectionPath} period is too large for one report. Choose a shorter date range; no partial totals were shown.`);

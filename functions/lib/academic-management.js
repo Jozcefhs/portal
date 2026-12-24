@@ -1262,6 +1262,11 @@ export function academicWorkspaceReadPlan(view, keys, input = {}, { classRegiste
 
 export function academicWorkspaceRecordFilters(key, branchId, scope = {}) {
   if (!scope.WorkspaceRead) return null;
+  if (key === 'studentAttendance' && scope.AttendanceDate) {
+    return [{field:'BranchId',op:'==',value:branchId},
+      ...['SessionId','TermId','ClassId','ArmId','AttendanceDate'].filter(field=>clean(scope[field]))
+        .map(field=>({field,op:'==',value:clean(scope[field])}))];
+  }
   if (scope.ResultCalculation === true) {
     const classroomKeys = ['studentMemberships','studentAttendance','scoreSheets','termResults'];
     const fields = classroomKeys.includes(key) ? ['SessionId','TermId','ClassId','ArmId']
@@ -1312,7 +1317,7 @@ async function loadAcademicState(env, branchId, requestedKeys = null, scoreReadS
           .map(field => ({ field, op: '==', value: clean(scoreReadScope[field]) }))]
       : workspaceFilters || (paged || classroomRoster ? academicScoreReadFilters(branchId, readScope)
       : [{ field: 'BranchId', op: '==', value: branchId }]) };
-    const rows = paged || workspaceFilters
+    const rows = paged || workspaceFilters || ['studentAttendance','timetableEntries'].includes(key)
       ? await queryCollectionPages(env, collection, { ...options,
         pageSize: 250, maxRows: 50000, readTime: nowIso() })
       : await queryCollection(env, collection, options);
@@ -6264,7 +6269,12 @@ async function notifyAcademicAbsences(env, students = [], records = [], context 
 }
 
 export async function saveAcademicStudentAttendance(env, user = {}, input = {}) {
-  const context = await academicOperationalContext(env, user, input, 'canMarkAttendance');
+  // Keep every mode for the selected day so legacy entries and corrections
+  // remain visible without loading attendance for the entire branch.
+  const context = await academicOperationalContext(env, user, input, 'canMarkAttendance', {
+    scoreReadScope: {WorkspaceRead:true, SessionId:input.SessionId, TermId:input.TermId,
+      ClassId:input.ClassId, ArmId:input.ArmId, AttendanceDate:input.AttendanceDate}
+  });
   const { permissions, scope, state, session, term } = context;
   const attendanceDate = clean(input.AttendanceDate);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(attendanceDate)) throw failure('Choose a valid attendance date.');
