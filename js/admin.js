@@ -18800,7 +18800,7 @@ async function loadAcademicManagement(options = {}) {
   const requestId = ++academicManagementLoadRequest;
   try {
     const bootstrap = async (payload, hooks) => {
-      const scope = academicManagementData;
+      const scope = requestedView === 'analysis' && options.records ? academicManagementData : null;
       if (requestedView !== 'analysis' || !options.records || payload.RecordClassId || options.armId
           || scope?.teacherWorkspace || !scope?.classes?.length) {
         return academicManagementRequest('bootstrap', payload, hooks);
