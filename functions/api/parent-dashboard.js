@@ -1316,6 +1316,7 @@ export function parentAcademicScholarshipFees(child = {}, result = {}, feeItems 
 
 async function parentAcademicResults(env, {
   email,
+  academicTermRows = [],
   child,
   selectedScope,
   schoolProfile,
@@ -1391,7 +1392,7 @@ async function parentAcademicResults(env, {
       scholarshipFees,
       clearance: academicClearanceForResult(scopedClearances, result)
     });
-    output.push(publicAcademicResult(result, access, activePolicy));
+    output.push(publicAcademicResult(result, access, activePolicy, academicTermRows));
   }
   await auditParentAcademicResultAccess(env, { email, child, selectedScope, purpose, results: output });
   return output;
@@ -2111,6 +2112,7 @@ async function getChildActivity(env, body, options = {}) {
   const childDueNotifications = invoiceDueNotifications(invoices, keys, accountSummary, child);
   const academicResults = await parentAcademicResults(env, {
     email,
+    academicTermRows,
     child,
     selectedScope,
     schoolProfile,
@@ -2225,6 +2227,9 @@ async function loadParentAcademicResultActivity(env, { email, child, selectedSco
     : await queryRowsForReferences(env, 'academicResults', ['StudentRef', 'AdmissionNo', 'AccountRef'], keys, { strict: true });
   const academicResults = await parentAcademicResults(env, {
     email, child, selectedScope, schoolProfile, resultRows,
+    academicTermRows: await queryCollection(env, 'academicTerms', {
+      filters: [{field:'BranchId',op:'==',value:selectedScope.branchId}]
+    }).catch(() => []),
     purpose: options.academicResultPurpose || 'View', requestedResultId: requestedId,
     loadFinancialContext: async () => {
       const [ledger, invoices, clearanceRows, feeItems] = await Promise.all([

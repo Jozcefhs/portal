@@ -17224,7 +17224,8 @@ function printAcademicWeightedResult(record) {
   popup.document.write(window.DynamaxAcademicResultTemplate.render({
     ...student, AccountRef: record.StudentRef,
     DisplayName: student.DisplayName || student.StudentName || academicLabel(academicManagementData?.students || [], record.StudentRef, record.StudentRef)
-  }, record, {profile: academicManagementData?.reportProfile || {}, origin: location.origin, staffPreview: true}));
+  }, {...record, NextTermStartDate:academicManagementData?.nextTermDates?.[record.TermId]},
+  {profile: academicManagementData?.reportProfile || {}, origin: location.origin, staffPreview: true}));
   popup.document.close();
 }
 

@@ -147,6 +147,12 @@ function focusedFixture(){
   f.sandbox.loadResultLetterhead = async (_env, branch) => {assert.equal(branch,"west");return {DocumentLogoUrl:"/api/document-logo"};};
   for(const name of ['accountKeys','loadParentAcademicResultActivity'])vm.runInContext(extract(name),f.sandbox);
   Object.assign(f.sandbox,{
+    queryCollection:async(_env,collection,options)=>{
+      assert.equal(collection,'academicTerms');
+      assert.equal(options.filters[0].value,'west');
+      return ['First Term','Second Term'].map((Name,i)=>({Name,BranchId:'west',SchoolSection:'secondary',
+        SessionId:'s1',TermId:'t'+(i+1),StartDate:i?'2027-01-11':'2026-09-08'}));
+    },
     getDocument:async(_env,collection,id)=>{reads.push({collection,id});return f.args.resultRows.find(row=>row.ResultId===id);},
     queryRowsForReferences:async(_env,collection,_fields,keys,options)=>{
       assert.equal(options.strict,true);reads.push({collection,keys});
@@ -160,10 +166,11 @@ function focusedFixture(){
   return Object.assign(f,{reads,load:(options={})=>f.sandbox.loadParentAcademicResultActivity({}, {...f.args,options})});
 }
 
-test('focused result print reads only its document and active policy when no financial clearance is required',async()=>{
+test('focused result print reads its document, calendar and active policy without unnecessary financial reads',async()=>{
   const f=focusedFixture();
   const response=await f.load({requestedAcademicResultId:'r1',academicResultPurpose:'Print'});
   assert.equal(response.academicResults[0].Access.Allowed,true);
+  assert.equal(response.academicResults[0].NextTermStartDate,'2027-01-11');
   assert.deepEqual(f.reads,[{collection:'academicResults',id:'r1'}]);assert.equal(f.state.calls.length,1);
   assert.equal(f.state.audits[0].purpose,'Print');
   assert.equal(response.reportProfile.DocumentLogoUrl,'/api/document-logo');

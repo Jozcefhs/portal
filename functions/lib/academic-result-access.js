@@ -219,7 +219,28 @@ function publicAcademicResultPolicySnapshot(policy = {}) {
   };
 }
 
-export function publicAcademicResult(result = {}, access = {}, policyValue = {}) {
+export function nextAcademicTermStart(result, terms = []) {
+  const current = terms.find(term => term.TermId && term.TermId === result.TermId
+    && (!result.SessionId || term.SessionId === result.SessionId)
+    && (!result.BranchId || term.BranchId === result.BranchId)
+    && (!result.SchoolSection || lower(term.SchoolSection) === lower(result.SchoolSection)));
+  if (!current?.StartDate) return '';
+  const next = terms.filter(term => term.BranchId === current.BranchId
+    && lower(term.SchoolSection) === lower(current.SchoolSection)
+    && term.TermId !== current.TermId && term.StartDate > (current.EndDate || current.StartDate)
+    && lower(term.Status) !== 'archived')
+    .sort((a,b) => a.StartDate.localeCompare(b.StartDate))[0];
+  if (!next) return '';
+  // Never jump over an unconfigured term on a numbered calendar.
+  const number = term => /^(first|1st|1|term 1)$/.test(term) ? 1
+    : /^(second|2nd|2|term 2)$/.test(term) ? 2 : /^(third|3rd|3|term 3)$/.test(term) ? 3 : 0;
+  const ordinal = row => number(lower(row.Name).replace(/ term$/, ''));
+  const from = ordinal(current), to = ordinal(next);
+  if (from && to && (to !== from % 3 + 1 || (from === 3) === (current.SessionId === next.SessionId))) return '';
+  return next.StartDate;
+}
+
+export function publicAcademicResult(result = {}, access = {}, policyValue = {}, terms = []) {
   const policy = normalizeAcademicPolicy(policyValue);
   const output = {
     ResultId: clean(result.ResultId || result.__id),
@@ -237,6 +258,7 @@ export function publicAcademicResult(result = {}, access = {}, policyValue = {})
     })
   };
   if (!access.Allowed) return output;
+  output.NextTermStartDate = nextAcademicTermStart(result, terms);
   output.Subjects = (result.Subjects || result.SubjectResults || []).map((subject) => publicSubjectResult(subject, policy.Position.Mode, result.PolicySnapshot || {}));
   // A visible status explains the omitted marks without exposing staff-only reasons.
   if (lower(result.ResultType) === 'mid-term') output.NotTaughtSubjects = (result.NotTaughtSubjects || []).map(subject => ({

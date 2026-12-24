@@ -153,7 +153,8 @@ function academicResultSummaryMarkup(record = {}) {
     ['Class average', formatAverage(record.ClassAverage)],
     ['Overall grade', `${record.OverallGrade || '-'}${position}`],
     ['Attendance', present(record.Attendance?.AttendancePercentage) ? `${record.Attendance.AttendancePercentage}%` : '—'],
-    ['Decision', record.Recommendation || record.OverallRemark || record.OverallClassification || 'Pending review']
+    ['Decision', record.Recommendation || record.OverallRemark || record.OverallClassification || 'Pending review'],
+    ['Next term begins', nextTermLabel(record)]
   ];
   return `<table class="report-table summary-table"><thead><tr>${cells.map(([label]) => `<th>${escapeHtml(label)}</th>`).join('')}</tr></thead><tbody><tr>${cells.map(([, value]) => `<td>${escapeHtml(value)}</td>`).join('')}</tr></tbody></table>`;
 }
@@ -186,5 +187,8 @@ function render(child, record, options = {}) {
 }
 
 
-  globalThis.DynamaxAcademicResultTemplate = Object.freeze({ render, weightedMarkup, formatScore, formatAverage, styles });
+  function nextTermLabel(record) {
+    return reportDate(record.NextTermStartDate, true) || 'Not yet set';
+  }
+  globalThis.DynamaxAcademicResultTemplate = Object.freeze({ render, weightedMarkup, formatScore, formatAverage, nextTermLabel, styles });
 })();

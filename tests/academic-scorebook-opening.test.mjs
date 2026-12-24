@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from './helpers/module-policy-vm.mjs';
 import { resultLetterhead } from '../functions/lib/academic-result-letterhead.js';
 import * as management from '../functions/lib/academic-management.js';
+import { nextAcademicTermStart } from '../functions/lib/academic-result-access.js';
 import * as studentRoster from '../functions/lib/academic-student-status-roster.js';
 import * as scorebook from '../functions/lib/academic-scorebook.js';
 import { safeScopeId, scopedCollectionPath } from '../functions/lib/school-scope.js';
@@ -25,6 +26,15 @@ test('audit navigation loads period selectors only and denies teachers before hi
   await assert.rejects(f.context.handleAcademicManagementAction({}, {...actor,role:'Teacher'},
     {...input,action:'getAcademicAuditLog'}), /not permitted/);
   assert.equal(f.calls.length,0); assert.equal(f.writes.length,0);
+});
+
+test('staff result preview receives the planned next term date from the same school section', async () => {
+  const f=fixture();
+  f.records.academicTerms[0].StartDate='2026-09-01';
+  f.records.academicTerms.push(row({SessionId:'s',TermId:'t2',Name:'Second Term',StartDate:'2027-01-11',Status:'Planned'}));
+  const data=await f.context.bootstrapAcademicManagement({},actor,{...input,View:'results',WorkspaceLoadMode:'records',RecordClassId:'*',SessionId:'s',TermId:'t'});
+  assert.equal(data.nextTermDates.t,'2027-01-11');
+  assert.equal(f.writes.length,0);
 });
 
 test('explicit all-classes choice does not query a literal asterisk class', async () => {
@@ -54,7 +64,7 @@ function fixture() {
     academicScoreImports: [row({ ImportId: 'old-import' })]
   };
   const read = async (_env, collection, options) => { calls.push({ collection, options }); return structuredClone(records[collection] || []); };
-  const context = vm.createContext({ ...management, ...studentRoster, ...scorebook, safeScopeId, scopedCollectionPath, normalizeClassKey, TextEncoder, TextDecoder,
+  const context = vm.createContext({ ...management, ...studentRoster, ...scorebook, nextAcademicTermStart, safeScopeId, scopedCollectionPath, normalizeClassKey, TextEncoder, TextDecoder,
     academicTeacherScoreClassrooms, loadAcademicClassroomScoreRegister, buildAcademicClassScoreRegister,
     loadAcademicResultsReadiness:async(_env,_state,scope)=>({Scope:scope,Blockers:[],Warnings:[],Counts:{Students:0}}),
     loadResultLetterhead: async (_env, branchId) => resultLetterhead({ SchoolName: 'Test School' }, branchId, null),

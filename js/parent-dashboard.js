@@ -2065,7 +2065,8 @@ function renderAcademicResults(child) {
       ['Grade', record.OverallGrade],
       ['Position', record.OverallPosition],
       ['Band', record.PerformanceBand],
-      ['Assessed', record.AssessedStudentCount]
+      ['Assessed', record.AssessedStudentCount],
+      ['Next term begins', window.DynamaxAcademicResultTemplate.nextTermLabel(record)]
     ].filter(([, value]) => value !== '' && value !== undefined).forEach(([label, value]) => {
       summary.insertAdjacentHTML('beforeend', `<span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(label)}</small></span>`);
     });

@@ -13,6 +13,7 @@ import { copyAcademicCbtLateEntryPapers } from './academic-cbt-late-entry-papers
 import { academicCbtScoreSources } from './academic-cbt-multiserver.js';
 import { layoutDigest, reviewLayoutRow, recoverLayoutRow, archivedCbtConflict } from './academic-layout-review.js';
 import { academicResultWithWeightedComponents } from './academic-result-marks.js';
+import { nextAcademicTermStart } from './academic-result-access.js';
 import { academicResultWithSubjectLabels } from './academic-result-subject-labels.js';
 import { buildAcademicClassScoreRegister } from './academic-class-score-register.js';
 import { activeAcademicStudentRoster, academicRosterWithStudentStatuses } from './academic-student-status-roster.js';
@@ -2587,6 +2588,8 @@ export async function bootstrapAcademicManagement(env, user = {}, input = {}, sc
     partialAcademicManagement: true,
     ...(pageDailyRegister ? { dailyRegisterPages: {SchoolSection:scope.section,SessionId:input.SessionId,TermId:input.TermId,ClassId:requestedClassId} } : {}),
     loadedAcademicView: focusedView,
+    ...(focusedView === 'results' ? {nextTermDates: Object.fromEntries(state.terms.map(term =>
+      [term.TermId, nextAcademicTermStart(term, state.terms)]))} : {}),
     workspaceDataDeferred: readPlan.deferred,
     classroomDetailsDeferred: focusedView === 'classrooms' && readPlan.setup === true,
     workspaceSetup: readPlan.setup === true,
