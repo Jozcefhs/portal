@@ -47,7 +47,7 @@ try {
     await report.setViewportSize(viewport);
     await report.setContent(await page.evaluate(({child,record,options})=>DynamaxAcademicResultTemplate.render(child,record,{...options,sampleLabel:''}),fixture));
     assert.deepEqual(await metrics(report),reference,`${stage}: parent and sample geometry must match exactly`);
-    assert.equal(await report.locator('.subject-table th').count(),7);
+    assert.equal(await report.locator('.subject-table th').count(),9);
     assert.equal(await report.locator('.sample').count(),0);
     assert.equal(await report.locator('.subject-table th').first().evaluate(node=>getComputedStyle(node).backgroundColor),'rgb(22, 74, 120)');
     assert.equal(await report.locator('.identity-table tbody tr').count(),2);

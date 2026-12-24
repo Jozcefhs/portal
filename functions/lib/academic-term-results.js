@@ -365,7 +365,12 @@ export function calculateAcademicTermResultDrafts(input = {}) {
   }));
   subjectRows.forEach((rows) => {
     const ranked = rankValues(rows, (row) => Number(row.Subject.Total || 0), policy.Position.TieMode);
+    const totals = ranked.map(row => row.Subject.Total).filter(value => clean(value) && Number.isFinite(Number(value))).map(Number);
+    const highest = totals.length ? Math.max(...totals) : null;
+    const lowest = totals.length ? Math.min(...totals) : null;
     ranked.forEach((row) => {
+      row.Subject.Highest = highest;
+      row.Subject.Lowest = lowest;
       row.Subject.AssessedCount = rows.length;
       if (['subject-only', 'internal-only'].includes(positionMode)) row.Subject.Position = row.__rank;
     });

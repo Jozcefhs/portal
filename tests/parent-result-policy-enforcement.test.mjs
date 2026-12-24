@@ -142,6 +142,23 @@ test('the selected branch supplies the current academic session and term before 
   assert.equal(actualBranch,'west');
 });
 
+test('older parent result loads only aggregate scores from published classmates after access is granted',async()=>{
+  const f=fixture();
+  const row=f.args.resultRows[0];
+  row.ArmId='gold';
+  f.sandbox.queryCollection=async (_,name,{filters})=>{
+    assert.equal(name,'academicResults');
+    assert.deepEqual(Object.fromEntries(filters.map(x=>[x.field,x.value])),{
+      BranchId:'west',SchoolSection:'secondary',SessionId:'s1',TermId:'t1',ClassId:'c1',ArmId:'gold'});
+    return [90,65,100].map(Total=>({...row,StudentRef:'private-peer',Status:Total===100?'Approved':'Published',
+      Subjects:[{SubjectId:'math',Total}]}));
+  };
+  const [report]=await f.run();
+  assert.equal(report.Subjects[0].Highest,90);
+  assert.equal(report.Subjects[0].Lowest,65);
+  assert.ok(!JSON.stringify(report).includes('private-peer'));
+});
+
 function focusedFixture(){
   const f=fixture(),reads=[];
   f.sandbox.loadResultLetterhead = async (_env, branch) => {assert.equal(branch,"west");return {DocumentLogoUrl:"/api/document-logo"};};

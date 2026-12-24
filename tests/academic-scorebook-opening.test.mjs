@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from './helpers/module-policy-vm.mjs';
 import { resultLetterhead } from '../functions/lib/academic-result-letterhead.js';
 import * as management from '../functions/lib/academic-management.js';
-import { nextAcademicTermStart } from '../functions/lib/academic-result-access.js';
+import { nextAcademicTermStart, withAcademicSubjectRanges } from '../functions/lib/academic-result-access.js';
 import * as studentRoster from '../functions/lib/academic-student-status-roster.js';
 import * as scorebook from '../functions/lib/academic-scorebook.js';
 import { safeScopeId, scopedCollectionPath } from '../functions/lib/school-scope.js';
@@ -64,7 +64,7 @@ function fixture() {
     academicScoreImports: [row({ ImportId: 'old-import' })]
   };
   const read = async (_env, collection, options) => { calls.push({ collection, options }); return structuredClone(records[collection] || []); };
-  const context = vm.createContext({ ...management, ...studentRoster, ...scorebook, nextAcademicTermStart, safeScopeId, scopedCollectionPath, normalizeClassKey, TextEncoder, TextDecoder,
+  const context = vm.createContext({ ...management, ...studentRoster, ...scorebook, nextAcademicTermStart, withAcademicSubjectRanges, safeScopeId, scopedCollectionPath, normalizeClassKey, TextEncoder, TextDecoder,
     academicTeacherScoreClassrooms, loadAcademicClassroomScoreRegister, buildAcademicClassScoreRegister,
     loadAcademicResultsReadiness:async(_env,_state,scope)=>({Scope:scope,Blockers:[],Warnings:[],Counts:{Students:0}}),
     loadResultLetterhead: async (_env, branchId) => resultLetterhead({ SchoolName: 'Test School' }, branchId, null),

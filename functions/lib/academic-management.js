@@ -13,7 +13,7 @@ import { copyAcademicCbtLateEntryPapers } from './academic-cbt-late-entry-papers
 import { academicCbtScoreSources } from './academic-cbt-multiserver.js';
 import { layoutDigest, reviewLayoutRow, recoverLayoutRow, archivedCbtConflict } from './academic-layout-review.js';
 import { academicResultWithWeightedComponents } from './academic-result-marks.js';
-import { nextAcademicTermStart } from './academic-result-access.js';
+import { nextAcademicTermStart, withAcademicSubjectRanges } from './academic-result-access.js';
 import { academicResultWithSubjectLabels } from './academic-result-subject-labels.js';
 import { buildAcademicClassScoreRegister } from './academic-class-score-register.js';
 import { activeAcademicStudentRoster, academicRosterWithStudentStatuses } from './academic-student-status-roster.js';
@@ -2630,7 +2630,8 @@ export async function bootstrapAcademicManagement(env, user = {}, input = {}, sc
     ...(reportProfile ? { reportProfile } : {}),
     ...Object.fromEntries(Object.entries(state)
       .filter(([key]) => focusedStateKeys.includes(key))
-      .map(([key, rows]) => [key, focusedView === 'readiness' && !['sessions','terms','classes'].includes(key) ? [] : rows.map(publicRecord)])),
+      .map(([key, rows]) => [key, focusedView === 'readiness' && !['sessions','terms','classes'].includes(key) ? [] :
+        (focusedView === 'results' && key === 'termResults' ? withAcademicSubjectRanges(rows) : rows).map(publicRecord)])),
     ...(peopleOptions.staff ? { staff: displayStaff(academicSubjectTeacherCandidates(visibleStaff, scope.section)) } : {}),
     ...(peopleOptions.students ? { students: displayStudents(students, state.classes) } : {})
   };

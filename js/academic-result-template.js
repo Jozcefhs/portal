@@ -56,13 +56,13 @@ function weightedMarkup(record) {
     }).join('');
     const name = subject.SubjectName || 'Subject';
     if (adjusted.length) references.push(`${name} — ${adjusted.join(', ')}`);
-    return `<tr><td>${escapeHtml(name)}</td>${marks}<td>${formatScore(subject.Total)}</td><td>${escapeHtml(subject.Grade || '—')}</td></tr>`;
+    return `<tr><td>${escapeHtml(name)}</td>${marks}<td>${formatScore(subject.Total)}</td><td>${formatScore(subject.Highest)}</td><td>${formatScore(subject.Lowest)}</td><td>${escapeHtml(subject.Grade || '—')}</td></tr>`;
   }).join('');
   const notTaught = clean(record.ResultType).toLowerCase() === 'mid-term' ? (record.NotTaughtSubjects || []).map(subject =>
-    `<tr><td>${escapeHtml(subject.SubjectName || 'Subject')}</td><td colspan="${columns.length + 2}">Not taught this mid-term · Not included in average</td></tr>`).join('') : '';
+    `<tr><td>${escapeHtml(subject.SubjectName || 'Subject')}</td><td colspan="${columns.length + 4}">Not taught this mid-term · Not included in average</td></tr>`).join('') : '';
   const note = references.length
     ? `<div class="reference">* Adjusted maximum marks<br>${references.map(escapeHtml).join('<br>')}</div>` : '';
-  return `<table class="report-table subject-table" style="--report-column-count:${columns.length + 3}"><colgroup>${'<col>'.repeat(columns.length + 3)}</colgroup><thead><tr><th>Subject</th>${headings}<th>Total</th><th>Grade</th></tr></thead><tbody>${rows}${notTaught}</tbody></table>${note}`;
+  return `<table class="report-table subject-table" style="--report-column-count:${columns.length + 5}"><colgroup>${'<col>'.repeat(columns.length + 5)}</colgroup><thead><tr><th>Subject</th>${headings}<th>Total</th><th>Highest</th><th>Lowest</th><th>Grade</th></tr></thead><tbody>${rows}${notTaught}</tbody></table>${note}`;
 }
 
 const scoreFormatter = new Intl.NumberFormat('en', {

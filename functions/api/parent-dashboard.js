@@ -61,6 +61,7 @@ import {
   academicFullScholarshipFinancialSummary,
   academicResultClearanceIsActive,
   academicResultIsPublished,
+  withAcademicSubjectRanges,
   evaluateAcademicResultAccess,
   publicAcademicResult
 } from '../lib/academic-result-access.js';
@@ -1341,6 +1342,7 @@ async function parentAcademicResults(env, {
   // Reuse a policy within this request only. A new view or print must recheck
   // the active assignment, so a changed policy takes effect immediately.
   const policyViews = new Map();
+  const publishedClasses = new Map();
   for (const result of rows) {
     const period = academicResultPeriod(result);
     const chain = academicPolicyScopeChain({
@@ -1392,7 +1394,23 @@ async function parentAcademicResults(env, {
       scholarshipFees,
       clearance: academicClearanceForResult(scopedClearances, result)
     });
-    output.push(publicAcademicResult(result, access, activePolicy, academicTermRows));
+    let report = result;
+    const fields = ['BranchId','SchoolSection','SessionId','TermId','ClassId','ArmId'];
+    if (access.Allowed && fields.every(field => clean(result[field])) &&
+        result.Subjects?.some(subject => subject.Highest == null || subject.Lowest == null)) {
+      const filters = fields.map(field => ({field,op:'==',value:result[field]}));
+      const key = JSON.stringify(filters);
+      if (!publishedClasses.has(key)) {
+        const peers = await queryCollection(env,'academicResults',{
+          filters,select:[...fields,'ResultType','Status','PublicationStatus','CalculationPending',
+            'SubjectChangeRecalculationRequired','Subjects']
+        }).catch(() => []);
+        publishedClasses.set(key,peers.filter(academicResultIsPublished));
+      }
+      const peers = publishedClasses.get(key);
+      if (peers.length) [report] = withAcademicSubjectRanges([result,...peers]);
+    }
+    output.push(publicAcademicResult(report, access, activePolicy, academicTermRows));
   }
   await auditParentAcademicResultAccess(env, { email, child, selectedScope, purpose, results: output });
   return output;

@@ -166,11 +166,33 @@ export function evaluateAcademicResultAccess({
     : accessDecision(false, 'FINANCIAL_CLEARANCE_REQUIRED', 'This result is currently unavailable under the school’s financial-clearance policy. Please contact the school accounts office.');
 }
 
+// Older results predate the saved subject ranges. Project the same columns
+// from eligible reports without changing the published documents.
+export function withAcademicSubjectRanges(rows) {
+  const ranges = new Map();
+  const key = (row,subject) => JSON.stringify([row.BranchId,row.SchoolSection,row.SessionId,row.TermId,
+    row.ClassId,row.ArmId,lower(row.ResultType || 'End of Term'),lower(subject.SubjectId)]);
+  for (const row of rows) {
+    if (row.CalculationPending || row.SubjectChangeRecalculationRequired ||
+        !['calculated draft','reviewed','approved','published','locked'].includes(lower(row.Status || row.PublicationStatus))) continue;
+    for (const subject of row.Subjects || []) {
+      const total = Number(subject.Total);
+      if (!subject.SubjectId || !clean(subject.Total) || !Number.isFinite(total)) continue;
+      const id = key(row,subject), range = ranges.get(id);
+      ranges.set(id,{Highest:Math.max(range?.Highest ?? total,total),Lowest:Math.min(range?.Lowest ?? total,total)});
+    }
+  }
+  return rows.map(row => ({...row,Subjects:(row.Subjects || []).map(subject =>
+    subject.Highest != null && subject.Lowest != null ? subject : {...subject,...ranges.get(key(row,subject))})}));
+}
+
 function publicSubjectResult(subject = {}, positionMode = 'none', snapshot = {}) {
   const output = {
     SubjectId: clean(subject.SubjectId || subject.Id),
     SubjectName: clean(subject.SubjectName || subject.Name || subject.Subject),
     Total: subject.Total ?? subject.Score ?? '',
+    Highest: subject.Highest ?? '',
+    Lowest: subject.Lowest ?? '',
     Grade: clean(subject.Grade),
     GradePoint: subject.GradePoint ?? subject.Point ?? '',
     Remark: clean(subject.Remark),

@@ -160,6 +160,17 @@ test('timetable-only subjects need no score sheet and do not affect averages or 
   assert.ok(onlyTimetable.Issues.some((issue) => issue.includes('no graded subjects assigned')));
 });
 
+test('calculation saves the subject range independently of position visibility',()=>{
+  for(const row of calculation({Policy:resultPolicy('none')}).Results){
+    const math=row.Subjects.find(subject=>subject.SubjectId==='math');
+    assert.equal(math.Highest,80);
+    assert.equal(math.Lowest,60);
+    const english=row.Subjects.find(subject=>subject.SubjectId==='eng');
+    assert.equal(english.Highest,70);
+    assert.equal(english.Lowest,70);
+  }
+});
+
 test('Milestone 9 applies the configured position display mode without forcing class position', () => {
   const noPosition = calculation({ Policy: resultPolicy('none') });
   assert.equal('OverallPosition' in noPosition.Results[0], false);

@@ -44,12 +44,12 @@ test('custom assessments, exemptions, zero and unavailable marks retain their re
   const html=template.render(child,record,options);
   assert.match(html,/Research project \(30\)/);assert.match(html,/<td>0\.0<\/td><td>Exempt<\/td><td>—<\/td>/);
   assert.doesNotMatch(html,/project-internal|>null<|>undefined</);
-  assert.match(html,/<td>72\.0<\/td><td>A<\/td>/,'Saved total and grade must not be recalculated');
+  assert.match(html,/<td>72\.0<\/td><td>—<\/td><td>—<\/td><td>A<\/td>/,'Saved total and grade must not be recalculated');
 });
 
 test('not-taught subjects remain visible on mid-term reports, without fake marks or staff-only reasons',()=>{
   const html=template.render(child,{...result,ResultType:'Mid-Term',NotTaughtSubjects:[{SubjectName:'Technical Drawing',Reason:'Private staff reason'}]},options);
-  assert.match(html,/<td>Technical Drawing<\/td><td colspan="4">Not taught this mid-term · Not included in average/);
+  assert.match(html,/<td>Technical Drawing<\/td><td colspan="6">Not taught this mid-term · Not included in average/);
   assert.doesNotMatch(html,/Private staff reason/);
   assert.match(html,/<td>72.0%<\/td>/,'Existing average is retained, displayed to one decimal place');
 });
