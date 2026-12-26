@@ -258,7 +258,7 @@ export function nextAcademicTermStart(result, terms = []) {
     && term.TermId !== current.TermId && term.StartDate > (current.EndDate || current.StartDate)
     && lower(term.Status) !== 'archived')
     .sort((a,b) => a.StartDate.localeCompare(b.StartDate))[0];
-  if (!next) return '';
+  if (!next || next.HideStartDateOnResults === true) return '';
   // Never jump over an unconfigured term on a numbered calendar.
   const number = term => /^(first|1st|1|term 1)$/.test(term) ? 1
     : /^(second|2nd|2|term 2)$/.test(term) ? 2 : /^(third|3rd|3|term 3)$/.test(term) ? 3 : 0;

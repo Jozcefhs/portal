@@ -14,6 +14,7 @@ import { academicCbtScoreSources } from './academic-cbt-multiserver.js';
 import { layoutDigest, reviewLayoutRow, recoverLayoutRow, archivedCbtConflict } from './academic-layout-review.js';
 import { academicResultWithWeightedComponents } from './academic-result-marks.js';
 import { nextAcademicTermStart, withAcademicSubjectRanges } from './academic-result-access.js';
+import { commitUnusedPeriod } from './academic-period-delete.js';
 import { academicResultWithSubjectLabels } from './academic-result-subject-labels.js';
 import { buildAcademicClassScoreRegister } from './academic-class-score-register.js';
 import { activeAcademicStudentRoster, academicRosterWithStudentStatuses } from './academic-student-status-roster.js';
@@ -868,6 +869,7 @@ export function normalizeAcademicTerm(input = {}, context = {}, existing = null)
     ...(existing || {}), RecordId: termId, TermId: termId, SessionId: sessionId, Name: name,
     StartDate: startDate, EndDate: endDate,
     Status: oneOf(input.Status, ACADEMIC_TERM_STATUSES, existing?.Status || 'Planned'),
+    HideStartDateOnResults: activeValue(input.HideStartDateOnResults, existing?.HideStartDateOnResults === true),
     BranchId: branchId, SchoolSection: section
   };
 }
@@ -5270,18 +5272,30 @@ export async function deleteAcademicManagementRecord(env, user = {}, input = {})
   requireWritableSubscription(user);
   const type = normalizedRecordType(input.RecordType || input.recordType || input.Type);
   requireCapability(user, type === 'teacherallocation' ? 'canManageAllocations' : 'canDelete');
-  if (!['class', 'armtemplate', 'arm', 'subject', 'department', 'offering', 'teacherallocation'].includes(type)) {
+  const period = type === 'session' || type === 'term';
+  if (!period && !['class', 'armtemplate', 'arm', 'subject', 'department', 'offering', 'teacherallocation'].includes(type)) {
     throw failure('Only an unused structure record, subject offering or teacher allocation can be permanently deleted.');
   }
   const definition = RECORD_TYPES[type];
   const scope = await academicScope(env, user, input, { requireSection: true });
   const catalogueChange = ['class', 'arm', 'armtemplate'].includes(type);
   const catalogueRevision = catalogueChange ? await readBranchClassCatalogueRevision(env, scope.branchId) : null;
-  const state = await loadScopedAcademicState(env, scope, ACADEMIC_RECORD_DEPENDENCY_STATE_KEYS[type]);
+  const state = await loadScopedAcademicState(env, scope, period ? ['sessions','terms'] : ACADEMIC_RECORD_DEPENDENCY_STATE_KEYS[type]);
   const stateKey = Object.keys(ACADEMIC_MANAGEMENT_COLLECTIONS).find((key) => ACADEMIC_MANAGEMENT_COLLECTIONS[key] === definition.collection);
   const existing = findById(state[stateKey] || [], input.RecordId);
   if (!existing) throw failure('The academic record was not found in the selected branch.', 404);
   if (effectiveAcademicSection(existing, scope) !== scope.section) throw failure('This academic record belongs to another school section.', 403);
+  if (period) {
+    if (input.ConfirmPeriodDeletion !== true) throw failure('Confirm deletion of this unused calendar record.');
+    if (!input.RevisionToken || input.RevisionToken !== existing.__updateTime)
+      throw failure('This calendar record changed. Reload before deleting.',409,'ACADEMIC_WRITE_CONFLICT');
+    const session = type === 'session' ? existing : state.sessions.find(row=>row.SessionId===existing.SessionId);
+    await commitUnusedPeriod(env,type,existing,session,ACADEMIC_MANAGEMENT_COLLECTIONS,academicPermanentDeleteWrites(user,type,existing));
+    const response = await bootstrapAcademicManagement(env,user,{...input,View:'structure',
+      SessionId:type==='term'?existing.SessionId:'',TermId:'',BranchId:scope.branchId,SchoolSection:scope.section});
+    response.message = `Unused ${type} “${existing.Name}” deleted. The audit history was preserved.`;
+    return response;
+  }
   const classroom = type === 'arm' && activeValue(existing.IsClassroom, false);
   const classroomTargets = classroom ? [existing] : type === 'class'
     ? state.arms.filter(row => row.ClassId === recordId(existing) && activeValue(row.IsClassroom, false)) : [];

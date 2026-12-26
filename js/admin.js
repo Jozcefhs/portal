@@ -15071,6 +15071,7 @@ function academicStructureWorkspace(data, rows) {
         <p class="muted">Activating the next term queues permanent removal of question-paper files from earlier closed terms in this branch and section. Scores, results, answer keys and audit history are retained. Open terms are never included.</p>
         <div class="academic-management-form-grid"><label>Starts<input name="StartDate" type="date" required></label><label>Ends<input name="EndDate" type="date" required></label></div>
         <label>Status<select name="Status"><option>Planned</option><option>Active</option><option>Closed</option></select></label>
+        <label><input type="checkbox" name="HideStartDateOnResults"> Hide this start date on earlier results until confirmed</label>
         <button type="submit">Save term</button>
       </form>
       <form class="academic-management-editor" data-academic-form="class">
@@ -15109,7 +15110,7 @@ function academicStructureWorkspace(data, rows) {
       ${table('Academic Sessions', rows.sessions, [
         { label: 'Session', value: (row) => row.Name }, { label: 'Starts', value: (row) => row.StartDate },
         { label: 'Ends', value: (row) => row.EndDate }, { label: 'Status', value: (row) => row.Status },
-        { label: 'Actions', render: (row) => academicActionButtons('session', row, canManage, permissions.canArchive) }
+        { label: 'Actions', render: (row) => academicActionButtons('session', row, canManage, permissions.canArchive, permissions.canDelete && row.Status !== 'Active') }
       ])}
       ${table('Terms', rows.terms, [
         { label: 'Term', value: (row) => row.Name }, { label: 'Starts', value: (row) => row.StartDate },
@@ -15117,7 +15118,7 @@ function academicStructureWorkspace(data, rows) {
         { label: 'CBT paper cleanup', value: (row) => row.CbtPaperCleanupStatus === 'Complete'
           ? `Complete · ${Number(row.CbtPaperCleanupFiles || 0)} files removed`
           : row.CbtPaperCleanupStatus === 'Pending' ? 'Pending · automatic retries' : 'Not requested' },
-        { label: 'Actions', render: (row) => academicActionButtons('term', row, canManage, permissions.canArchive) }
+        { label: 'Actions', render: (row) => academicActionButtons('term', row, canManage, permissions.canArchive, permissions.canDelete && row.Status !== 'Active') }
       ])}
       ${table(`${academicManagementFilters.section} Classes`, rows.classes, [
         { label: 'Class', value: (row) => row.Name }, { label: 'Code', value: (row) => row.Code },
@@ -18880,6 +18881,7 @@ function academicFormPayload(form) {
     payload[name] = academicCheckedValues(form, name);
   });
   if (form.dataset.academicForm === 'offering') payload.Compulsory = payload.SubjectRole === 'Core';
+  if (form.dataset.academicForm === 'term') payload.HideStartDateOnResults = form.elements.HideStartDateOnResults.checked;
   if (form.dataset.academicForm === 'studentMembership') {
     payload.SubjectIds = academicCheckedValues(form, 'SubjectIds');
   }
@@ -19125,6 +19127,8 @@ function academicRecordRows(type) {
 function populateAcademicForm(type, record) {
   const form = panelEl.querySelector(`[data-academic-form="${type}"]`);
   if (!form || !record) return;
+  if (type === 'term' && form.elements.HideStartDateOnResults)
+    form.elements.HideStartDateOnResults.checked = record.HideStartDateOnResults === true;
   Object.entries(record).forEach(([key, value]) => {
     if (form.querySelector(`[data-academic-checkbox-name="${key}"]`) && Array.isArray(value)) {
       setAcademicCheckedValues(form, key, value);
@@ -22428,16 +22432,19 @@ function bindAcademicManagement() {
   }));
   panelEl.querySelectorAll('[data-academic-delete]').forEach((button) => button.addEventListener('click', async () => {
     const type = button.dataset.academicDelete;
+    const period = type === 'session' || type === 'term';
     const record = academicFind(academicRecordRows(type), button.dataset.academicId);
     if (!record || !await window.DynamaxDialogs.confirm({
       title: 'Permanently delete academic record',
-      message: `Permanently delete ${record.Name || record.Code || 'this record'}? This cannot be undone. Current use must be cleared first. Past transfers, scores and all historical records will be preserved.`,
+      message: period ? `Delete ${record.Name} (${record.StartDate} – ${record.EndDate})? This cannot be undone. Only unused periods can be deleted. ${type === 'session' ? 'Remove unused terms first.' : 'To keep this term and hide its tentative date, use Edit instead.'}`
+        : `Permanently delete ${record.Name || record.Code || 'this record'}? This cannot be undone. Current use must be cleared first. Past transfers, scores and all historical records will be preserved.`,
       tone: 'danger', confirmText: 'Delete permanently'
     })) return;
     await runButtonAction(button, 'Deleting...', async () => {
       const status = document.getElementById('academicManagementStatus');
       try {
         const data = await academicManagementRequest('deleteAcademicRecord', {
+          ConfirmPeriodDeletion: period,
           RecordType: type, RecordId: academicRecordId(record), RevisionToken: record.RevisionToken,
           SchoolSection: academicManagementFilters.section
         });

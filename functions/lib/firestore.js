@@ -506,7 +506,8 @@ export async function queryCollection(env, collectionPath, options = {}) {
   const { endpoint, structuredQuery } = buildStructuredQuery(collectionPath, options);
   const rows = await firestoreRequest(env, endpoint, {
     method: 'POST',
-    body: JSON.stringify({ structuredQuery, ...(options.readTime ? { readTime: options.readTime } : {}) })
+    body: JSON.stringify({ structuredQuery, ...(options.transaction ? {transaction:options.transaction}
+      : options.readTime ? { readTime: options.readTime } : {}) })
   });
   const upstreamError = Array.isArray(rows) ? rows.find(row => row?.error) : rows;
   if (!Array.isArray(rows) || upstreamError?.error) {
