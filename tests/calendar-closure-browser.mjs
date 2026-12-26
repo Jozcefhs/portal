@@ -1,0 +1,41 @@
+import {pathToFileURL} from 'node:url';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const {chromium}=await import(process.env.PLAYWRIGHT_MODULE?pathToFileURL(process.env.PLAYWRIGHT_MODULE+'/index.mjs').href:'playwright');
+const browser=await chromium.launch({channel:'chrome',headless:true});
+try {
+  const page=await browser.newPage();
+  page.setDefaultTimeout(4000);
+  await page.setContent('<main></main>');
+  await page.addScriptTag({path:'js/app-dialogs.js'});
+  const src=readFileSync('js/admin.js','utf8');
+  await page.addScriptTag({content:src.slice(src.indexOf('async function openPeriodChecklist('),src.indexOf('function academicFormPayload('))});
+  await page.evaluate(()=>{
+    window.calls=[];
+    Object.assign(window,{academicManagementFilters:{section:'primary'},staffWorkspaceReadScope:()=>1,
+      academicFind:()=>({Name:'First Term'}),academicRecordRows:()=>[],academicRecordId:()=>'t',escapeHtml:String,
+      loadAcademicManagement:async()=>{},academicManagementRequest:async(action,input)=>{
+        if(action==='applyAcademicPeriodClosure'){calls.push(input);return {message:'ok'};}
+        return {closed:!!calls.length,next:calls.length?null:{id:'n',name:'Second Term'},checks:{},counts:{},history:[]};
+      }});
+    window.review=()=>openPeriodChecklist({dataset:{periodChecklist:'term',academicId:'t'}});
+    return review();
+  });
+  await page.click('[value=advance]');
+  await page.click('[data-app-dialog-cancel]');
+  assert.equal(await page.evaluate(()=>calls.length),0);
+  await page.click('[value=advance]');
+  await page.click('.app-decision-confirm');
+  await page.waitForFunction(()=>calls.length===1);
+  assert.equal(await page.evaluate(()=>calls[0].ConfirmCleanup && calls[0].NextTermId),'n');
+  await page.evaluate(()=>review());
+  await page.click('[value=reopen]');
+  await page.click('.app-decision-confirm');
+  assert.equal(await page.evaluate(()=>calls.length),1);
+  await page.fill('textarea[name=reason]','Correct attendance');
+  await page.click('[value=reopen]');
+  await page.click('.app-decision-confirm');
+  await page.waitForFunction(()=>calls.length===2);
+  assert.equal(await page.evaluate(()=>calls[1].Reason),'Correct attendance');
+  console.log('Calendar dialogs passed');
+} finally {await browser.close();}

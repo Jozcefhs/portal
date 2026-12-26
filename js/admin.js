@@ -14597,6 +14597,10 @@ function academicCurrentRows(data = academicManagementData || {}) {
 
 function academicActionButtons(type, row, canEdit = false, canArchive = false, canDelete = false, extraButtons = '') {
   const id = academicRecordId(row);
+  if (type==='session'||type==='term') {
+    canArchive=false;
+    if(canEdit && row.Status!=='Archived') extraButtons=`<button type="button" data-period-checklist="${type}" data-academic-id="${escapeHtml(id)}">${row.Status==='Closed'?'Reopen / history':'Closure checklist'}</button>`;
+  }
   if (!canEdit && !canArchive && !canDelete && !extraButtons) return '<span class="muted">View only</span>';
   return `<div class="academic-management-row-actions">
     ${extraButtons}
@@ -15060,7 +15064,8 @@ function academicStructureWorkspace(data, rows) {
         <input type="hidden" name="SchoolSection" value="${escapeHtml(academicManagementFilters.section)}">
         <label>Session name<input name="Name" placeholder="2026/2027" required></label>
         <div class="academic-management-form-grid"><label>Starts<input name="StartDate" type="date" required></label><label>Ends<input name="EndDate" type="date" required></label></div>
-        <label>Status<select name="Status"><option>Planned</option><option>Active</option><option>Closed</option></select></label>
+        <label>Status<select name="Status"><option>Planned</option><option>Active</option><option disabled>Closed</option></select></label>
+        <small>Use Closure checklist in the session list to close a session.</small>
         <button type="submit">Save session</button>
       </form>
       <form class="academic-management-editor" data-academic-form="term">
@@ -15070,7 +15075,8 @@ function academicStructureWorkspace(data, rows) {
         <label>Term name<input name="Name" placeholder="First Term" required></label>
         <p class="muted">Activating the next term queues permanent removal of question-paper files from earlier closed terms in this branch and section. Scores, results, answer keys and audit history are retained. Open terms are never included.</p>
         <div class="academic-management-form-grid"><label>Starts<input name="StartDate" type="date" required></label><label>Ends<input name="EndDate" type="date" required></label></div>
-        <label>Status<select name="Status"><option>Planned</option><option>Active</option><option>Closed</option></select></label>
+        <label>Status<select name="Status"><option>Planned</option><option>Active</option><option disabled>Closed</option></select></label>
+        <small>Use Closure checklist in the term list to close or advance a term.</small>
         <label><input type="checkbox" name="HideStartDateOnResults"> Hide this start date on earlier results until confirmed</label>
         <button type="submit">Save term</button>
       </form>
@@ -18871,10 +18877,80 @@ async function loadAcademicManagement(options = {}) {
   }
 }
 
+async function openPeriodChecklist(button){
+  const type=button.dataset.periodChecklist;
+  const record=academicFind(academicRecordRows(type),button.dataset.academicId);
+  if(!record) return;
+  const scope=staffWorkspaceReadScope();
+  const input={RecordType:type,RecordId:academicRecordId(record),RevisionToken:record.RevisionToken,SchoolSection:academicManagementFilters.section};
+  const dialog=document.createElement('dialog');
+  dialog.className='workflow-dialog';
+  dialog.setAttribute('aria-label','Academic calendar review');
+  dialog.innerHTML=`<div style="padding:20px"><button type="button" style="float:right" data-dismiss>Cancel</button>
+    <h2>${escapeHtml(record.Name)}</h2><p>${escapeHtml(input.SchoolSection)} · ${escapeHtml(record.StartDate)} – ${escapeHtml(record.EndDate)}</p>
+    <div data-content></div><p role="status">Checking records…</p></div>`;
+  document.body.appendChild(dialog);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  const cancel=dialog.querySelector('[data-dismiss]'),status=dialog.querySelector('[role=status]');
+  cancel.onclick=()=>dialog.close();
+  dialog.showModal();
+  const out=dialog.querySelector('[data-content]');
+  try{
+    const {checks,counts,next,closed,history,override}=await academicManagementRequest('previewAcademicPeriodClosure',input);
+    if(!dialog.open || scope!==staffWorkspaceReadScope()) return dialog.close();
+    const pending=Object.values(counts).some(Boolean);
+    const blocked=counts.terms>0 || (pending&&!override);
+    const requireReason=closed||pending;
+    status.textContent='';
+    out.innerHTML=`<h3>${closed?'Reopen '+type:'Closure checklist'}</h3>
+      ${Object.values(checks).map(item=>`<p style="border-bottom:1px solid #dae3ed;padding-bottom:8px"><strong style="float:right;color:${item.count?'#a13210':'#00705e'}">${item.count||'Clear'}</strong>${escapeHtml(item.label)}<br><small>${escapeHtml(item.examples.join('; '))}</small></p>`).join('')}
+      ${closed?'<p>Reopening makes this period active again. It cannot recover deleted CBT papers or undo result approvals.</p>':
+        '<p>Closing stops routine academic work for this period. Existing marks and results are retained.</p>'}
+      ${type==='session'&&!closed?'<p>Annual checks use the final term roster. Close each term separately to review its attendance and marks.</p>':''}
+      ${counts.terms?'<p>Close the remaining terms first.</p>':pending&&!override?'<p>Resolve outstanding items or ask a Super Admin to review an exception.</p>':''}
+      ${next?`<p><b>Next term</b> · ${escapeHtml(next.name)} · ${escapeHtml(next.start)}</p><p>Activation queues permanent deletion of earlier closed terms’ CBT question-paper files, including this term. Scores, answers and audit history are retained.</p>`:''}
+      ${!blocked?`<form>
+        ${pending?'<label><input type="checkbox" required name="exception"> Close with the outstanding items listed above as a recorded exception</label>':''}
+        <label>Reason ${requireReason?'(required)':'(optional)'}<textarea name="reason" maxlength="500" style="display:block;width:100%" ${requireReason?'required':''}></textarea></label>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0">
+          <button type="submit" value="${closed?'reopen':'close'}">${closed?'Reopen':'Close'} ${type}</button>
+          ${next?'<button type="submit" value="advance">Close and activate next term</button>':''}
+        </div></form>`:''}
+      <details><summary>Calendar history (${history.length})</summary>${history.map(r=>`<p>${escapeHtml([r.Timestamp,r.Actor,r.Action,r.Details].join(' · '))}</p>`).join('')}</details>`;
+    const form=out.querySelector('form');
+    if(!form) return;
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const action=event.submitter;
+      if(!action||action.disabled) return;
+      const reason=form.elements.reason.value.trim();
+      if(requireReason&&!reason){status.textContent='Enter a reason.';return;}
+      const advance=action.value==='advance';
+      if(!await window.DynamaxDialogs.confirm({title:action.textContent,
+        message:advance?`Close ${record.Name} and activate ${next.name}? This queues permanent CBT question-paper cleanup for earlier closed terms, including this one.`:
+          `${action.textContent} — ${record.Name}?`,tone:'danger',confirmText:action.textContent})) return;
+      if(!dialog.open || scope!==staffWorkspaceReadScope()) return dialog.close();
+      const controls=[cancel,...form.querySelectorAll('button')];
+      controls.forEach(b=>b.disabled=true);
+      status.textContent='Rechecking records and saving…';
+      try{
+        const result=await academicManagementRequest('applyAcademicPeriodClosure',{...input,Operation:action.value,
+          Confirmed:true,Reason:reason,Override:!!form.elements.exception?.checked,Counts:counts,
+          ConfirmCleanup:advance,NextTermId:next?.id,NextRevision:next?.revision});
+        dialog.close();
+        if(scope!==staffWorkspaceReadScope()) return;
+        if(advance) academicManagementFilters.termId=next.id;
+        await loadAcademicManagement({message:result.message});
+      }catch(error){status.textContent=error.message;cancel.disabled=false;cancel.textContent='Close';}
+    };
+  }catch(error){status.textContent=error.message;}
+}
+
 function academicFormPayload(form) {
   validateAcademicCheckboxFields(form);
   const data = new FormData(form);
   const payload = Object.fromEntries(data.entries());
+  if(['session','term'].includes(form.dataset.academicForm)) payload.Status=form.elements.Status.value;
   if (form.elements.SchoolSection) payload.SchoolSection = academicManagementFilters.section;
   form.querySelectorAll('[data-academic-checkbox-field]').forEach((field) => {
     const name = field.dataset.academicCheckboxName;
@@ -22434,6 +22510,7 @@ function bindAcademicManagement() {
       }
     });
   }));
+  panelEl.querySelectorAll('[data-period-checklist]').forEach(button=>button.onclick=()=>openPeriodChecklist(button));
   panelEl.querySelectorAll('[data-academic-delete]').forEach((button) => button.addEventListener('click', async () => {
     const type = button.dataset.academicDelete;
     const period = type === 'session' || type === 'term';

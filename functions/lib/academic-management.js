@@ -15,6 +15,7 @@ import { layoutDigest, reviewLayoutRow, recoverLayoutRow, archivedCbtConflict } 
 import { academicResultWithWeightedComponents } from './academic-result-marks.js';
 import { nextAcademicTermStart, withAcademicSubjectRanges } from './academic-result-access.js';
 import { commitUnusedPeriod } from './academic-period-delete.js';
+import {readPeriodChecks,periodPlan,nextPlannedTerm} from './academic-period-closure.js';
 import { academicResultWithSubjectLabels } from './academic-result-subject-labels.js';
 import { buildAcademicClassScoreRegister } from './academic-class-score-register.js';
 import { activeAcademicStudentRoster, academicRosterWithStudentStatuses } from './academic-student-status-roster.js';
@@ -2663,6 +2664,11 @@ export async function saveAcademicManagementRecord(env, user = {}, input = {}) {
   if (existing && effectiveAcademicSection(existing, scope) !== scope.section) throw failure('This academic record belongs to another school section.', 403);
   const normalizedInput = type === 'studentmembership' && !existing ? { ...input, Status: 'Active' } : input;
   const record = definition.normalize(normalizedInput, scope, existing);
+  if (['session','term'].includes(type) && existing?.Status !== record.Status &&
+      (['Closed','Archived'].includes(record.Status) || ['Closed','Archived'].includes(existing?.Status) ||
+        (existing?.Status==='Active' && record.Status==='Planned'))) {
+    throw failure('Use the closure checklist on the calendar row to close or reopen this period.',409);
+  }
   if (type === 'offering' && existing && ['SessionId','TermId','ClassId','SubjectId','ArmId'].some(key=>clean(record[key])!==clean(existing[key]))) {
     throw failure('Remove the old subject assignment first, then add the new one. This keeps student marks linked to the correct classroom.',409,'ACADEMIC_OFFERING_SCOPE_CHANGED');
   }
@@ -5221,6 +5227,7 @@ export function academicPermanentDeleteDependants(state = {}, typeValue = '', re
 export async function archiveAcademicManagementRecord(env, user = {}, input = {}) {
   requireWritableSubscription(user);
   const type = normalizedRecordType(input.RecordType || input.recordType || input.Type);
+  if (['session','term'].includes(type)) throw failure('Use the calendar closure checklist first.',409);
   const definition = RECORD_TYPES[type];
   if (!definition) throw failure('Choose a valid academic record type.');
   if (type === 'studentmembership') {
@@ -11329,8 +11336,54 @@ async function getIndividualPresence(env, user, input, directory) {
     ({StudentRef, AttendanceDate, Status, MinutesLate, Note, MarkedBy, Classroom: [classes.get(ClassId) || ClassId, arms.get(ArmId) || ArmId].filter(Boolean).join(' / ')})) };
 }
 
+async function manageAcademicPeriod(env,user,input,save){
+  if(save) requireWritableSubscription(user);
+  requireCapability(user,'canManageStructure');
+  const scope=await academicScope(env,user,input,{requireSection:true});
+  const type=normalizedRecordType(input.RecordType);
+  if(!['session','term'].includes(type)) throw failure('Choose a term or session.');
+  const state=await loadScopedAcademicState(env,scope,['sessions','terms','classes','arms','subjects']);
+  const record=findById(type==='term'?state.terms:state.sessions,input.RecordId);
+  if(!record || record.BranchId!==scope.branchId || effectiveAcademicSection(record,scope)!==scope.section)
+    throw failure('Calendar record not found in this section.',404);
+  if(!input.RevisionToken || record.__updateTime!==input.RevisionToken) throw failure('Calendar changed. Refresh before continuing.',409);
+  const now=nowIso(),closed=record.Status==='Closed';
+  const checks=closed?{}:await readPeriodChecks(env,record,state,ACADEMIC_MANAGEMENT_COLLECTIONS,now);
+  const next=nextPlannedTerm(record,state);
+  const counts=Object.fromEntries(Object.entries(checks).map(([k,v])=>[k,v.count]));
+  const override=lower(user.assignedRole||user.role||user.Role)==='super admin';
+  if(!save){
+    const history=await queryCollectionPages(env,ACADEMIC_MANAGEMENT_COLLECTIONS.audit,{
+      filters:[{field:'RecordId',op:'==',value:recordId(record)}],
+      select:['BranchId','SchoolSection','RecordType','Timestamp','Actor','Action','Details','Summary']});
+    return {ok:true,checks,closed,override,counts,
+      next:record.Status==='Active'&&next?{id:next.TermId,name:next.Name,start:next.StartDate,revision:next.__updateTime}:null,
+      history:history.filter(r=>r.BranchId===scope.branchId && r.SchoolSection===scope.section && r.RecordType===type &&
+        ['CLOSE','REOPEN','ACTIVATE'].includes(r.Action)).sort((a,b)=>b.Timestamp.localeCompare(a.Timestamp))};
+  }
+  if(input.Confirmed!==true || Object.keys(counts).some(key=>input.Counts?.[key]!==counts[key]))
+    throw failure('Review the current checklist before confirming. Counts may have changed.',409);
+  if(Object.values(counts).some(Boolean) && !(override && input.Override===true && clean(input.Reason)))
+    throw failure('Complete the outstanding work or ask a Super Admin to record an exception.',409);
+  const actor=actorName(user);
+  const {changes,queue}=await periodPlan(record,state,input,actor,now);
+  const writes=[...queue];
+  for(const {before,after} of changes){
+    const action=after.Status==='Closed'?'CLOSE':closed?'REOPEN':'ACTIVATE';
+    const details=[before.Status+' → '+after.Status,clean(input.Reason),input.Operation==='advance'?'CBT cleanup confirmed':''].filter(Boolean).join(' · ');
+    const audit=auditWrite(user,action,type,after,details,JSON.stringify(counts),{before,after,fields:['Status']});
+    audit.data.Checklist=counts;
+    audit.data.Exception=Object.values(counts).some(Boolean);
+    writes.push({collectionPath:RECORD_TYPES[type].collection,documentId:recordId(before),data:withoutMetadata(after),updateTime:before.__updateTime},audit);
+  }
+  await commitAcademicBatch(env,writes,'Calendar changed. Refresh and check the period before retrying.');
+  return {ok:true,message:changes.map(({after})=>after.Name+' is now '+lower(after.Status)).join('. ')+'.'};
+}
+
 export async function handleAcademicManagementAction(env, user = {}, input = {}) {
   const action = lower(input.action || input.Action).replace(/[^a-z]/g, '');
+  if(['previewacademicperiodclosure','applyacademicperiodclosure'].includes(action))
+    return manageAcademicPeriod(env,user,input,action==='applyacademicperiodclosure');
   if (['getresultcommentdefaults','saveresultcommentdefaults','applyresultcommentdefaults'].includes(action)) {
     return manageResultCommentDefaults(env, user, input, action);
   }
