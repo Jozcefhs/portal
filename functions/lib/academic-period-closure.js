@@ -8,9 +8,10 @@ const room=row=>JSON.stringify([row.ClassId,row.ArmId]);
 const person=row=>JSON.stringify([room(row),lower(row.StudentRef)]);
 const sheet=row=>JSON.stringify([room(row),lower(row.SubjectId)]);
 const termsFor=(record,state)=>state.terms.filter(t=>t.SessionId===record.SessionId);
-const check=label=>({label,count:0,examples:[]});
+const check=label=>({label,count:0,examples:[],details:[]});
 function add(item,detail,count=1){
   item.count+=count;
+  item.details.push(detail||"Unidentified record");
   if(detail && item.examples.length<6 && !item.examples.includes(detail)) item.examples.push(detail);
 }
 
@@ -18,7 +19,7 @@ export function periodChecklist(record,state,data){
   const roster=(data.studentMemberships||[]).filter(r=>!r.SupersededByMembershipId &&
     !['inactive','withdrawn','transferred','archived','cancelled','expelled','graduated','left school'].includes(lower(r.Status)));
   const names=new Map([...(state.classes||[]),...(state.arms||[]),...(state.subjects||[])].map(r=>[r.ArmId||r.SubjectId||r.ClassId,r.Name]));
-  const label=r=>[names.get(r.ClassId),names.get(r.ArmId)].filter(Boolean).join(' / ');
+  const label=r=>[names.get(r.ClassId),names.get(r.ArmId)].filter(Boolean).join(' / ')||[r.ClassId,r.ArmId].filter(Boolean).join(' / ');
   if(!record.TermId){
     const terms=check('Terms still open or planned'),annual=check('Annual results not locked'),promotions=check('Promotion decisions not committed');
     for(const t of termsFor(record,state)) if(!['Closed','Archived'].includes(t.Status)) add(terms,t.Name);
@@ -31,17 +32,54 @@ export function periodChecklist(record,state,data){
     return {terms,annual,promotions};
   }
   const submissions=check('Subject sheets awaiting submission'),approvals=check('Submitted sheets awaiting approval'),
-    attendance=check('Incomplete daily registers (class days)'),results=check('Pupils without a published end-of-term result'),
-    corrections=check('Pending corrections or reopened score sheets');
-  const published=new Set((data.termResults||[]).filter(r=>lower(r.ResultType)!=='mid-term' &&
-    ['Published','Locked'].includes(r.Status) && !r.CalculationPending && !r.SubjectChangeRecalculationRequired).map(person));
+    attendance=check('Incomplete daily registers (class days)'),results=check('Pupils without a calculated end-of-term result'),
+    unpublished=check('Calculated results awaiting publication or review'),
+    corrections=check('Pending attendance correction requests'),subjectChanges=check('Pending subject changes'),
+    reopened=check('Score editing reactivated');
+  const reports=new Map(),published=new Map();
+  for(const r of data.termResults||[]){
+    if(r.ResultType && lower(r.ResultType)!=='end of term') continue;
+    reports.set(person(r),r);
+    if(['Published','Locked'].includes(r.Status)&&!r.CalculationPending&&!r.SubjectChangeRecalculationRequired) published.set(person(r),r);
+  }
+  const pupilLabel=r=>[label(r),r.StudentRef].filter(Boolean).join(' - ');
+  const exempt=new Set(record.ClosureExemptClassIds||[]);
+  const signature=r=>JSON.stringify(r.ComponentScores.map(x=>[x.ComponentId,x.State,x.RawScore,x.MaximumScore,x.WeightPercentage]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))));
+  function comparison(r){
+    let changed=0,same=0,unknown=0;
+    const rows=[];
+    const scores=new Map((data.studentScores||[]).filter(x=>x.SheetId===r.SheetId).map(x=>[person(x),x]));
+    for(const pupil of rooms.get(room(r))||[]){
+      const key=person(pupil),saved=published.get(key)?.Subjects?.find(x=>x.SubjectId===r.SubjectId),current=scores.get(key);
+      if(!saved&&!current) continue;
+      if(!saved?.ComponentScores?.length||!current?.ComponentScores?.length){unknown++;rows.push(pupil.StudentRef+' (comparison unavailable)');}
+      else if(signature(saved)!==signature(current)){
+        changed++;
+        const cells=r=>new Map(r.ComponentScores.map(x=>[x.ComponentId,x]));
+        const before=cells(saved),after=cells(current);
+        const show=x=>x?[x.State,x.RawScore??'—','/',x.MaximumScore??'—',x.WeightPercentage==null?'':x.WeightPercentage+'%'].join(' '):'Missing component';
+        const differences=[];
+        for(const id of new Set([...before.keys(),...after.keys()])){
+          const a=before.get(id),b=after.get(id);
+          if(show(a)!==show(b)) differences.push((a?.ComponentName||id)+' '+show(a)+' → '+show(b));
+        }
+        rows.push(pupil.StudentRef+' (published → current) '+differences.join(', '));
+      }
+      else same++;
+    }
+    return [same+' unchanged',changed+' changed',unknown+' unavailable',...rows].join(' · ');
+  }
   const excluded=new Set(state.subjects.filter(s=>s.AssessmentCategory==='TimetableOnly').map(s=>lower(s.SubjectId)));
   const rooms=new Map(),required=new Map();
   for(const r of roster){
     if(!rooms.has(room(r))) rooms.set(room(r),[]);
     rooms.get(room(r)).push(r);
-    if(r.PendingSubjectChange) add(corrections,label(r));
-    if(!published.has(person(r))) add(results,label(r));
+    if(r.PendingSubjectChange) add(subjectChanges,pupilLabel(r));
+    if(!published.has(person(r))){
+      const report=reports.get(person(r));
+      if(report) add(unpublished,pupilLabel(r)+' · '+report.Status+(report.CalculationPending||report.SubjectChangeRecalculationRequired?' (recalculation flagged)':''));
+      else if(!exempt.has(r.ClassId)) add(results,pupilLabel(r));
+    }
     for(const SubjectId of r.SubjectIds||[]){
       const item={...r,SubjectId};
       if(!excluded.has(lower(SubjectId))) required.set(sheet(item),item);
@@ -53,11 +91,11 @@ export function periodChecklist(record,state,data){
   }
   for(const r of required.values()){
     const detail=[label(r),names.get(r.SubjectId)].filter(Boolean).join(' · ');
-    if(r.Status==='Submitted') add(approvals,detail);
+    if(r.Status==='Submitted') add(approvals,detail+' · '+comparison(r));
     else if(!['Approved','Locked'].includes(r.Status)) add(submissions,detail);
-    if(r.ScoreEditingReactivated) add(corrections,detail);
+    if(r.ScoreEditingReactivated) add(reopened,detail);
   }
-  for(const r of data.attendanceCorrections||[]) if(['pending','submitted','requested'].includes(lower(r.Status))) add(corrections,label(r));
+  for(const r of data.attendanceCorrections||[]) if(['pending','submitted','requested'].includes(lower(r.Status))) add(corrections,[pupilLabel(r),r.AttendanceDate,r.CorrectionId].filter(Boolean).join(' · '));
   const marks=new Map();
   for(const r of data.studentAttendance||[]){
     if(!marks.has(room(r))) marks.set(room(r),[]);
@@ -66,9 +104,9 @@ export function periodChecklist(record,state,data){
   for(const [key,pupils] of rooms){
     const {days,pupilCount}=classroomAttendanceDays(record,data.schoolCalendars?.[0],pupils,marks.get(key)||[],record.EndDate,pupils[0].ArmId);
     const missing=days.filter(day=>day.marked<pupilCount);
-    if(missing.length) add(attendance,label(pupils[0])+' · '+missing.length+' days',missing.length);
+    if(missing.length) add(attendance,label(pupils[0])+' · '+missing.length+' days · '+missing.map(d=>d.date).join(', '),missing.length);
   }
-  return {submissions,approvals,attendance,results,corrections};
+  return {submissions,approvals,attendance,results,unpublished,corrections,subjectChanges,reopened};
 }
 
 export async function readPeriodChecks(env,record,state,collections,readTime){
@@ -83,10 +121,22 @@ export async function readPeriodChecks(env,record,state,collections,readTime){
     return periodChecklist(record,state,{studentMemberships,cumulativeResults,promotionDecisions});
   }
   const [scoreSheets,termResults,attendanceCorrections,schoolCalendars]=await Promise.all([
-    read('scoreSheets',['SubjectId','ScoreEditingReactivated']),read('termResults',['ResultType','CalculationPending','SubjectChangeRecalculationRequired']),
-    read('attendanceCorrections'),read('schoolCalendars')]);
+    read('scoreSheets',['SubjectId','SheetId','ScoreEditingReactivated']),read('termResults',['ResultType','CalculationPending','SubjectChangeRecalculationRequired']),
+    read('attendanceCorrections',['AttendanceDate','CorrectionId']),read('schoolCalendars')]);
+  const studentScores=[];
+  const submitted=scoreSheets.filter(r=>r.Status==='Submitted'&&r.SheetId);
+  const arms=[...new Set(submitted.map(r=>r.ArmId).filter(Boolean))];
+  const reports=new Map(termResults.map(r=>[r.__id,r]));
+  for(const ArmId of arms){
+    const rows=await read('termResults',['Subjects'],{ArmId});
+    for(const row of rows) if(reports.has(row.__id)) reports.get(row.__id).Subjects=row.Subjects;
+  }
+  const scoreFields=['SheetId','ComponentScores'];
+  const wide=new Set(arms.filter(id=>submitted.filter(r=>r.ArmId===id).length>4));
+  for(const ArmId of wide) studentScores.push(...await read('studentScores',scoreFields,{ArmId}));
+  for(const {SheetId,ArmId} of submitted) if(!wide.has(ArmId)) studentScores.push(...await read('studentScores',scoreFields,{SheetId}));
   const studentAttendance=studentMemberships.length?await read('studentAttendance',['AttendanceDate'],{Mode:'Daily'}):[];
-  const checks=periodChecklist(record,state,{studentMemberships,scoreSheets,termResults,attendanceCorrections,schoolCalendars,studentAttendance});
+  const checks=periodChecklist(record,state,{studentMemberships,studentScores,scoreSheets,termResults,attendanceCorrections,schoolCalendars,studentAttendance});
   if(last?.TermId===TermId && (/^(third term|3rd term|term 3)$/i.test(record.Name)||termsFor(record,state).length>=3)){
     const [cumulativeResults,promotionDecisions]=await Promise.all([read('cumulativeResults'),read('promotionDecisions')]);
     const {annual,promotions}=periodChecklist({SessionId},state,{studentMemberships,cumulativeResults,promotionDecisions});

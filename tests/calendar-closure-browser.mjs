@@ -58,5 +58,23 @@ try {
   await page.click('.app-decision-confirm');
   await page.waitForFunction(()=>calls.length===3 && !document.querySelector('[data-request-paper-cleanup]'));
   assert.equal(await page.evaluate(()=>calls[2].Operation),'cleanup');
+  await page.evaluate(()=>{
+    window.academicFind=()=>({Name:'Training Term',Status:'Active'});
+    window.academicManagementRequest=async(action,input)=>{
+      if(action==='applyAcademicPeriodClosure'){calls.push(input);return {message:'ok'};}
+      return {checks:{results:{label:'Uncalculated',count:1,details:['Reception TEST/1']}},counts:{results:1},history:[],override:true,classes:[{id:'c',name:'Reception'}]};
+    };
+    return review();
+  });
+  await page.click('summary:has-text("Uncalculated")');
+  assert.ok(await page.isVisible('text=Reception TEST/1'));
+  await page.click('summary:has-text("Manage class exemptions")');
+  await page.check('[name=classes]');
+  await page.fill('[data-exemptions] textarea','No reports for this class');
+  await page.click('[data-exemptions] button');
+  await page.click('.app-decision-confirm');
+  await page.waitForFunction(()=>calls.length===4);
+  assert.equal(await page.evaluate(()=>calls[3].Operation),'exemptions');
+  assert.deepEqual(await page.evaluate(()=>calls[3].ClassIds),['c']);
   console.log('Calendar dialogs passed');
 } finally {await browser.close();}

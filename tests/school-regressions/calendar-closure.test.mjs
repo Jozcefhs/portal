@@ -83,4 +83,19 @@ test('Scope, recheck, exception authority and one atomic write for advance and a
   assert.equal(audit[0].data.Checklist.results,1);
   assert.equal(audit[1].data.Action,'ACTIVATE');
   assert.equal(commits[0].filter(w=>w.collectionPath==='academicTerms').length,2);
+  const prior=state.classes;
+  try{
+    state.classes=[{...scope,ClassId:'c',Name:'Reception'}];
+    Object.assign(input,{Operation:'exemptions',ClassIds:['foreign']});
+    await assert.rejects(run(true),/Super Admin/);
+    input.ClassIds=['c'];
+    user.role='Principal';
+    await assert.rejects(run(true),/Super Admin/);
+    user.role='Super Admin';
+    await run(true);
+    assert.equal(commits.length,2);
+    assert.equal(commits[1][0].data.Status,'Active');
+    assert.equal(commits[1][0].data.ClosureExemptClassIds[0],'c');
+    assert.equal(commits[1][1].data.Action,'RESULT_EXEMPTIONS');
+  }finally{state.classes=prior;}
 });

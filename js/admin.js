@@ -18915,14 +18915,19 @@ async function openPeriodChecklist(button){
   dialog.showModal();
   const out=dialog.querySelector('[data-content]');
   try{
-    const {checks,counts,next,closed,history,override}=await academicManagementRequest('previewAcademicPeriodClosure',input);
+    const {checks,counts,next,closed,history,override,classes=[],exemptions=[]}=await academicManagementRequest('previewAcademicPeriodClosure',input);
     if(!dialog.open || scope!==staffWorkspaceReadScope()) return dialog.close();
     const pending=Object.values(counts).some(Boolean);
     const blocked=counts.terms>0 || (pending&&!override);
     const requireReason=closed||pending;
     status.textContent='';
     out.innerHTML=`<h3>${closed?'Reopen '+type:'Closure checklist'}</h3>
-      ${Object.values(checks).map(item=>`<p style="border-bottom:1px solid #dae3ed;padding-bottom:8px"><strong style="float:right;color:${item.count?'#a13210':'#00705e'}">${item.count||'Clear'}</strong>${escapeHtml(item.label)}<br><small>${escapeHtml(item.examples.join('; '))}</small></p>`).join('')}
+      ${Object.values(checks).map(item=>item.count?`<details style="padding:9px 0;border-bottom:1px solid #dae3ed"><summary style="cursor:pointer"><strong style="float:right;color:#a13210">${item.count}</strong>${escapeHtml(item.label)}</summary><ul style="max-height:32vh;overflow:auto;overflow-wrap:anywhere">${(item.details||item.examples).map(v=>`<li style="margin-bottom:8px">${escapeHtml(v)}</li>`).join('')}</ul></details>`:`<p><strong style="float:right;color:#00705e">Clear</strong>${escapeHtml(item.label)}</p>`).join('')}
+      ${type==='term'&&!closed?`<p>Exempt from missing calculations: ${escapeHtml(classes.filter(c=>exemptions.includes(c.id)).map(c=>c.name).join(', ')||'None')}</p>
+        ${override&&classes.length?`<details><summary>Manage class exemptions</summary><form data-exemptions>
+        <p>Only skips missing calculations for these classes in this term. Existing results, marks and attendance stay unchanged.</p>
+        ${classes.map(c=>`<label style="display:block"><input type="checkbox" name="classes" value="${escapeHtml(c.id)}" ${exemptions.includes(c.id)?'checked':''}> ${escapeHtml(c.name)}</label>`).join('')}
+        <label>Exemption reason<textarea required maxlength="500" name="reason"></textarea></label><button type="submit">Save exemptions</button></form></details>`:''}`:''}
       ${closed?'<p>Reopening makes this period active again. It cannot recover deleted CBT papers or undo result approvals.</p>':
         '<p>Closing stops routine academic work for this period. Existing marks and results are retained.</p>'}
       ${type==='session'&&!closed?'<p>Annual checks use the final term roster. Close each term separately to review its attendance and marks.</p>':''}
@@ -18936,7 +18941,22 @@ async function openPeriodChecklist(button){
           ${next?'<button type="submit" value="advance">Close and activate next term</button>':''}
         </div></form>`:''}
       <details><summary>Calendar history (${history.length})</summary>${history.map(r=>`<p>${escapeHtml([r.Timestamp,r.Actor,r.Action,r.Details].join(' · '))}</p>`).join('')}</details>`;
-    const form=out.querySelector('form');
+    const settings=out.querySelector('[data-exemptions]');
+    if(settings) settings.onsubmit=async event=>{
+      event.preventDefault();
+      const Reason=settings.elements.reason.value.trim();
+      if(!Reason){status.textContent='Enter an exemption reason.';return;}
+      const ClassIds=new FormData(settings).getAll('classes');
+      const names=classes.filter(c=>ClassIds.includes(c.id)).map(c=>c.name);
+      if(!await window.DynamaxDialogs.confirm({title:'Save class exemptions?',message:record.Name+' · '+input.SchoolSection+' · '+record.StartDate+'\nExempt classes: '+(names.join(', ')||'None')+'\nThis will leave the term open.',confirmText:'Save exemptions'})) return;
+      if(!dialog.open||scope!==staffWorkspaceReadScope()) return;
+      try{
+        const result=await academicManagementRequest('applyAcademicPeriodClosure',{...input,Operation:'exemptions',ClassIds,Reason,Confirmed:true});
+        dialog.close();
+        if(scope===staffWorkspaceReadScope()) await loadAcademicManagement({message:result.message});
+      }catch(error){status.textContent=error.message;}
+    };
+    const form=out.querySelector('form:not([data-exemptions])');
     if(!form) return;
     form.onsubmit=async event=>{
       event.preventDefault();

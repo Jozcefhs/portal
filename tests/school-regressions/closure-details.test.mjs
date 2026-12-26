@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+if(!globalThis.crypto)globalThis.crypto=webcrypto;
+test('Primary manager distinguishes missing calculations from drafts, compares submitted marks and exempts one class only',async()=>{
+ const {periodChecklist}=await import('../../functions/lib/academic-period-closure.js');
+ const term={TermId:'t',StartDate:'2026-09-01',EndDate:'2026-09-01'};
+ const row={ClassId:'a',ArmId:'x',StudentRef:'1'},other={...row,StudentRef:'2',ClassId:'b'};
+ const mark={SubjectId:'math',SheetId:'s',ComponentScores:[{ComponentId:'exam',State:'Score',RawScore:0}]};
+ const data={studentMemberships:[row,other,{...other,StudentRef:'3'}],termResults:[{...row,Status:'Published',Subjects:[mark]},{...other,Status:'Draft'}],scoreSheets:[{...row,...mark,Status:'Submitted'}],studentScores:[{...row,...mark}],attendanceCorrections:[{...row,Status:'Pending'}]};
+ const check=()=>periodChecklist(term,{subjects:[]},data);
+ assert.equal(check().results.count,1);
+ assert.equal(check().unpublished.count,1);
+ assert.equal(check().approvals.count,1);
+ assert.match(check().approvals.details[0],/1 unchanged/);
+ data.studentScores[0].ComponentScores=[{...mark.ComponentScores[0],RawScore:5}];
+ assert.match(check().approvals.details[0],/1 changed/);
+ term.ClosureExemptClassIds=['b'];
+ assert.equal(check().results.count,0);
+ assert.equal(check().unpublished.count,1);
+ assert.equal(check().corrections.count,1);
+ assert.equal(check().attendance.count,2);
+});

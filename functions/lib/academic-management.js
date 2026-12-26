@@ -2682,7 +2682,10 @@ export async function saveAcademicManagementRecord(env, user = {}, input = {}) {
     }
     availableAcademicArmId(state.armTemplates, record, 'ArmTemplateId');
   }
-  if (type === 'term') assertAcademicTermRetentionEdit(existing, record);
+  if (type === 'term') {
+    record.ClosureExemptClassIds=existing?.ClosureExemptClassIds||[];
+    assertAcademicTermRetentionEdit(existing, record);
+  }
   if (type === 'term' && existing?.CbtPaperCleanupStatus === 'Complete'
       && record.Status === 'Active' && existing.Status !== 'Active') {
     // A reopened term may receive new uploads. A later closure can clean those
@@ -11348,6 +11351,18 @@ async function manageAcademicPeriod(env,user,input,save){
     throw failure('Calendar record not found in this section.',404);
   if(!input.RevisionToken || record.__updateTime!==input.RevisionToken) throw failure('Calendar changed. Refresh before continuing.',409);
   const now=nowIso(),closed=record.Status==='Closed';
+  if(save && input.Operation==='exemptions'){
+    const ids=input.ClassIds;
+    if(type!=='term'||!['Active','Planned'].includes(record.Status)||input.Confirmed!==true||
+      lower(user.assignedRole||user.role||user.Role)!=='super admin'||!clean(input.Reason)||
+      !Array.isArray(ids)||ids.some(id=>!state.classes.some(c=>c.ClassId===id&&c.BranchId===scope.branchId&&effectiveAcademicSection(c,scope)===scope.section)))
+      throw failure('A Super Admin must confirm this term’s classes and give a reason.',403);
+    const after={...record,ClosureExemptClassIds:[...new Set(ids)].sort(),UpdatedAt:now,UpdatedBy:actorName(user)};
+    const names=state.classes.filter(c=>ids.includes(c.ClassId)).map(c=>c.Name);
+    const audit=auditWrite(user,'RESULT_EXEMPTIONS',type,after,'Missing calculation exemptions: '+(names.join(', ')||'None')+' · '+clean(input.Reason),'',{before:record,after,fields:['ClosureExemptClassIds']});
+    await commitAcademicBatch(env,[{collectionPath:RECORD_TYPES.term.collection,documentId:recordId(record),data:withoutMetadata(after),updateTime:record.__updateTime},audit],'Refresh the term before retrying.');
+    return {ok:true,message:'Result checklist exemptions saved. Review the updated checklist.'};
+  }
   const cleanup=input.Operation==='cleanup';
   if(cleanup && (type!=='term'||!closed)) throw failure('Only closed terms can have CBT papers removed.',409);
   const checks=closed?{}:await readPeriodChecks(env,record,state,ACADEMIC_MANAGEMENT_COLLECTIONS,now);
@@ -11359,9 +11374,11 @@ async function manageAcademicPeriod(env,user,input,save){
       filters:[{field:'RecordId',op:'==',value:recordId(record)}],
       select:['BranchId','SchoolSection','RecordType','Timestamp','Actor','Action','Details','Summary']});
     return {ok:true,checks,closed,override,counts,
+      exemptions:record.ClosureExemptClassIds||[],
+      classes:type==='term'?(state.classes||[]).map(c=>({id:c.ClassId,name:c.Name})):[],
       next:record.Status==='Active'&&next?{id:next.TermId,name:next.Name,start:next.StartDate,revision:next.__updateTime}:null,
       history:history.filter(r=>r.BranchId===scope.branchId && r.SchoolSection===scope.section && r.RecordType===type &&
-        ['CLOSE','REOPEN','ACTIVATE','REQUEST_CBT_CLEANUP'].includes(r.Action)).sort((a,b)=>b.Timestamp.localeCompare(a.Timestamp))};
+        ['CLOSE','REOPEN','ACTIVATE','REQUEST_CBT_CLEANUP','RESULT_EXEMPTIONS'].includes(r.Action)).sort((a,b)=>b.Timestamp.localeCompare(a.Timestamp))};
   }
   if(input.Confirmed!==true || Object.keys(counts).some(key=>input.Counts?.[key]!==counts[key]))
     throw failure('Review the current checklist before confirming. Counts may have changed.',409);
