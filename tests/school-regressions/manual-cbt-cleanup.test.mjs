@@ -1,0 +1,25 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+if(!globalThis.crypto) globalThis.crypto=webcrypto;
+test('Main Primary calendar manager confirms cleanup for one closed term without activating another',async()=>{
+  const {periodPlan}=await import('../../functions/lib/academic-period-closure.js');
+  const term={BranchId:'main',SchoolSection:'primary',SessionId:'s',TermId:'first',Status:'Closed',__updateTime:'v1'};
+  const state={sessions:[{SessionId:'s',Status:'Closed'}],terms:[term,{...term,TermId:'other'}]};
+  const request={Operation:'cleanup',RevisionToken:'v1',ConfirmCleanup:true};
+  const run=(patch={},input={})=>periodPlan({...term,...patch},state,{...request,...input},'Manager','2027-01-01');
+  const {changes,queue}=await run();
+  assert.equal(changes.length,1);
+  assert.equal(changes[0].after.Status,'Closed');
+  assert.equal(changes[0].after.CbtPaperCleanupStatus,'Pending');
+  assert.equal(queue.length,1);
+  assert.equal(queue[0].data.TermId,'first');
+  assert.equal(queue[0].data.RequestedBy,'Manager');
+  assert.equal(queue[0].data.ActivatedTermId,'');
+  assert.equal(queue[0].exists,false);
+  for(const Status of ['Active','Planned','Archived']) await assert.rejects(run({Status}));
+  for(const CbtPaperCleanupStatus of ['Pending','Complete']) await assert.rejects(run({CbtPaperCleanupStatus}));
+  await assert.rejects(run({TermId:undefined}));
+  await assert.rejects(run({},{ConfirmCleanup:false}));
+  await assert.rejects(run({},{RevisionToken:'stale'}));
+});

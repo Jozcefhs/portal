@@ -24,7 +24,14 @@ export async function academicCbtRetentionActivationWrites(record, existing, ter
     && !['Pending','Complete'].includes(term.CbtPaperCleanupStatus));
   if (eligible.length > 200) throw fail('Too many closed terms need paper cleanup; review the academic calendar first.');
   const writes = [];
-  for (const term of eligible) {
+  for (const term of eligible) writes.push(...await closedPaperWrites(term,actor,timestamp,record.TermId));
+  return writes;
+}
+
+export async function closedPaperWrites(term,actor,timestamp,activatedTermId=''){
+    if(!term.TermId || term.Status!=='Closed' || ['Pending','Complete'].includes(term.CbtPaperCleanupStatus))
+      throw fail('Choose a closed term with no pending or completed cleanup.');
+    const writes=[];
     const material = JSON.stringify([lower(term.BranchId),lower(term.SchoolSection),term.SessionId,term.TermId,timestamp]);
     const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(material));
     const JobId = `cbt-retention-${[...new Uint8Array(digest)].map(v=>v.toString(16).padStart(2,'0')).join('')}`;
@@ -32,12 +39,11 @@ export async function academicCbtRetentionActivationWrites(record, existing, ter
       CbtPaperCleanupRequestedAt:timestamp,CbtPaperCleanupRequestedBy:actor}));
     writes.push({collectionPath:CBT_PAPER_CLEANUP_JOBS,documentId:JobId,exists:false,data:{
       RecordId:JobId,JobId,Status:'Pending',BranchId:term.BranchId,SchoolSection:term.SchoolSection,
-      SessionId:term.SessionId,TermId:term.TermId,TermRecordId:id(term),ActivatedTermId:record.TermId,
+      SessionId:term.SessionId,TermId:term.TermId,TermRecordId:id(term),ActivatedTermId:activatedTermId,
       RequestedAt:timestamp,RequestedBy:actor,Cursor:'',PendingTestId:'',PendingUrls:[],
       TestsCleaned:0,FilesRemoved:0,LastError:''
     }});
-  }
-  return writes;
+    return writes;
 }
 
 export function assertAcademicTermRetentionEdit(existing, record) {
@@ -118,7 +124,7 @@ async function advance(env,original,db) {
   const cleared = {PaperFiles:[],PaperUrl:'',PaperFileName:'',PaperMimeType:'',PaperByteLength:0,
     TheoryPaperFiles:[],TheoryPaperUrl:'',TheoryPaperFileName:'',TheoryPaperMimeType:'',TheoryPaperByteLength:0,
     CloudPaperRemovalStatus:'Complete',CloudPaperRemovedAt:timestamp,CloudPaperRemovedBy:'System — closed-term retention',
-    CloudPaperRemovalReason:`Closed term; next term ${job.ActivatedTermId} activated`,CloudPaperObjectCount:job.PendingUrls.length};
+    CloudPaperRemovalReason:job.ActivatedTermId?`Closed term; next term ${job.ActivatedTermId} activated`:'Manual closed-term cleanup request',CloudPaperObjectCount:job.PendingUrls.length};
   const AuditId = `CBT-RETENTION-${job.JobId}-${row.CbtTestId}`;
   await db.batchCommitDocuments(env,[write(TESTS,row,cleared),
     write(CBT_PAPER_CLEANUP_JOBS,job,{Cursor:job.PendingCursor,PendingTestId:'',PendingCursor:'',PendingUrls:[],
@@ -127,7 +133,7 @@ async function advance(env,original,db) {
       Action:'DELETE_CLOUD_PAPERS',RecordType:'cbtTests',RecordId:row.CbtTestId,BranchId:job.BranchId,
       SchoolSection:job.SchoolSection,SessionId:job.SessionId,TermId:job.TermId,
       Actor:'System — closed-term retention',ActorUsername:'system:cbt-retention',ActorRole:'System',
-      Details:`Removed ${job.PendingUrls.length} closed-term paper files after next-term activation. Answers, scores and results preserved.`}}
+      Details:`Removed ${job.PendingUrls.length} closed-term paper files after ${job.ActivatedTermId?'next-term activation':'a manual request'}. Answers, scores and results preserved.`}}
   ]);
   return {cleaned:true};
 }

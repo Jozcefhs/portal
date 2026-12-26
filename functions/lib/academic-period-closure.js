@@ -1,5 +1,5 @@
 import {classroomAttendanceDays} from './academic-school-calendar.js';
-import {academicCbtRetentionActivationWrites,assertAcademicTermRetentionEdit} from './academic-cbt-paper-retention.js';
+import {academicCbtRetentionActivationWrites,assertAcademicTermRetentionEdit,closedPaperWrites} from './academic-cbt-paper-retention.js';
 import {queryCollectionPages} from './firestore.js';
 
 const fail=message=>Object.assign(new Error(message),{status:409,code:'PERIOD_REVIEW_REQUIRED'});
@@ -110,6 +110,11 @@ export async function periodPlan(record,state,input,actor,now){
     return after;
   };
   if(!input.RevisionToken || record.__updateTime!==input.RevisionToken) throw fail('Calendar changed. Refresh and review again.');
+  if(input.Operation==='cleanup'){
+    if(input.ConfirmCleanup!==true) throw fail('Confirm permanent CBT question-paper removal.');
+    const [update,job]=await closedPaperWrites(record,actor,now);
+    return {changes:[{before:record,after:update.data}],queue:[job]};
+  }
   if(isTerm && !state.sessions.some(s=>s.SessionId===record.SessionId && s.Status==='Active'))
     throw fail('Open the parent session first.');
   if(input.Operation==='reopen'){

@@ -37,5 +37,26 @@ try {
   await page.click('.app-decision-confirm');
   await page.waitForFunction(()=>calls.length===2);
   assert.equal(await page.evaluate(()=>calls[1].Reason),'Correct attendance');
+  await page.addScriptTag({content:src.match(/function academicActionButtons\([\s\S]*?\n}/)[0]+
+    '\n'+src.match(/async function requestPaperCleanup\([\s\S]*?\n}/)[0]});
+  await page.evaluate(()=>{
+    const row={Name:'Training Term',Status:'Closed',RevisionToken:'v1'};
+    window.academicFind=()=>row;
+    const render=()=>{
+      document.querySelector('main').innerHTML=academicActionButtons('term',row,true);
+      const button=document.querySelector('[data-request-paper-cleanup]');
+      if(button) button.onclick=()=>requestPaperCleanup(button);
+    };
+    window.loadAcademicManagement=()=>{row.CbtPaperCleanupStatus='Pending';render();};
+    render();
+  });
+  await page.click('[data-request-paper-cleanup]');
+  assert.match(await page.innerText('.app-decision-dialog'),/permanently deletes/);
+  await page.click('[data-app-dialog-cancel]');
+  assert.equal(await page.evaluate(()=>calls.length),2);
+  await page.click('[data-request-paper-cleanup]');
+  await page.click('.app-decision-confirm');
+  await page.waitForFunction(()=>calls.length===3 && !document.querySelector('[data-request-paper-cleanup]'));
+  assert.equal(await page.evaluate(()=>calls[2].Operation),'cleanup');
   console.log('Calendar dialogs passed');
 } finally {await browser.close();}

@@ -11348,6 +11348,8 @@ async function manageAcademicPeriod(env,user,input,save){
     throw failure('Calendar record not found in this section.',404);
   if(!input.RevisionToken || record.__updateTime!==input.RevisionToken) throw failure('Calendar changed. Refresh before continuing.',409);
   const now=nowIso(),closed=record.Status==='Closed';
+  const cleanup=input.Operation==='cleanup';
+  if(cleanup && (type!=='term'||!closed)) throw failure('Only closed terms can have CBT papers removed.',409);
   const checks=closed?{}:await readPeriodChecks(env,record,state,ACADEMIC_MANAGEMENT_COLLECTIONS,now);
   const next=nextPlannedTerm(record,state);
   const counts=Object.fromEntries(Object.entries(checks).map(([k,v])=>[k,v.count]));
@@ -11359,7 +11361,7 @@ async function manageAcademicPeriod(env,user,input,save){
     return {ok:true,checks,closed,override,counts,
       next:record.Status==='Active'&&next?{id:next.TermId,name:next.Name,start:next.StartDate,revision:next.__updateTime}:null,
       history:history.filter(r=>r.BranchId===scope.branchId && r.SchoolSection===scope.section && r.RecordType===type &&
-        ['CLOSE','REOPEN','ACTIVATE'].includes(r.Action)).sort((a,b)=>b.Timestamp.localeCompare(a.Timestamp))};
+        ['CLOSE','REOPEN','ACTIVATE','REQUEST_CBT_CLEANUP'].includes(r.Action)).sort((a,b)=>b.Timestamp.localeCompare(a.Timestamp))};
   }
   if(input.Confirmed!==true || Object.keys(counts).some(key=>input.Counts?.[key]!==counts[key]))
     throw failure('Review the current checklist before confirming. Counts may have changed.',409);
@@ -11369,15 +11371,15 @@ async function manageAcademicPeriod(env,user,input,save){
   const {changes,queue}=await periodPlan(record,state,input,actor,now);
   const writes=[...queue];
   for(const {before,after} of changes){
-    const action=after.Status==='Closed'?'CLOSE':closed?'REOPEN':'ACTIVATE';
+    const action=cleanup?'REQUEST_CBT_CLEANUP':after.Status==='Closed'?'CLOSE':closed?'REOPEN':'ACTIVATE';
     const details=[before.Status+' → '+after.Status,clean(input.Reason),input.Operation==='advance'?'CBT cleanup confirmed':''].filter(Boolean).join(' · ');
-    const audit=auditWrite(user,action,type,after,details,JSON.stringify(counts),{before,after,fields:['Status']});
+    const audit=auditWrite(user,action,type,after,cleanup?'Manual CBT paper cleanup requested. Term remains closed.':details,JSON.stringify(counts),{before,after,fields:cleanup?['CbtPaperCleanupStatus']:['Status']});
     audit.data.Checklist=counts;
     audit.data.Exception=Object.values(counts).some(Boolean);
     writes.push({collectionPath:RECORD_TYPES[type].collection,documentId:recordId(before),data:withoutMetadata(after),updateTime:before.__updateTime},audit);
   }
   await commitAcademicBatch(env,writes,'Calendar changed. Refresh and check the period before retrying.');
-  return {ok:true,message:changes.map(({after})=>after.Name+' is now '+lower(after.Status)).join('. ')+'.'};
+  return {ok:true,message:cleanup?'CBT paper cleanup queued for '+record.Name+'. The term remains closed.':changes.map(({after})=>after.Name+' is now '+lower(after.Status)).join('. ')+'.'};
 }
 
 export async function handleAcademicManagementAction(env, user = {}, input = {}) {

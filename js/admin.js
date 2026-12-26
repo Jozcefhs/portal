@@ -14599,7 +14599,9 @@ function academicActionButtons(type, row, canEdit = false, canArchive = false, c
   const id = academicRecordId(row);
   if (type==='session'||type==='term') {
     canArchive=false;
+    const requestable=canEdit && type==='term' && row.Status==='Closed' && !['Pending','Complete'].includes(row.CbtPaperCleanupStatus);
     if(canEdit && row.Status!=='Archived') extraButtons=`<button type="button" data-period-checklist="${type}" data-academic-id="${escapeHtml(id)}">${row.Status==='Closed'?'Reopen / history':'Closure checklist'}</button>`;
+    if(requestable) extraButtons+=`<button type="button" data-request-paper-cleanup data-academic-id="${escapeHtml(id)}">Request CBT paper cleanup</button>`;
   }
   if (!canEdit && !canArchive && !canDelete && !extraButtons) return '<span class="muted">View only</span>';
   return `<div class="academic-management-row-actions">
@@ -18877,6 +18879,23 @@ async function loadAcademicManagement(options = {}) {
   }
 }
 
+async function requestPaperCleanup(button){
+  const record=academicFind(academicRecordRows('term'),button.dataset.academicId);
+  if(!record || record.Status!=='Closed'||button.disabled) return;
+  const scope=staffWorkspaceReadScope(),SchoolSection=academicManagementFilters.section;
+  button.disabled=true;
+  try{
+    const confirmed=await window.DynamaxDialogs.confirm({title:'Request CBT paper cleanup?',
+      message:`${record.Name} · ${SchoolSection} · ${record.StartDate} – ${record.EndDate}\nThis permanently deletes this term’s stored CBT question-paper files. You cannot undo it. Answers, scores and results are preserved. The term stays closed and no other term is activated. Reopening must wait until cleanup finishes.`,
+      tone:'danger',confirmText:'Request CBT paper cleanup'});
+    if(!confirmed || !button.isConnected || scope!==staffWorkspaceReadScope() || SchoolSection!==academicManagementFilters.section) return;
+    const result=await academicManagementRequest('applyAcademicPeriodClosure',{RecordType:'term',RecordId:academicRecordId(record),
+      RevisionToken:record.RevisionToken,SchoolSection,Operation:'cleanup',Confirmed:true,ConfirmCleanup:true});
+    if(scope===staffWorkspaceReadScope()) await loadAcademicManagement({message:result.message});
+  }catch(error){await window.DynamaxDialogs.alert({title:'Check CBT cleanup status',message:error.message,tone:'danger'});}
+  finally{button.disabled=false;}
+}
+
 async function openPeriodChecklist(button){
   const type=button.dataset.periodChecklist;
   const record=academicFind(academicRecordRows(type),button.dataset.academicId);
@@ -22510,6 +22529,7 @@ function bindAcademicManagement() {
       }
     });
   }));
+  panelEl.querySelectorAll('[data-request-paper-cleanup]').forEach(button=>button.onclick=()=>requestPaperCleanup(button));
   panelEl.querySelectorAll('[data-period-checklist]').forEach(button=>button.onclick=()=>openPeriodChecklist(button));
   panelEl.querySelectorAll('[data-academic-delete]').forEach((button) => button.addEventListener('click', async () => {
     const type = button.dataset.academicDelete;
