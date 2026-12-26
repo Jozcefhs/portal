@@ -21116,7 +21116,11 @@ function bindAcademicManagement() {
         label: 'Approved reason', required: true, tone: 'danger', confirmText: 'Reopen as Draft'
       }));
       if (!reason) return;
-    } else if (!await window.DynamaxDialogs.confirm({
+    } else if (!await window.DynamaxDialogs.confirm(target === 'Submitted' ? {
+      title: 'Submit score sheet',
+      message: 'Submit this score sheet for review?',
+      confirmText: 'Submit'
+    } : {
       title: `${target} score sheet`,
       message: target === 'Locked' ? 'Lock this approved sheet against further changes?' : `Move this score sheet to ${target}?`,
       confirmText: target
