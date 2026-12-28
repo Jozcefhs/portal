@@ -18643,7 +18643,6 @@ function renderAcademicManagement(data = academicManagementData || {}, message =
 }
 
 async function academicManagementRequest(action, payload = {}, requestOptions = {}) {
-  const correctionScope=staffWorkspaceReadScope();
   const branchId = clean(selectedBranchId || currentUser?.branchId);
   if (!branchId || branchId === 'all') throw new Error('Select one school branch before using Academic Management.');
   const normalizedAction = clean(action).toLowerCase();
@@ -18654,6 +18653,7 @@ async function academicManagementRequest(action, payload = {}, requestOptions = 
   const retrySafe = normalizedAction === 'bootstrap'
     || normalizedAction.startsWith('get')
     || normalizedAction.startsWith('preview');
+  const correctionScope=retrySafe?null:staffWorkspaceReadScope();
   const response = await staffFetch('/api/staff-academics', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
     dynamaxRetrySafe: retrySafe,
