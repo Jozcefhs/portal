@@ -21,7 +21,7 @@ import { buildAcademicClassScoreRegister } from './academic-class-score-register
 import { activeAcademicStudentRoster, academicRosterWithStudentStatuses } from './academic-student-status-roster.js';
 import { academicTeacherScoreClassrooms, loadAcademicClassroomScoreRegister } from './academic-classroom-score-register.js';
 import { commitAcademicOfferingSetup, withJuniorCoreSubjects } from './academic-compulsory-subjects.js';
-import { loadAcademicAuditLog, scoreCorrectionHistory } from './academic-audit-log.js';
+import { loadAcademicAuditLog, scoreCorrectionHistory, termCorrectionRows } from './academic-audit-log.js';
 import { loadAcademicReviewArmSummary } from './academic-review-arm-summary.js';
 import { academicDuplicateScoreResolution } from './academic-duplicate-score-resolution.js';
 import { loadAcademicResultsReadiness } from './academic-results-readiness.js';
@@ -11432,9 +11432,36 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
     const scope = await academicScope(env, user, input, { requireSection: true });
     const id = clean(input.SheetId);
     if (!id || /[/\\]/.test(id)) throw failure('Choose a score sheet.');
-    const sheet = await getDocument(env, ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSheets, id, {select:['BranchId','SchoolSection','AssessmentComponents']});
+    const sheet = await getDocument(env, ACADEMIC_MANAGEMENT_COLLECTIONS.scoreSheets, id, {select:['BranchId','SchoolSection','AssessmentComponents','SessionId','TermId']});
     if (!sheet || sheet.BranchId !== scope.branchId || effectiveAcademicSection(sheet, scope) !== scope.section) {
       throw failure('Score sheet unavailable in this branch and section.', 404);
+    }
+    if(input.AllSubjects===true){
+      const ref=clean(input.StudentRef);
+      if(!ref||ref.length>150) throw failure('Enter the full admission number.');
+      if(!sheet.TermId||!sheet.SessionId||sheet.TermId!==input.TermId||sheet.SessionId!==input.SessionId)
+        throw failure('Select the session and term for this sheet and reopen history.');
+      const base={BranchId:scope.branchId,SchoolSection:scope.section};
+      const period={...base,SessionId:sheet.SessionId,TermId:sheet.TermId};
+      const filters=obj=>Object.entries(obj).map(([field,value])=>({field,op:'==',value}));
+      const db=ACADEMIC_MANAGEMENT_COLLECTIONS,readTime=nowIso();
+      const [sheets,subjects]=await Promise.all([
+        queryCollectionPages(env,db.scoreSheets,{readTime,filters:filters(period),select:[...Object.keys(period),'SheetId','SubjectId','SubjectName','AssessmentComponents']}),
+        queryCollectionPages(env,db.subjects,{readTime,filters:filters(base),select:['SubjectId','Name']})
+      ]);
+      const names=new Map(subjects.map(s=>[s.SubjectId,s.Name]));
+      const corrections=[];
+      const readBatch=async batch=>{
+        const events=await queryCollectionPages(env,db.audit,{readTime,
+          filters:[{field:'RecordId',op:'in',value:batch.map(s=>s.__id||s.SheetId)}],
+          select:[...Object.keys(period),'RecordId','RecordType','Action','Actor','ActorUsername','Details','Timestamp','ScoreCorrections']});
+        return termCorrectionRows(period,batch,events,ref,names);
+      };
+      for(let i=0;i<sheets.length;i+=90){
+        const batches=[0,30,60].map(offset=>sheets.slice(i+offset,i+offset+30)).filter(batch=>batch.length);
+        for(const rows of await Promise.all(batches.map(readBatch))) corrections.push(...rows);
+      }
+      return {ok:true,sheetsChecked:sheets.length,corrections:corrections.sort((a,b)=>String(b.changedAt).localeCompare(String(a.changedAt)))};
     }
     const events = await queryCollectionPages(env, ACADEMIC_MANAGEMENT_COLLECTIONS.audit, {
       filters:[{field:'RecordId', op:'==', value:id}],

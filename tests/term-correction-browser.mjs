@@ -1,0 +1,31 @@
+import {pathToFileURL} from 'node:url';
+import {readFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+const {chromium}=await import(process.env.PLAYWRIGHT_MODULE?pathToFileURL(process.env.PLAYWRIGHT_MODULE+'/index.mjs').href:'playwright');
+const browser=await chromium.launch({channel:'chrome',headless:true});
+try {
+  const page=await browser.newPage();
+  page.setDefaultTimeout(4000);
+  await page.setContent('<main></main>');
+  await page.addScriptTag({content:readFileSync('js/academic-audit-log.js','utf8').replaceAll('export ','')});
+  await page.evaluate(()=>{
+    window.calls=[];
+    return openScoreCorrectionHistory({period:'First Term',pupilName:ref=>ref,request:async input=>{
+      calls.push(input);
+      return {corrections:input.AllSubjects?['Math','Art'].slice(0,calls.length-1).map(subject=>({subject,studentRef:'S/1',assessment:'CA1',before:0,after:4})):[]};
+    }});
+  });
+  assert.match(await page.innerText('[role=status]'),/No detailed/);
+  await page.fill('input','S/1');
+  await page.selectOption('select','term');
+  await page.click('button:text-is("Search")');
+  assert.match(await page.innerText('tbody'),/Math/);
+  await page.click('button:text-is("Refresh history")');
+  assert.match(await page.innerText('tbody'),/Art/);
+  assert.deepEqual(await page.evaluate(()=>calls.slice(1)),Array(2).fill({AllSubjects:true,StudentRef:'S/1'}));
+  await page.fill('input','');
+  await page.press('input','Enter');
+  assert.equal(await page.innerText('tbody'),'');
+  assert.equal(await page.evaluate(()=>calls.length),3);
+  console.log('Correction history search and refresh passed');
+} finally {await browser.close();}

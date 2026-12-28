@@ -69,12 +69,16 @@ export function mountAcademicAuditLog(root, {scopeKey, request, isCurrent = () =
   render();
 }
 
-export async function openScoreCorrectionHistory({request, pupilName}) {
+export async function openScoreCorrectionHistory({request, pupilName,period=''}) {
   const dialog = document.createElement('dialog');
   dialog.className = 'score-layout-review';
   dialog.setAttribute('aria-labelledby','score-history-title');
   dialog.innerHTML = `<header><h2 id="score-history-title">Score correction history</h2><button type="button">Close</button></header>
-    <label>Find pupil, admission number or assessment <input type="search"></label>
+    <form style="display:flex;align-items:end;flex-wrap:wrap;gap:10px">
+      <label>Search within<select><option value="sheet">Current sheet</option><option value="term">All subjects · ${escape(period||'selected term')}</option></select></label>
+      <label style="flex:1;min-width:200px"><span>Find pupil, admission number or assessment</span><input type="search" maxlength="150"></label>
+      <button type="submit">Search</button><button type="button" data-refresh>Refresh history</button>
+    </form>
     <p role="status">Loading recorded corrections…</p>
     <div class="layout-comparison"><table><thead><tr><th>Pupil</th><th>Assessment</th><th>Earlier mark</th><th>New mark</th>
     <th>Editing reactivated by</th><th>Correction authorised by</th><th>Mark changed by</th><th>Correction reason</th>
@@ -85,21 +89,42 @@ export async function openScoreCorrectionHistory({request, pupilName}) {
   dialog.showModal();
   const status = dialog.querySelector('[role=status]'), search = dialog.querySelector('input');
   const person = (name, at) => [escape(name || 'Unrecorded'), at && escape(time(at))].filter(Boolean).join('<br>');
-  try {
-    const {corrections} = await request();
-    if (!dialog.open) return;
-    const rows = corrections.map(c => ({...c, name:pupilName(c.studentRef)}));
+  const form=dialog.querySelector('form'),scope=form.querySelector('select'),body=dialog.querySelector('tbody');
+  let rows=[],generation=0;
+  const all=()=>scope.value==='term';
+  async function load(){
+    const ticket=++generation,ref=search.value.trim();
+    rows=[];body.replaceChildren();
+    if(all()&&!ref){status.textContent='Enter the full admission number and click Search.';search.focus();return;}
+    status.textContent='Loading recorded corrections…';
+    try{
+      const {corrections,sheetsChecked}=await request(all()?{AllSubjects:true,StudentRef:ref}:{});
+      if(!dialog.open||ticket!==generation)return;
+      rows=corrections.map(c=>({...c,name:pupilName(c.studentRef)||c.studentRef}));
+      render();
+      if(all()&&Number.isInteger(sheetsChecked)) status.textContent+=' Sheets checked: '+sheetsChecked+'.';
+    }catch(error){if(ticket===generation) status.textContent=error.message||'Could not load the correction history.';}
+  }
     function render() {
       const query = search.value.trim().toLowerCase();
-      const matches = rows.filter(c => [c.name,c.studentRef,c.assessment].join(' ').toLowerCase().includes(query));
-      status.textContent = !rows.length ? 'No detailed correction entries were recorded for this sheet.' :
+      const matches = all()?rows:rows.filter(c => [c.name,c.studentRef,c.assessment].join(' ').toLowerCase().includes(query));
+      status.textContent = all()?(rows.length?rows.length+' recorded corrections across all subjects.':'No recorded corrections for this admission number in the selected term.'):!rows.length ? 'No detailed correction entries were recorded for this sheet.' :
         `${matches.length} of ${rows.length} recorded corrections shown.`;
       dialog.querySelector('tbody').innerHTML = matches.map(c => `<tr><td>${escape(c.name)}${c.name !== c.studentRef ? '<br>'+escape(c.studentRef) : ''}</td>
-        <td>${escape(c.assessment)}</td><td>${escape(c.before)}</td><td>${escape(c.after)}</td>
+        <td>${c.subject?'<strong>'+escape(c.subject)+'</strong><br>':''}${escape(c.assessment)}</td><td>${escape(c.before)}</td><td>${escape(c.after)}</td>
         <td>${person(c.reactivatedBy,c.reactivatedAt)}${c.reactivationReason ? '<br>'+escape(c.reactivationReason) : ''}</td>
         <td>${person(c.authorisedBy,c.authorisedAt)}</td><td>${person(c.changedBy,c.changedAt)}</td><td>${escape(c.reason || 'Unrecorded')}</td></tr>`).join('');
     }
-    search.addEventListener('input',render);
-    render();
-  } catch (error) { status.textContent = error.message || 'Could not load the correction history.'; }
+  form.onsubmit=e=>{e.preventDefault();load();};
+  form.querySelector('[data-refresh]').onclick=load;
+  function reset(){
+    generation++;rows=[];body.replaceChildren();
+    status.textContent='Enter the full admission number and click Search.';
+  }
+  scope.onchange=()=>{
+    form.querySelector('span').textContent=all()?'Full admission number':'Find pupil, admission number or assessment';
+    if(all()) reset();else load();
+  };
+  search.oninput=()=>{if(all()) reset();else if(rows.length)render();};
+  await load();
 }

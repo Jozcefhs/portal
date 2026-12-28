@@ -21055,11 +21055,19 @@ function bindAcademicManagement() {
   const historyButton = scorebookForm?.querySelector('[data-academic-score-history]');
   historyButton?.addEventListener('click', async () => {
     try {
-      const {openScoreCorrectionHistory} = await import('./academic-audit-log.js?v=score-correction-history');
+      const {openScoreCorrectionHistory} = await import('./academic-audit-log.js?v=term-correction-search');
+      const historyScope=staffWorkspaceReadScope();
+      const {section,sessionId,termId}=academicManagementFilters;
       if (historyButton.isConnected) openScoreCorrectionHistory({
-        request: () => academicManagementRequest('getAcademicScoreCorrectionHistory', {
-          SheetId:historyButton.dataset.academicScoreHistory, SchoolSection:academicManagementFilters.section
-        }),
+        period:[academicFind(academicRecordRows('term'),termId)?.Name,academicFind(academicRecordRows('session'),sessionId)?.Name].filter(Boolean).join(' · '),
+        request: async (options) => {
+          if(historyScope!==staffWorkspaceReadScope()) throw Error('Reopen history in the current workspace.');
+          const data=await academicManagementRequest('getAcademicScoreCorrectionHistory', {
+            SheetId:historyButton.dataset.academicScoreHistory, SchoolSection:section,SessionId:sessionId,TermId:termId,...options
+          });
+          if(historyScope!==staffWorkspaceReadScope()) throw Error('Reopen history in the current workspace.');
+          return data;
+        },
         pupilName: ref => academicLabel(academicManagementData?.students, ref, ref)
       });
     } catch (error) { setStatus(document.getElementById('academicManagementStatus'), error.message, 'bad'); }

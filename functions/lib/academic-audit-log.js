@@ -100,6 +100,21 @@ export async function loadAcademicAuditLog(env, scope, input = {}, dependencies 
     nextCursor:raw.length > 50 && last ? {context,name:last.__name,timestamp:last.Timestamp} : null}};
 }
 
+export function termCorrectionRows(scope,sheets,events,ref,names){
+  const matches=row=>row.BranchId===scope.BranchId && row.SchoolSection===scope.SchoolSection &&
+    (!row.TermId||row.TermId===scope.TermId) && (!row.SessionId||row.SessionId===scope.SessionId);
+  const groups=new Map(),key=clean(ref).toLowerCase();
+  for(const row of events){
+    if(!matches(row)||row.RecordType!=='scoreSheet') continue;
+    if(!groups.has(row.RecordId)) groups.set(row.RecordId,[]);
+    groups.get(row.RecordId).push({...row,ScoreCorrections:(row.ScoreCorrections||[]).filter(c=>clean(c.StudentRef).toLowerCase()===key)});
+  }
+  return sheets.filter(s=>matches(s)&&s.TermId===scope.TermId&&s.SessionId===scope.SessionId).flatMap(s=>
+    scoreCorrectionHistory(groups.get(s.__id||s.SheetId)||[],s.AssessmentComponents)
+      .map(row=>({...row,subject:names.get(s.SubjectId)||s.SubjectName||'Unnamed subject'})))
+    .sort((a,b)=>String(b.changedAt).localeCompare(String(a.changedAt)));
+}
+
 export function scoreCorrectionHistory(events, components = []) {
   const identity = value => clean(value).toLowerCase();
   const reactivations = new Map();
