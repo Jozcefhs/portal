@@ -6924,8 +6924,32 @@ export function academicMarkChanges(previous, record, oldComponents = [], newCom
   return changes;
 }
 
+export async function requirePublishedReasons(env,sheet,pairs,input,read=queryCollectionPages){
+  if(!sheet?.ScoreEditingReactivated||!pairs.length)return;
+  const filters=['BranchId','SchoolSection','SessionId','TermId','ClassId'].map(field=>({field,op:'==',value:sheet[field]}));
+  const published=new Set();
+  for(const collection of ['resultEvents','termResults']){
+    const rows=await read(env,ACADEMIC_MANAGEMENT_COLLECTIONS[collection],{filters,select:['StudentRef','EventType','Status','PublishedAt']});
+    for(const r of rows) if(r.EventType==='PUBLISHED'||r.PublishedAt||['Published','Locked'].includes(r.Status)) published.add(lower(r.StudentRef));
+  }
+  const supplied=new Map(academicScoreRowsInput(input.CorrectionReasons).map(r=>[lower(r.StudentRef),clean(r.Reason)]));
+  const missing=[];
+  for(const pair of pairs){
+    const ref=pair.record.StudentRef;
+    if(!published.has(lower(ref))||!academicMarkChanges(pair.previous,pair.record,sheet.AssessmentComponents).length)continue;
+    const reason=clean(input.RecordedCbtCorrection?.Reason)||supplied.get(lower(ref));
+    if(!reason||reason.length<5||reason.length>500||lower(reason)===lower(sheet.ScoreEditingReactivationReason)){
+      missing.push(ref);continue;
+    }
+    pair.individualReason=reason;
+    for(const cell of pair.corrections||[])cell.Reason=reason;
+  }
+  if(missing.length)throw failure('Give an individual reason for each changed pupil with a published result. Use 5–500 characters and explain the change separately from the reopening reason.',409,'PUPIL_REASONS_REQUIRED',{issues:missing});
+}
+
 export function appendMarkHistory(writes, user, action, sheet, pairs, oldComponents = sheet.AssessmentComponents) {
-  const changes = pairs.flatMap(({ previous, record }) => academicMarkChanges(previous, record, oldComponents, sheet.AssessmentComponents));
+  const changes = pairs.flatMap(({ previous, record,individualReason }) => academicMarkChanges(previous, record, oldComponents, sheet.AssessmentComponents)
+    .map(change=>individualReason?{...change,Reason:individualReason,ReactivatedBy:sheet.ScoreEditingReactivatedBy,ReactivatedAt:sheet.ScoreEditingReactivatedAt,ReactivationReason:sheet.ScoreEditingReactivationReason}:change));
   for (let offset = 0; offset < changes.length; offset += 150) {
     const entry = auditWrite(user, action, 'scoreSheet', sheet, 'Pupil mark changes');
     entry.restoreJsonTypes = true;
@@ -7118,6 +7142,7 @@ export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
     };
   }).filter(item => !item.unchanged);
   if (!updatedScores.length) return {ok:true,partialAcademicManagement:true,message:'No changed scores to save. Use Lock recorded scores when you are ready to submit.'};
+  await requirePublishedReasons(env,existing,updatedScores,input);
   const projectedScores = [
     ...state.studentScores.filter((row) => row.SheetId === SheetId && !updatedScores.some((item) => item.record.ScoreId === row.ScoreId)),
     ...updatedScores.map((item) => item.record)
@@ -8948,6 +8973,7 @@ export async function importAcademicScores(env, user = {}, input = {}) {
   writes.push({ collectionPath: ACADEMIC_MANAGEMENT_COLLECTIONS.scoreImports, documentId: ImportId,
     data: withoutMetadata(importRecord), exists: false });
   writes.push(auditWrite(user, 'IMPORT', 'scoreSheet', sheet, `${valid.length} imported; ${preview.InvalidRows} rejected; ${mode}`));
+  await requirePublishedReasons(env,existing,importedScores,{CorrectionReasons:input.CorrectionReasons});
   appendMarkHistory(writes, user, 'IMPORT_SCORE_CHANGES', sheet, importedScores);
   await commitAcademicBatch(env, writes, 'The score sheet changed while the spreadsheet was being imported. Preview the file again.');
   return {
@@ -9635,6 +9661,7 @@ async function syncAcademicCbtScoresAttempt(env, user = {}, input = {}) {
   });
   writes.push(auditWrite(user, 'SYNC_CBT_SCORES', 'scoreSyncBatch', syncRecord,
     `${sourceType}; ${updatedScores.length} students; ${syncRecord.AbsentCount} absent; ${rejectedScores.length} rejected`));
+  await requirePublishedReasons(env,existing,updatedScores,{CorrectionReasons:input.CorrectionReasons});
   if (updatedScores.length) appendMarkHistory(writes, user, 'SYNC_SCORE_CHANGES', sheet, updatedScores);
   const message = `${updatedScores.length} approved CBT score${updatedScores.length === 1 ? '' : 's'} synchronized into the Draft scorebook.`
     + (conversion ? ' Grade 9 French CA1 marks converted from /10 to /100 during upload; original marks and answers are preserved.' : '')

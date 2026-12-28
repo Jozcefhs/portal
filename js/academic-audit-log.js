@@ -69,7 +69,31 @@ export function mountAcademicAuditLog(root, {scopeKey, request, isCurrent = () =
   render();
 }
 
-export async function openScoreCorrectionHistory({request, pupilName,period=''}) {
+export function collectPupilReasons(refs,pupilName,previous=[],message=''){
+  const dialog=document.createElement('dialog');
+  dialog.className='score-layout-review';
+  dialog.innerHTML=`<form><h2>Reasons for changes after publication</h2><p>${escape(message)}</p>
+    <div style="max-height:55vh;overflow:auto">${refs.map(ref=>`<label style="display:block;margin:10px 0">${escape(pupilName(ref))} · ${escape(ref)}
+    <textarea style="width:100%" required minlength="5" maxlength="500" placeholder="Explain this pupil’s correction">${escape(previous.find(r=>r.StudentRef===ref)?.Reason)}</textarea></label>`).join('')}</div>
+    <p role="status"></p><button type="button">Cancel</button> <button type="submit">Save with reasons</button></form>`;
+  document.body.append(dialog);
+  return new Promise(resolve=>{
+    let result=null;
+    dialog.onclose=()=>{dialog.remove();resolve(result);};
+    dialog.querySelector('button').onclick=()=>dialog.close();
+    dialog.querySelector('form').onsubmit=e=>{
+      e.preventDefault();
+      const inputs=[...dialog.querySelectorAll('textarea')];
+      const invalid=inputs.find(t=>t.value.trim().length<5);
+      if(invalid){invalid.focus();dialog.querySelector('[role=status]').textContent='Enter at least five characters per pupil.';return;}
+      result=previous.filter(r=>!refs.includes(r.StudentRef)).concat(inputs.map((t,i)=>({StudentRef:refs[i],Reason:t.value.trim()})));
+      dialog.close();
+    };
+    dialog.showModal();
+  });
+}
+
+export async function openScoreCorrectionHistory({request, pupilName,period='',branch=''}) {
   const dialog = document.createElement('dialog');
   dialog.className = 'score-layout-review';
   dialog.setAttribute('aria-labelledby','score-history-title');
@@ -79,6 +103,7 @@ export async function openScoreCorrectionHistory({request, pupilName,period=''})
       <label style="flex:1;min-width:200px">Find corrections (optional)<input type="search" maxlength="150" placeholder="Pupil, admission no., staff, subject, assessment or reason"></label>
       <button type="submit">Search</button><button type="button" data-refresh>Refresh history</button>
     </form>
+    <button type="button" data-preview disabled>Print / Preview</button>
     <p role="status">Loading recorded corrections…</p>
     <div class="layout-comparison"><table><thead><tr><th>Pupil</th><th>Assessment</th><th>Earlier mark</th><th>New mark</th>
     <th>Editing reactivated by</th><th>Correction authorised by</th><th>Mark changed by</th><th>Correction reason</th>
@@ -96,9 +121,25 @@ export async function openScoreCorrectionHistory({request, pupilName,period=''})
   let rows=[],generation=0,checked,limit=100,loaded=false;
   more.onclick=()=>{limit+=100;render();};
   const all=()=>scope.value==='term';
+  const preview=dialog.querySelector('[data-preview]');
+  let printable=[];
+  preview.onclick=()=>{
+    if(!printable.length)return;
+    const win=window.open('','_blank');
+    if(!win){status.textContent='Allow pop-ups to open the print preview.';return;}
+    win.opener=null;
+    const doc=win.document;
+    doc.title='Score correction history';
+    doc.head.innerHTML+='<style>@page{size:A4 landscape;margin:10mm}body{font:12px Arial;color:#153452;margin:20px}table{border-collapse:collapse;width:100%;table-layout:fixed}th,td{padding:5px;border:1px solid #a6bace;text-align:left;vertical-align:top;overflow-wrap:anywhere}thead{display:table-header-group;background:#edf5fa}tr{break-inside:avoid}button{padding:10px;margin-right:10px}@media print{nav{display:none}body{margin:0;font-size:9pt}}</style>';
+    doc.body.innerHTML=`<nav><button>Print / Save as PDF</button><button>Close preview</button></nav><h1>Score correction history</h1>
+      <p>${escape([branch,period,all()?'All subjects':'Current sheet',search.value.trim()?'Filter: '+search.value.trim():'',printable.length+' corrections',time(new Date())].filter(Boolean).join(' · '))}</p>
+      <table>${dialog.querySelector('thead').outerHTML}<tbody>${printable.map(rowHtml).join('')}</tbody></table>`;
+    doc.querySelector('nav button').onclick=()=>win.print();
+    doc.querySelector('nav button:last-child').onclick=()=>win.close();
+  };
   async function load(){
     const ticket=++generation;
-    rows=[];body.replaceChildren();more.hidden=true;loaded=false;limit=100;
+    rows=[];body.replaceChildren();more.hidden=true;loaded=false;limit=100;preview.disabled=true;printable=[];
     status.textContent='Loading recorded corrections…';
     try{
       const {corrections,sheetsChecked}=await request(all()?{AllSubjects:true,BrowseCorrections:true}:{});
@@ -122,15 +163,19 @@ export async function openScoreCorrectionHistory({request, pupilName,period=''})
       status.textContent=!rows.length?(all()?'No detailed corrections recorded for this term.':'No detailed correction entries were recorded for this sheet.'):
         `Showing ${Math.min(limit,matches.length)} of ${matches.length} matches from ${rows.length} recorded corrections.`;
       if(all()&&Number.isInteger(checked))status.textContent+=' Sheets checked: '+checked+'.';
-      body.innerHTML = matches.slice(0,limit).map(c => `<tr><td>${escape(c.name)}${c.name !== c.studentRef ? '<br>'+escape(c.studentRef) : ''}</td>
+      printable=matches;preview.disabled=!matches.length;
+      body.innerHTML = matches.slice(0,limit).map(rowHtml).join('');
+    }
+    function rowHtml(c){
+      return `<tr><td>${escape(c.name)}${c.name !== c.studentRef ? '<br>'+escape(c.studentRef) : ''}</td>
         <td>${c.subject?'<strong>'+escape(c.subject)+'</strong><br>':''}${escape(c.assessment)}${c.source?'<br><small>'+escape(c.source)+'</small>':''}</td><td>${escape(c.before)}</td><td>${escape(c.after)}</td>
         <td>${person(c.reactivatedBy,c.reactivatedAt)}${c.reactivationReason ? '<br>'+escape(c.reactivationReason) : ''}</td>
-        <td>${person(c.authorisedBy,c.authorisedAt)}</td><td>${person(c.changedBy,c.changedAt)}</td><td>${escape(c.reason || 'Unrecorded')}</td></tr>`).join('');
+        <td>${person(c.authorisedBy,c.authorisedAt)}</td><td>${person(c.changedBy,c.changedAt)}</td><td>${escape(c.reason || 'Unrecorded')}</td></tr>`;
     }
   form.onsubmit=e=>{e.preventDefault();load();};
   form.querySelector('[data-refresh]').onclick=load;
   function reset(){
-    generation++;rows=[];body.replaceChildren();more.hidden=true;loaded=false;
+    generation++;rows=[];body.replaceChildren();more.hidden=true;loaded=false;preview.disabled=true;printable=[];
     status.textContent='Leave the search field blank and click Search to see all corrections for this term.';
   }
   scope.onchange=()=>{

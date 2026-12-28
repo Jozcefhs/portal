@@ -159,10 +159,11 @@ export function scoreCorrectionHistory(events, components = []) {
   for(const event of events){
     if(!['ENTER_SCORE_CHANGES','IMPORT_SCORE_CHANGES','ROLLBACK_SCORE_CHANGES','SYNC_SCORE_CHANGES','MIGRATE_SCORE_CHANGES'].includes(event.Action)) continue;
     for(const c of event.Changes||[]){
-      if(!c.StudentRef||!c.Field||c.Before==null||['','missing'].includes(identity(c.Before))||String(c.Before)===String(c.After)) continue;
+      if(!c.StudentRef||!c.Field||(!c.Reason&&(c.Before==null||['','missing'].includes(identity(c.Before))))||String(c.Before)===String(c.After)) continue;
       const key=batchKey(event,c.StudentRef,c.Before,c.After);
       if(detailed.get(key)){detailed.set(key,detailed.get(key)-1);continue;}
       history.push({studentRef:c.StudentRef,assessment:c.Field,before:c.Before,after:c.After??'Missing',
+        reason:c.Reason,reactivatedBy:c.ReactivatedBy,reactivatedAt:c.ReactivatedAt,reactivationReason:c.ReactivationReason,
         changedBy:event.Actor||event.ActorUsername,changedAt:event.Timestamp,source:'Activity log · '+event.Action.split('_')[0].toLowerCase()});
     }
   }

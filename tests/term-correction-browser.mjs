@@ -33,5 +33,29 @@ try {
   assert.equal(await page.locator('tbody tr').count(),2);
   await page.fill('input','math');
   assert.equal(await page.locator('tbody tr').count(),1);
-  console.log('Correction history search and refresh passed');
+  await page.click('button:text-is("Close")');
+  await page.evaluate(()=>openScoreCorrectionHistory({period:'First Term',pupilName:ref=>ref,request:async()=>({
+    corrections:Array.from({length:120},(_,i)=>({studentRef:'P'+i,assessment:i===0?'Exam':'CA1',reason:'Checked script',before:0,after:4}))
+  })}));
+  assert.equal(await page.locator('tbody tr').count(),100);
+  for(const [filter,count] of [['',120],['Exam',1]]){
+    await page.fill('input',filter);
+    const popup=page.waitForEvent('popup');
+    await page.click('[data-preview]');
+    const preview=await popup;
+    await preview.waitForSelector('tbody tr');
+    assert.equal(await preview.locator('tbody tr').count(),count);
+    assert.match(await preview.innerText('tbody'),/Checked script/);
+    assert.ok((await preview.pdf({preferCSSPageSize:true})).length>1000);
+    await preview.close();
+  }
+  await page.click('button:text-is("Close")');
+  await page.evaluate(()=>{window.pending=collectPupilReasons(['A','B'],ref=>ref);});
+  await page.locator('textarea').first().fill('Verified page one');
+  await page.click('button:text-is("Save with reasons")');
+  assert.equal(await page.locator('dialog[open]').count(),1);
+  await page.locator('textarea').last().fill('Verified page two');
+  await page.click('button:text-is("Save with reasons")');
+  assert.equal((await page.evaluate(()=>pending))[1].Reason,'Verified page two');
+  console.log('Correction history, PDF, filters and individual reasons passed');
 } finally {await browser.close();}

@@ -18643,6 +18643,7 @@ function renderAcademicManagement(data = academicManagementData || {}, message =
 }
 
 async function academicManagementRequest(action, payload = {}, requestOptions = {}) {
+  const correctionScope=staffWorkspaceReadScope();
   const branchId = clean(selectedBranchId || currentUser?.branchId);
   if (!branchId || branchId === 'all') throw new Error('Select one school branch before using Academic Management.');
   const normalizedAction = clean(action).toLowerCase();
@@ -18676,6 +18677,14 @@ async function academicManagementRequest(action, payload = {}, requestOptions = 
     if (/diary/i.test(action)) return academicManagementRequest('getAcademicDiary', payload);
     const individualTest = normalizedAction === 'changeacademicscoresheetstatus' && clean(payload.ComponentId);
     data = { ...paid, refreshAcademicManagement: !individualTest, ...(individualTest ? {partialAcademicManagement:true} : {}) };
+  }
+  if(!data.ok && data.code==='PUPIL_REASONS_REQUIRED' && data.issues?.length && correctionScope===staffWorkspaceReadScope()){
+    const {collectPupilReasons}=await import('./academic-audit-log.js?v=published-reasons');
+    const reasons=await collectPupilReasons(data.issues,ref=>academicLabel(academicManagementData?.students,ref,ref),payload.CorrectionReasons,data.message);
+    if(!reasons)throw new Error('Cancelled. No scores were saved.');
+    if(correctionScope!==staffWorkspaceReadScope())throw new Error('Workspace changed. Review the sheet again.');
+    return academicManagementRequest(action,{...payload,CorrectionReasons:reasons,
+      ...(payload.RecordedCbtCorrection?{RecordedCbtCorrection:{...payload.RecordedCbtCorrection,Reason:reasons[0].Reason}}:{})},requestOptions);
   }
   if (!data.ok) {
     const error = new Error(data.message || 'Academic Management could not complete this request.');
@@ -21055,10 +21064,11 @@ function bindAcademicManagement() {
   const historyButton = scorebookForm?.querySelector('[data-academic-score-history]');
   historyButton?.addEventListener('click', async () => {
     try {
-      const {openScoreCorrectionHistory} = await import('./academic-audit-log.js?v=browse-corrections');
+      const {openScoreCorrectionHistory} = await import('./academic-audit-log.js?v=published-reasons');
       const historyScope=staffWorkspaceReadScope();
       const {section,sessionId,termId}=academicManagementFilters;
       if (historyButton.isConnected) openScoreCorrectionHistory({
+        branch:document.getElementById('staffBranchSearch')?.value||selectedBranchId,
         period:[academicFind(academicRecordRows('term'),termId)?.Name,academicFind(academicRecordRows('session'),sessionId)?.Name].filter(Boolean).join(' · '),
         request: async (options) => {
           if(historyScope!==staffWorkspaceReadScope()) throw Error('Reopen history in the current workspace.');
