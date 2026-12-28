@@ -18653,7 +18653,7 @@ async function academicManagementRequest(action, payload = {}, requestOptions = 
   const retrySafe = normalizedAction === 'bootstrap'
     || normalizedAction.startsWith('get')
     || normalizedAction.startsWith('preview');
-  const correctionScope=retrySafe?null:staffWorkspaceReadScope();
+  const requestActor=currentUser;
   const response = await staffFetch('/api/staff-academics', {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'Content-Type': 'application/json' },
     dynamaxRetrySafe: retrySafe,
@@ -18678,7 +18678,8 @@ async function academicManagementRequest(action, payload = {}, requestOptions = 
     const individualTest = normalizedAction === 'changeacademicscoresheetstatus' && clean(payload.ComponentId);
     data = { ...paid, refreshAcademicManagement: !individualTest, ...(individualTest ? {partialAcademicManagement:true} : {}) };
   }
-  if(!data.ok && data.code==='PUPIL_REASONS_REQUIRED' && data.issues?.length && correctionScope===staffWorkspaceReadScope()){
+  if(!data.ok && data.code==='PUPIL_REASONS_REQUIRED' && data.issues?.length && requestActor===currentUser && branchId===clean(selectedBranchId||currentUser?.branchId)){
+    const correctionScope=staffWorkspaceReadScope();
     const {collectPupilReasons}=await import('./academic-audit-log.js?v=published-reasons');
     const reasons=await collectPupilReasons(data.issues,ref=>academicLabel(academicManagementData?.students,ref,ref),payload.CorrectionReasons,data.message);
     if(!reasons)throw new Error('Cancelled. No scores were saved.');
