@@ -21055,7 +21055,7 @@ function bindAcademicManagement() {
   const historyButton = scorebookForm?.querySelector('[data-academic-score-history]');
   historyButton?.addEventListener('click', async () => {
     try {
-      const {openScoreCorrectionHistory} = await import('./academic-audit-log.js?v=term-correction-search');
+      const {openScoreCorrectionHistory} = await import('./academic-audit-log.js?v=browse-corrections');
       const historyScope=staffWorkspaceReadScope();
       const {section,sessionId,termId}=academicManagementFilters;
       if (historyButton.isConnected) openScoreCorrectionHistory({

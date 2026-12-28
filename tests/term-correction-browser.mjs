@@ -12,7 +12,7 @@ try {
     window.calls=[];
     return openScoreCorrectionHistory({period:'First Term',pupilName:ref=>ref,request:async input=>{
       calls.push(input);
-      return {corrections:input.AllSubjects?['Math','Art'].slice(0,calls.length-1).map(subject=>({subject,studentRef:'S/1',assessment:'CA1',before:0,after:4})):[]};
+      return {corrections:input.AllSubjects?['Math','Art','English'].slice(0,calls.length-1).map(subject=>({subject,studentRef:subject==='English'?'S/10':'S/1',changedBy:subject==='English'?'Officer':'Teacher',assessment:'CA1',before:0,after:4})):[]};
     }});
   });
   assert.match(await page.innerText('[role=status]'),/No detailed/);
@@ -22,10 +22,16 @@ try {
   assert.match(await page.innerText('tbody'),/Math/);
   await page.click('button:text-is("Refresh history")');
   assert.match(await page.innerText('tbody'),/Art/);
-  assert.deepEqual(await page.evaluate(()=>calls.slice(1)),Array(2).fill({AllSubjects:true,StudentRef:'S/1'}));
+  assert.deepEqual(await page.evaluate(()=>calls.slice(1)),Array(2).fill({AllSubjects:true,BrowseCorrections:true}));
   await page.fill('input','');
   await page.press('input','Enter');
-  assert.equal(await page.innerText('tbody'),'');
-  assert.equal(await page.evaluate(()=>calls.length),3);
+  assert.equal(await page.locator('tbody tr').count(),3);
+  await page.fill('input','Officer');
+  assert.match(await page.innerText('tbody'),/English/);
+  assert.equal(await page.locator('tbody tr').count(),1);
+  await page.fill('input','S/1');
+  assert.equal(await page.locator('tbody tr').count(),2);
+  await page.fill('input','math');
+  assert.equal(await page.locator('tbody tr').count(),1);
   console.log('Correction history search and refresh passed');
 } finally {await browser.close();}

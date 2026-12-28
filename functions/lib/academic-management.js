@@ -11438,7 +11438,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
     }
     if(input.AllSubjects===true){
       const ref=clean(input.StudentRef);
-      if(!ref||ref.length>150) throw failure('Enter the full admission number.');
+      if((!ref&&input.BrowseCorrections!==true)||ref.length>150) throw failure('Choose all corrections or enter an admission number.');
       if(!sheet.TermId||!sheet.SessionId||sheet.TermId!==input.TermId||sheet.SessionId!==input.SessionId)
         throw failure('Select the session and term for this sheet and reopen history.');
       const base={BranchId:scope.branchId,SchoolSection:scope.section};
@@ -11454,7 +11454,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
       const readBatch=async batch=>{
         const events=await queryCollectionPages(env,db.audit,{readTime,
           filters:[{field:'RecordId',op:'in',value:batch.map(s=>s.__id||s.SheetId)}],
-          select:[...Object.keys(period),'RecordId','RecordType','Action','Actor','ActorUsername','Details','Timestamp','ScoreCorrections']});
+          select:[...Object.keys(period),'RecordId','RecordType','Action','Actor','ActorUsername','Details','Timestamp','ScoreCorrections','Changes']});
         return termCorrectionRows(period,batch,events,ref,names);
       };
       for(let i=0;i<sheets.length;i+=90){
@@ -11465,7 +11465,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
     }
     const events = await queryCollectionPages(env, ACADEMIC_MANAGEMENT_COLLECTIONS.audit, {
       filters:[{field:'RecordId', op:'==', value:id}],
-      select:['BranchId','SchoolSection','RecordType','Action','Actor','ActorUsername','ActorRole','Details','Timestamp','ScoreCorrections']
+      select:['BranchId','SchoolSection','RecordType','Action','Actor','ActorUsername','ActorRole','Details','Timestamp','ScoreCorrections','Changes']
     });
     const visible = scopedAcademicRows(events, scope).filter(row => row.BranchId === scope.branchId && row.RecordType === 'scoreSheet');
     return {ok:true, corrections:scoreCorrectionHistory(visible, sheet.AssessmentComponents)};

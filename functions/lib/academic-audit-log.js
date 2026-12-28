@@ -107,7 +107,8 @@ export function termCorrectionRows(scope,sheets,events,ref,names){
   for(const row of events){
     if(!matches(row)||row.RecordType!=='scoreSheet') continue;
     if(!groups.has(row.RecordId)) groups.set(row.RecordId,[]);
-    groups.get(row.RecordId).push({...row,ScoreCorrections:(row.ScoreCorrections||[]).filter(c=>clean(c.StudentRef).toLowerCase()===key)});
+    const selected=c=>clean(c.StudentRef).toLowerCase()===key;
+    groups.get(row.RecordId).push(key?{...row,ScoreCorrections:(row.ScoreCorrections||[]).filter(selected),Changes:(row.Changes||[]).filter(selected)}:row);
   }
   return sheets.filter(s=>matches(s)&&s.TermId===scope.TermId&&s.SessionId===scope.SessionId).flatMap(s=>
     scoreCorrectionHistory(groups.get(s.__id||s.SheetId)||[],s.AssessmentComponents)
@@ -125,6 +126,8 @@ export function scoreCorrectionHistory(events, components = []) {
     }
   }
   const history = [];
+  const detailed=new Map();
+  const batchKey=(event,ref,before,after)=>JSON.stringify([event.__createTime,identity(ref),String(before),String(after)]);
   for (const event of events) {
     for (const pupil of event.ScoreCorrections || []) {
       for (const cell of pupil.Cells || []) {
@@ -133,6 +136,10 @@ export function scoreCorrectionHistory(events, components = []) {
         const user = cell.ReactivatedByUsername || cell.ReactivatedBy || cell.AuthorisedBy;
         const match = reactivations.get(JSON.stringify([identity(user), cell.ReactivatedAt || cell.AuthorisedAt]));
         const selfAuthorised = cell.AuthorisedBy && identity(cell.AuthorisedBy) === identity(event.ActorUsername);
+        if(event.__createTime){
+          const key=batchKey(event,pupil.StudentRef,cell.Before?.RawScore??cell.Before?.State,cell.After?.RawScore??cell.After?.State);
+          detailed.set(key,(detailed.get(key)||0)+1);
+        }
         history.push({
           studentRef:pupil.StudentRef, assessment:[label,part].filter(Boolean).join(' · '),
           before:cell.Before?.RawScore ?? cell.Before?.State ?? 'Unrecorded',
@@ -147,6 +154,16 @@ export function scoreCorrectionHistory(events, components = []) {
           changedAt:cell.CorrectedAt || event.Timestamp, reason:cell.Reason || ''
         });
       }
+    }
+  }
+  for(const event of events){
+    if(!['ENTER_SCORE_CHANGES','IMPORT_SCORE_CHANGES','ROLLBACK_SCORE_CHANGES','SYNC_SCORE_CHANGES','MIGRATE_SCORE_CHANGES'].includes(event.Action)) continue;
+    for(const c of event.Changes||[]){
+      if(!c.StudentRef||!c.Field||c.Before==null||['','missing'].includes(identity(c.Before))||String(c.Before)===String(c.After)) continue;
+      const key=batchKey(event,c.StudentRef,c.Before,c.After);
+      if(detailed.get(key)){detailed.set(key,detailed.get(key)-1);continue;}
+      history.push({studentRef:c.StudentRef,assessment:c.Field,before:c.Before,after:c.After??'Missing',
+        changedBy:event.Actor||event.ActorUsername,changedAt:event.Timestamp,source:'Activity log · '+event.Action.split('_')[0].toLowerCase()});
     }
   }
   return history.sort((a,b) => String(b.changedAt).localeCompare(String(a.changedAt)));

@@ -76,7 +76,7 @@ export async function openScoreCorrectionHistory({request, pupilName,period=''})
   dialog.innerHTML = `<header><h2 id="score-history-title">Score correction history</h2><button type="button">Close</button></header>
     <form style="display:flex;align-items:end;flex-wrap:wrap;gap:10px">
       <label>Search within<select><option value="sheet">Current sheet</option><option value="term">All subjects · ${escape(period||'selected term')}</option></select></label>
-      <label style="flex:1;min-width:200px"><span>Find pupil, admission number or assessment</span><input type="search" maxlength="150"></label>
+      <label style="flex:1;min-width:200px">Find corrections (optional)<input type="search" maxlength="150" placeholder="Pupil, admission no., staff, subject, assessment or reason"></label>
       <button type="submit">Search</button><button type="button" data-refresh>Refresh history</button>
     </form>
     <p role="status">Loading recorded corrections…</p>
@@ -90,41 +90,52 @@ export async function openScoreCorrectionHistory({request, pupilName,period=''})
   const status = dialog.querySelector('[role=status]'), search = dialog.querySelector('input');
   const person = (name, at) => [escape(name || 'Unrecorded'), at && escape(time(at))].filter(Boolean).join('<br>');
   const form=dialog.querySelector('form'),scope=form.querySelector('select'),body=dialog.querySelector('tbody');
-  let rows=[],generation=0;
+  const more=document.createElement('button');
+  more.type='button';more.textContent='Show more corrections';more.hidden=true;
+  dialog.append(more);
+  let rows=[],generation=0,checked,limit=100,loaded=false;
+  more.onclick=()=>{limit+=100;render();};
   const all=()=>scope.value==='term';
   async function load(){
-    const ticket=++generation,ref=search.value.trim();
-    rows=[];body.replaceChildren();
-    if(all()&&!ref){status.textContent='Enter the full admission number and click Search.';search.focus();return;}
+    const ticket=++generation;
+    rows=[];body.replaceChildren();more.hidden=true;loaded=false;limit=100;
     status.textContent='Loading recorded corrections…';
     try{
-      const {corrections,sheetsChecked}=await request(all()?{AllSubjects:true,StudentRef:ref}:{});
+      const {corrections,sheetsChecked}=await request(all()?{AllSubjects:true,BrowseCorrections:true}:{});
       if(!dialog.open||ticket!==generation)return;
-      rows=corrections.map(c=>({...c,name:pupilName(c.studentRef)||c.studentRef}));
+      checked=sheetsChecked;loaded=true;
+      const names=new Map();
+      rows=corrections.map(c=>{
+        if(!names.has(c.studentRef)) names.set(c.studentRef,pupilName(c.studentRef)||c.studentRef);
+        return {...c,name:names.get(c.studentRef)};
+      });
       render();
-      if(all()&&Number.isInteger(sheetsChecked)) status.textContent+=' Sheets checked: '+sheetsChecked+'.';
     }catch(error){if(ticket===generation) status.textContent=error.message||'Could not load the correction history.';}
   }
     function render() {
       const query = search.value.trim().toLowerCase();
-      const matches = all()?rows:rows.filter(c => [c.name,c.studentRef,c.assessment].join(' ').toLowerCase().includes(query));
-      status.textContent = all()?(rows.length?rows.length+' recorded corrections across all subjects.':'No recorded corrections for this admission number in the selected term.'):!rows.length ? 'No detailed correction entries were recorded for this sheet.' :
-        `${matches.length} of ${rows.length} recorded corrections shown.`;
-      dialog.querySelector('tbody').innerHTML = matches.map(c => `<tr><td>${escape(c.name)}${c.name !== c.studentRef ? '<br>'+escape(c.studentRef) : ''}</td>
-        <td>${c.subject?'<strong>'+escape(c.subject)+'</strong><br>':''}${escape(c.assessment)}</td><td>${escape(c.before)}</td><td>${escape(c.after)}</td>
+      const exact=query&&rows.filter(c=>String(c.studentRef).toLowerCase()===query);
+      const matches=!query?rows:exact.length?exact:rows.filter(c=>[c.name,c.studentRef,c.subject,c.assessment,c.before,c.after,
+        c.reactivatedBy,c.authorisedBy,c.changedBy,c.reason,c.reactivationReason,c.changedAt,c.authorisedAt,c.reactivatedAt]
+        .some(v=>String(v??'').toLowerCase().includes(query)));
+      more.hidden=matches.length<=limit;
+      status.textContent=!rows.length?(all()?'No detailed corrections recorded for this term.':'No detailed correction entries were recorded for this sheet.'):
+        `Showing ${Math.min(limit,matches.length)} of ${matches.length} matches from ${rows.length} recorded corrections.`;
+      if(all()&&Number.isInteger(checked))status.textContent+=' Sheets checked: '+checked+'.';
+      body.innerHTML = matches.slice(0,limit).map(c => `<tr><td>${escape(c.name)}${c.name !== c.studentRef ? '<br>'+escape(c.studentRef) : ''}</td>
+        <td>${c.subject?'<strong>'+escape(c.subject)+'</strong><br>':''}${escape(c.assessment)}${c.source?'<br><small>'+escape(c.source)+'</small>':''}</td><td>${escape(c.before)}</td><td>${escape(c.after)}</td>
         <td>${person(c.reactivatedBy,c.reactivatedAt)}${c.reactivationReason ? '<br>'+escape(c.reactivationReason) : ''}</td>
         <td>${person(c.authorisedBy,c.authorisedAt)}</td><td>${person(c.changedBy,c.changedAt)}</td><td>${escape(c.reason || 'Unrecorded')}</td></tr>`).join('');
     }
   form.onsubmit=e=>{e.preventDefault();load();};
   form.querySelector('[data-refresh]').onclick=load;
   function reset(){
-    generation++;rows=[];body.replaceChildren();
-    status.textContent='Enter the full admission number and click Search.';
+    generation++;rows=[];body.replaceChildren();more.hidden=true;loaded=false;
+    status.textContent='Leave the search field blank and click Search to see all corrections for this term.';
   }
   scope.onchange=()=>{
-    form.querySelector('span').textContent=all()?'Full admission number':'Find pupil, admission number or assessment';
     if(all()) reset();else load();
   };
-  search.oninput=()=>{if(all()) reset();else if(rows.length)render();};
+  search.oninput=()=>{if(loaded){limit=100;render();}};
   await load();
 }
