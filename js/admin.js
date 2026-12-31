@@ -7288,12 +7288,27 @@ async function loadChurchMembership() {
   }
 }
 
+function chartMoney(value, currency = 'NGN') {
+  const code = String(currency || 'NGN').trim().toUpperCase();
+  const options = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+  try {
+    return new Intl.NumberFormat('en-NG', { ...options, style: 'currency', currency: code }).format(value);
+  } catch {
+    return code + ' ' + Number(value).toLocaleString('en-NG', options);
+  }
+}
+
 function verticalBars(title, rows, labelKey, valueKey, tone = 'blue') {
+  const financial = valueKey === 'Amount' || valueKey === 'PaidAmount';
   const maximum = Math.max(1, ...rows.map((row) => Number(row[valueKey] || 0)));
-  return `<section class="department-chart-card"><h3>${escapeHtml(title)}</h3><div class="vertical-bar-chart" role="img" aria-label="${escapeHtml(title)}">${
+  return `<section class="department-chart-card"><h3>${escapeHtml(title)}</h3><div class="vertical-bar-chart${financial ? ' currency-bars' : ''}" role="img" aria-label="${escapeHtml(title)}">${
     rows.length ? rows.map((row) => {
       const value = Number(row[valueKey] || 0);
       const height = Math.max(value ? 12 : 2, Math.round((value / maximum) * 100));
+      if (financial) {
+        const amount = chartMoney(value, row.Currency);
+        return `<div class="vertical-bar-item"><span class="vertical-bar-track"><i class="${tone}" style="height:${height}%"><strong>${escapeHtml(amount)}</strong></i></span><small>${escapeHtml(row[labelKey] || 'Unassigned')}</small></div>`;
+      }
       return `<div class="vertical-bar-item"><strong>${escapeHtml(value)}</strong><span class="vertical-bar-track"><i class="${tone}" style="height:${height}%"></i></span><small>${escapeHtml(row[labelKey] || 'Unassigned')}</small></div>`;
     }).join('') : '<p class="muted">No recordings yet.</p>'
   }</div></section>`;
@@ -11415,13 +11430,12 @@ function renderIncomeBars(rows = []) {
   if (!rows.some((row) => Math.abs(Number(row.value || 0)) > 0.005)) {
     return '<div class="income-empty-chart"><span aria-hidden="true">▥</span><p>No posted income was recorded for this period.</p></div>';
   }
-  return `<div class="income-bar-chart" style="--income-buckets:${rows.length}" role="img" aria-label="Income over time">${rows.map((row) => {
+  return `<div class="income-bar-chart currency-bars" style="--income-buckets:${rows.length}" role="img" aria-label="Income over time">${rows.map((row) => {
     const numeric = Number(row.value || 0);
     const hasIncome = Math.abs(numeric) > 0.005;
     const height = hasIncome ? Math.max(3, Math.round(Math.abs(numeric) / maximum * 100)) : 0;
     return `<div class="income-bar-item${hasIncome ? '' : ' is-zero'}" title="${escapeHtml(row.label)}: ${escapeHtml(money(row.value))}">
-      <strong${hasIncome ? '' : ' aria-hidden="true"'}>${hasIncome ? escapeHtml(compactMoney(row.value)) : ''}</strong>
-      <div>${hasIncome ? `<i style="height:${height}%"></i>` : ''}</div>
+      <div>${hasIncome ? `<i style="height:${height}%"><strong>${escapeHtml(chartMoney(numeric))}</strong></i>` : ''}</div>
       <small>${escapeHtml(row.label)}</small>
     </div>`;
   }).join('')}</div>`;

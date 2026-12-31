@@ -215,7 +215,7 @@ test('staff portal exposes the responsive income analytics workspace', async () 
   assert.match(adminJs, /Income by source/);
   assert.match(adminJs, /Settlement route/);
   assert.match(adminJs, /--income-buckets/);
-  assert.match(adminJs, /hasIncome \? escapeHtml\(compactMoney\(row\.value\)\) : ''/);
+  assert.match(adminJs, /hasIncome \? .*escapeHtml\(chartMoney\(numeric\)\)/);
   assert.match(adminJs, /exportIncomeAnalyticsCsv/);
   assert.match(adminJs, /There is no posted income in the current month yet/);
   assert.match(css, /\.income-bar-chart/);

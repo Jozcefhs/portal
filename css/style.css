@@ -1229,7 +1229,7 @@ html:not([data-theme="dark"]) .compact-edit-action{background:#fff4d6!important;
 .income-card-heading h3{margin:2px 0 0}.income-card-heading>span{color:#71859b;font-size:11px;text-align:right}
 .income-bar-chart{display:grid;grid-template-columns:repeat(var(--income-buckets),minmax(76px,1fr));align-items:stretch;gap:4px;height:270px;overflow-x:auto;scrollbar-width:thin;padding:8px 2px 2px}
 .income-bar-item{display:grid;grid-template-rows:28px 1fr 34px;min-width:0;gap:5px;text-align:center}
-.income-bar-item>strong{align-self:end;overflow:hidden;color:#52667c;font-size:9px;text-overflow:ellipsis;white-space:nowrap}
+
 .income-bar-item>div{justify-self:center;width:32px;max-width:100%;display:flex;align-items:flex-end;justify-content:center;overflow:hidden;border-radius:9px 9px 3px 3px;background:#eef3f7}
 .income-bar-item i{display:block;width:100%;min-height:3px;border-radius:7px 7px 2px 2px;background:linear-gradient(180deg,#42d7ba,#0b9b79);box-shadow:0 3px 8px rgba(11,155,121,.22)}
 .income-bar-item small{overflow:hidden;color:#52667c;font-size:10px;line-height:1.2;text-overflow:ellipsis}
@@ -1259,7 +1259,7 @@ html[data-theme="dark"] .income-period-switch button{border-color:#3b536c;backgr
 html[data-theme="dark"] .income-period-switch button.active{border-color:#22c39c;background:#087c65;color:#fff}
 html[data-theme="dark"] .income-filter-grid label,
 html[data-theme="dark"] .income-card-heading>span,
-html[data-theme="dark"] .income-bar-item>strong,
+html[data-theme="dark"] .income-bar-item strong,
 html[data-theme="dark"] .income-bar-item small,
 html[data-theme="dark"] .income-empty-chart{color:#a8b8cb}
 html[data-theme="dark"] .income-filter-grid input,
@@ -1895,17 +1895,55 @@ html[data-theme="dark"] .vertical-bar-track {
   margin: 1rem 0;
 }
 
+.currency-bars:is(.vertical-bar-chart,.income-bar-chart) {
+  height: 310px;
+  padding: 121px 46px 2px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.currency-bars.income-bar-chart { grid-template-columns: repeat(var(--income-buckets),minmax(96px,1fr)); }
+.currency-bars :is(.vertical-bar-item,.income-bar-item) {
+  grid-template-rows: minmax(0,1fr) 32px;
+  min-width: 96px;
+}
+.currency-bars .vertical-bar-track,.currency-bars .income-bar-item>div {
+  width: 32px;
+  justify-self: center;
+  overflow: visible;
+}
+.currency-bars i { position: relative; }
+.currency-bars .vertical-bar-track i { width: 100%; }
+.currency-bars i strong {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform-origin: left bottom;
+  transform: rotate(-48deg);
+  font: 600 11px/1.2 system-ui,sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: #31516a;
+}
+@media print {
+  .currency-bars:is(.vertical-bar-chart,.income-bar-chart) {
+    display: flex;
+    flex-wrap: wrap;
+    height: auto;
+    padding-top: 0;
+    overflow: visible;
+  }
+  .currency-bars :is(.vertical-bar-item,.income-bar-item) {
+    flex: 1 0 96px;
+    padding-top: 121px;
+    height: 300px;
+    break-inside: avoid;
+  }
+}
+
 .giving-source-chart .vertical-bar-item {
   min-width: max-content;
   flex-basis: 104px;
 }
-
-.giving-source-chart .vertical-bar-track {
-  justify-self: center;
-  width: 32px;
-}
-
-.giving-source-chart .vertical-bar-track i { width: 100%; }
 
 .giving-source-chart .department-chart-card {
   min-height: 285px;

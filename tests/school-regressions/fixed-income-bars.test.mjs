@@ -9,9 +9,9 @@ import {execFileSync} from 'node:child_process';
 test('Income Analytics keeps a single bar centred and the same width as multiple bars',()=>{
  const read=file=>readFileSync(new URL('../../'+file,import.meta.url),'utf8');
  const admin=read('js/admin.js');
+ const formatter=admin.match(/function chartMoney\([\s\S]*?\n}/)[0];
  const render=admin.match(/function renderIncomeBars\([\s\S]*?\n}/)[0];
- const compact=admin.match(/function compactMoney\([\s\S]*?\n}/)[0];
- const chart=Function('escapeHtml','money',compact+'\n'+render+';return renderIncomeBars')(String,String);
+ const chart=Function('escapeHtml','money',formatter+'\n'+render+';return renderIncomeBars')(String,String);
  const dir=mkdtempSync(join(tmpdir(),'income-bars-'));
  const html=join(dir,'test.html');
  const cases=[320,768,1550].flatMap(width=>[1,5,31].map(count=>
@@ -20,6 +20,12 @@ test('Income Analytics keeps a single bar centred and the same width as multiple
  const charts=[...document.querySelectorAll('.income-bar-chart')];
  const pass=charts.length===9&&charts.every(chart=>{
    const bars=[...chart.querySelectorAll('i')];
+   const labels=bars.map(b=>b.querySelector('strong'));
+   if(labels[0].textContent!=='₦12,068,700.00'||labels.some((l,i)=>{
+     const rect=l.getBoundingClientRect();
+     return rect.top<chart.getBoundingClientRect().top-1||rect.bottom>bars[i].getBoundingClientRect().top||
+       getComputedStyle(l).transform==='none'||(i&&rect.left<labels[i-1].getBoundingClientRect().right);
+   }))return false;
    const box=chart.getBoundingClientRect(),first=bars[0].getBoundingClientRect();
    return [...chart.querySelectorAll('small,strong')].every(label=>label.scrollWidth<=label.clientWidth)&&bars.every(b=>b.offsetWidth===32&&b.offsetHeight>0)&&
     (bars.length===1?Math.abs(first.x+16-box.x-box.width/2)<1:first.height>bars[1].offsetHeight)
