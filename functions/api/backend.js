@@ -10786,6 +10786,18 @@ export function buildAccountingReport(chart, journals, expenses, budgets, filter
   };
 }
 
+// Read the frozen allocation, including any rounding assigned by a bank settlement.
+// Never infer a rate or convert an unsettled receipt while building a report.
+function collectionConversion(row) {
+  const Currency = normalizeCurrencyCode(row.Currency || row.TransactionCurrency, 'NGN');
+  if (Currency === 'NGN') return { Currency };
+  const amount = row.BaseAmount ?? row.baseAmount;
+  const saved = amount == null || !String(amount).trim() ? null
+    : convertedDonationBaseAmount({ ...row, TransactionCurrency: Currency }, 'NGN');
+  return saved === null ? { Currency }
+    : { Currency, ExchangeRate: Number(row.ExchangeRate ?? row.exchangeRate), NairaEquivalent: saved };
+}
+
 export function buildGatewayCollectionsReport(
   formSales = [],
   gatewayCharges = [],
@@ -10795,6 +10807,7 @@ export function buildGatewayCollectionsReport(
 ) {
   const charges = gatewayCharges.filter((row) => accountingRowMatches(row, filter)).map((row) => ({
     Date: clean(row.Date || row.CreatedAt).slice(0, 10),
+    ...collectionConversion(row),
     Reference: clean(row.Reference || row.ChargeId || row.__id),
     Source: clean(row.Source) || 'Paystack',
     Description: clean(row.Description),
@@ -10818,7 +10831,7 @@ export function buildGatewayCollectionsReport(
       GrossCollection: amounts.GrossAmount,
       PaystackCharge: amounts.GatewayFee,
       NetRevenue: amounts.RecognizedAmount,
-      Currency: clean(row.Currency) || 'NGN'
+      ...collectionConversion(row)
     };
   });
   const chargeByReference = new Map(
@@ -10841,6 +10854,7 @@ export function buildGatewayCollectionsReport(
       PaystackCharge: asMoneyNumber(row.PaystackCharge),
       NetRevenue: asMoneyNumber(row.NetRevenue),
       Currency: clean(row.Currency) || 'NGN',
+      ...(row.ExchangeRate != null ? { ExchangeRate: row.ExchangeRate, NairaEquivalent: row.NairaEquivalent } : {}),
       Source: clean(row.Source)
     });
   };
@@ -10869,7 +10883,7 @@ export function buildGatewayCollectionsReport(
         GrossCollection: gross,
         PaystackCharge: fee,
         NetRevenue: net,
-        Currency: payment.Currency,
+        ...collectionConversion(payment),
         Source: 'Fee Payment'
       });
     });
@@ -10896,7 +10910,7 @@ export function buildGatewayCollectionsReport(
         GrossCollection: gross,
         PaystackCharge: fee,
         NetRevenue: net,
-        Currency: donation.Currency,
+        ...collectionConversion(donation),
         Source: 'Church Donation'
       });
     });
@@ -10910,6 +10924,7 @@ export function buildGatewayCollectionsReport(
     PaystackCharge: charge.PaystackCharge,
     NetRevenue: charge.NetSettlement,
     Currency: charge.Currency || 'NGN',
+    ExchangeRate: charge.ExchangeRate, NairaEquivalent: charge.NairaEquivalent,
     Source: charge.Source
   }, charge.Reference || charge.Description));
   const onlineTransactions = [...transactionByReference.values()]

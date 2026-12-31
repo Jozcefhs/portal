@@ -18,7 +18,7 @@ ${modules}
 const result=document.querySelector('output');
 try {
  const root=document.querySelector('#fixture'),writes=[];
- const data={ok:true,branchId:'east',role:'Accounts Officer',reports:{dashboard:{NetRevenue:2255},trialBalance:[{AccountCode:'4140',Type:'Revenue',Debit:0,Credit:12237700,Balance:-12237700}],incomeStatement:{revenue:[],expenses:[]},balanceSheet:{assets:[]}},gatewayReport:{summary:{},onlineTransactions:[{Currency:'USD',NetRevenue:1234.5,GrossCollection:1250,PaystackCharge:15.5}]},chart:[{Code:'1020',Name:'Bank'},{Code:'4090',Name:'Income'}],journals:[],assets:[],banks:[],bankStatementItems:[],closeChecklist:[],supplierBills:[],audit:Array.from({length:48},(_,i)=>({Action:'Journal '+i}))};
+ const data={ok:true,branchId:'east',role:'Accounts Officer',reports:{dashboard:{NetRevenue:2255},trialBalance:[{AccountCode:'4140',Type:'Revenue',Debit:0,Credit:12237700,Balance:-12237700}],incomeStatement:{revenue:[],expenses:[]},balanceSheet:{assets:[]}},gatewayReport:{summary:{},onlineTransactions:[{Currency:'USD',NetRevenue:1234.5,GrossCollection:1250,PaystackCharge:15.5,ExchangeRate:1360,NairaEquivalent:1700000},{Currency:'USD',GrossCollection:400},{Currency:'NGN',GrossCollection:500}]},chart:[{Code:'1020',Name:'Bank'},{Code:'4090',Name:'Income'}],journals:[],assets:[],banks:[],bankStatementItems:[],closeChecklist:[],supplierBills:[],audit:Array.from({length:48},(_,i)=>({Action:'Journal '+i}))};
  const cache=window.DynamaxWorkspaceCache.create({context:()=>({scope:'main|superadmin'})});
  let reads=0;
  const notices=[];
@@ -59,6 +59,17 @@ try {
  window.open=()=>({document:preview});
  find('[data-print]').click();window.open=open;
  check(preview.querySelector('tbody tr').lastElementChild.textContent===net,'formatted print preview');
+ const toggle=find('[data-conversion]');
+ check(toggle&&!find('thead').textContent.includes('Exchange Rate'),'optional conversion');
+ toggle.click();
+ const receipts=find('tbody').rows;
+ check(receipts[0].cells[6].textContent==='1,360.00'&&receipts[0].cells[7].textContent==='1700000','saved rate and equivalent');
+ check(receipts[1].cells[7].textContent==='Pending'&&receipts[2].cells[7].textContent==='—','pending and domestic');
+ window.open=()=>({document:preview});
+ find('[data-print]').click();window.open=open;
+ check(preview.body.textContent.includes('Naira Equivalent')&&preview.body.textContent.includes('Pending'),'conversion preview');
+ toggle.click();
+ check(!find('thead').textContent.includes('Exchange Rate')&&reads===2&&!writes.length,'hide without write');
  for(const k of Object.keys(titles)){
    select(k);
    check(find('h3')?.textContent===titles[k],k);

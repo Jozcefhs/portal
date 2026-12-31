@@ -57,7 +57,7 @@ export function mountLedger(root,{staffFetch,escapeHtml:e,money,moneyInCurrency=
  <label>Report from<input type="date" name="DateFrom"></label><label>Through<input type="date" name="DateTo"></label>
  <button>Refresh ledger</button></form><p role="status"></p><div class="ledger-content"></div><dialog></dialog>`;
  const form=find('form'),status=find('[role=status]'),content=find('.ledger-content'),dialog=find('dialog');
- let data,key='dashboard',busy=false;
+ let data,key='dashboard',busy=false,showConversion=false;
  async function request(payload,token){
    if(!active())throw Error('Working context changed. Reopen Finance.');
    const response=await staffFetch('/api/staff-ledger',{method:'POST',cache:'no-store',
@@ -94,13 +94,33 @@ export function mountLedger(root,{staffFetch,escapeHtml:e,money,moneyInCurrency=
   if(data.branchId==='all'&&rows.some(row=>row.BranchId))fields.unshift('BranchId');
   content.insertAdjacentHTML('beforeend',`<div class="ledger-bar"><label>Search ${titles[key]}<input type="search"></label><button data-prev>Previous</button><span aria-live="polite"></span><button data-next>Next</button><button data-export>Export CSV</button><button data-print>Print preview</button></div>
   <div class="ledger-grid" role="region" aria-label="Accounting records" tabindex="0"><table><thead><tr><th>Record</th>${fields.map(f=>`<th>${human(f)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>`);
+  const conversionFields=['ExchangeRate','NairaEquivalent'];
+  const toggleConversion=key==='online'&&rows.some(row=>row.Currency&&row.Currency!=='NGN');
+  if(toggleConversion){
+   find('[data-print]').insertAdjacentHTML('afterend','<button type="button" data-conversion></button>');
+   find('.ledger-grid').insertAdjacentHTML('beforebegin','<p data-conversion-note hidden>Rate in NGN per foreign unit. Naira equivalent is the saved gross amount before bank charges. Pending means no completed conversion is recorded.</p>');
+   find('[data-conversion]').onclick=()=>{showConversion=!showConversion;paint();};
+  }
   let page=0,matches=rows;
   const prev=find('[data-prev]'),next=find('[data-next]');
   const display=(row,field)=>{
+   if(key==='online'&&conversionFields.includes(field)){
+    if(!row.Currency||row.Currency==='NGN')return '—';
+    if(row.ExchangeRate==null||row.NairaEquivalent==null)return 'Pending';
+    return field==='NairaEquivalent'?money(row.NairaEquivalent):Number(row.ExchangeRate).toLocaleString('en-NG',{minimumFractionDigits:2,maximumFractionDigits:12});
+   }
    const value=key==='online'&&field==='NetSettlement' ? row.NetSettlement??row.NetRevenue : row[field];
    return ledgerDisplay(key,field,value,row.Currency ? n=>moneyInCurrency(n,row.Currency) : money);
   };
   function paint(){
+   if(toggleConversion){
+    const toggle=find('[data-conversion]');
+    toggle.textContent=(showConversion?'Hide':'Show')+' exchange rate and naira equivalent';
+    toggle.setAttribute('aria-expanded',String(showConversion));
+    find('[data-conversion-note]').hidden=!showConversion;
+    fields.splice(fields.indexOf('NetSettlement')+1,2,...(showConversion?conversionFields:[]));
+    find('thead tr').innerHTML='<th>Record</th>'+fields.map(f=>'<th>'+human(f)+'</th>').join('');
+   }
    const start=page*30,visible=matches.slice(start,start+30);
    prev.disabled=!page;next.disabled=start+30>=matches.length;
    find('[aria-live]').textContent=matches.length?`${start+1}–${start+visible.length} of ${matches.length}`:'No matching records';
@@ -109,7 +129,7 @@ export function mountLedger(root,{staffFetch,escapeHtml:e,money,moneyInCurrency=
    content.querySelectorAll('[data-row]').forEach(btn=>btn.onclick=()=>{
     const r=visible[btn.dataset.row];
     const editable=allowed(key)&&actions[key]&&!['supplierPayments'].includes(key)&&!(key==='journals'&&(r.Status!=='Draft'||!r.__updateTime))&&!(key==='adjustments'&&r.Status==='Posted')&&key!=='bankStatementItems';
-    dialog.innerHTML=`<h3>${titles[key]}</h3><dl>${safeFields(r).map(([k,v])=>`<dt>${e(human(k))}</dt><dd>${e(String(display(r,k)))}</dd>`).join('')}</dl>
+    dialog.innerHTML=`<h3>${titles[key]}</h3><dl>${safeFields(r).filter(([k])=>key!=='online'||showConversion||!conversionFields.includes(k)).map(([k,v])=>`<dt>${e(human(k))}</dt><dd>${e(String(display(r,k)))}</dd>`).join('')}</dl>
     ${(r.Lines||[]).map(l=>`<p>${e(l.AccountCode)} · ${e(l.Description)} · Debit ${e(money(l.Debit))} · Credit ${e(money(l.Credit))}</p>`).join('')}
     ${editable?'<button data-edit>Edit</button>':''} <button data-close>Close</button>`;
     find('[data-close]').onclick=()=>dialog.close();
@@ -132,7 +152,7 @@ export function mountLedger(root,{staffFetch,escapeHtml:e,money,moneyInCurrency=
   };
   find('[data-export]').onclick=()=>{
    const cell=v=>'"'+String(v??'').replace(/^([\s]*[=+@-])/,"'$1").replaceAll('"','""')+'"';
-   const csv=[fields,...matches.map(r=>fields.map(k=>r[k]))].map(row=>row.map(cell).join(',')).join('\r\n');
+   const csv=[fields,...matches.map(r=>fields.map(k=>key==='online'&&k==='NetSettlement'?r[k]??r.NetRevenue:r[k]))].map(row=>row.map(cell).join(',')).join('\r\n');
    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download=key+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   };
   paint();
