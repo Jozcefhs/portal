@@ -34,6 +34,7 @@ const ROUTE_MODULES = Object.freeze([
   ['/api/finance-workflow', 'Bills & requisitions'],
   ['/api/income-analytics', 'Income analytics'],
   ['/api/accounting', 'Finance & accounting'],
+  ['/api/staff-ledger', 'Finance & accounting'],
   ['/api/staff-direct-transfers', 'Finance & accounting'],
   ['/api/staff-payment-corrections', 'Finance & accounting'],
   ['/api/staff-manual-payments', 'Finance & accounting'],

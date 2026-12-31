@@ -8683,7 +8683,7 @@ function accountingAuditWrite(action, entityType, entityId, body, details = '', 
     UserName: clean(body.RecordedBy || body.UpdatedBy || body.UserName || body.userName),
     BranchId: accountingWriteBranch(body),
     Details: clean(details),
-    SourcePlatform: 'Desktop'
+    SourcePlatform: body[Symbol.for('staff-ledger')] ? 'Web' : 'Desktop'
   } };
 }
 
@@ -8836,7 +8836,7 @@ async function syncRevenueToAccounting(env, body) {
         run.CompletedAt || run.StartedAt);
       const id = `REVENUE-SYNC-${run.RunId}-${phase}`;
       return {...write, documentId:id, exists:false, data:{...write.data, AuditId:id,
-        Subject:'Revenue synchronization', Outcome:phase === 'Completed' ? 'Success' : 'In progress', SourcePlatform:'Desktop'}};
+        Subject:'Revenue synchronization', Outcome:phase === 'Completed' ? 'Success' : 'In progress', SourcePlatform:write.data.SourcePlatform}};
     },
     prepare: async () => {
       await seedAccountingChart(env);
@@ -10132,6 +10132,7 @@ async function saveAccountingSupplierBill(env, body) {
   const billNo = clean(body.BillNo || body.billNo) || ledgerDocumentId('BILL');
   const existing = await getDocumentByIdOrField(env, 'accountingSupplierBills', billNo, 'BillNo') || {};
   const branchId = accountingWriteBranch(body, existing);
+  if (body[Symbol.for('staff-ledger')] && (!body.approvedBillVersion || existing.__updateTime !== body.approvedBillVersion)) throw financeFailure('The bill changed. Refresh before posting.',409);
   const amount = financeMoney(body.Amount ?? body.amount, 'Bill amount', { min: 0.01 });
   const status = clean(body.Status || body.status || 'Draft');
   if (!['draft', 'submitted', 'approved', 'posted', 'rejected'].includes(lower(status))) throw financeFailure('Choose a valid supplier bill status.');
@@ -10937,7 +10938,41 @@ export function buildGatewayCollectionsReport(
   };
 }
 
-async function getAccountingOverview(env, body = {}) {
+// The staff route supplies a validated command and session-derived actor only.
+export async function runLedgerOperation(env, operation, body) {
+  body={...body,[Symbol.for('staff-ledger')]:true};
+  if (operation === 'saveAccountingSupplierBill') {
+    const bill = await getDocumentByIdOrField(env, 'accountingSupplierBills', body.BillNo, 'BillNo');
+    if (!bill || lower(bill.Status) !== 'approved' || lower(bill.AccountsReviewStatus) !== 'reviewed')
+      throw financeFailure('Select an approved bill reviewed by Accounts.',409);
+    accountingWriteBranch(body,bill);
+    for (const key of 'VendorId VendorName InvoiceReference Date DueDate Description Amount AccountCode Department CostCentre AcademicSession Term AttachmentUrl Notes'.split(' ')) body[key]=bill[key];
+    body.Status='Posted';
+    body.approvedBillVersion=bill.__updateTime;
+  }
+  if (operation === 'saveAccountingReconciliation') {
+    const bank=await getDocumentByIdOrField(env,'accountingBanks',body.BankId,'BankId');
+    if (!bank) throw financeFailure('Select a bank account.');
+    accountingWriteBranch(body,bank);
+    body.AccountCode=bank.AccountCode;
+  }
+  if (operation !== 'getAccountingOverview') return routeAction(env, operation, body);
+  const data = await getAccountingOverview(env, body, true);
+  if (!data.chart.length) data.chart=accountingChartForEdition(DEFAULT_CHART_OF_ACCOUNTS.map(([Code,Name,Type,Group,NormalBalance])=>
+    ({Code,Name,Type,Group,NormalBalance,Active:'YES',System:'YES'})),accountingEditionForRequest(env,body));
+  data.journals = data.journals.map(journal => ({...journal, Lines:accountingLines(journal.Lines)}));
+  // Do not copy evidence, personal attachments or payment metadata into the general registers.
+  for (const key of ['expenses','supplierBills','supplierPayments','imprests','audit','journals']) {
+    data[key]=data[key].map(row=>Object.fromEntries(Object.entries(row).filter(([field,value])=>
+      (field==='Lines' || typeof value!=='object') && !/attachment|signature|^stamp|password|proof|token|secret|base64/i.test(field))));
+  }
+  data.gatewayReport = {summary:data.gatewayReport.summary, onlineTransactions:data.gatewayReport.onlineTransactions.map(row=>
+    Object.fromEntries(Object.entries(row).filter(([field,value])=>typeof value!=='object'&&!/attachment|signature|password|proof|token|secret|base64/i.test(field))))};
+  const keys = 'ok branchId chart journals expenses budgets banks reconciliations periods audit vendors supplierBills supplierPayments imprests assets adjustments approvalLimits closeChecklist bankStatementItems gatewayReport reports'.split(' ');
+  return Object.fromEntries(keys.map(key => [key, data[key]]));
+}
+
+async function getAccountingOverview(env, body = {}, webLedger = false) {
   requireAccountingRole(body, ['Super Admin', 'Accounts Officer', 'Management', ...DEPARTMENT_ACCOUNTING_ROLES]);
   const edition = accountingEditionForRequest(env, body);
   const branchId = accountingRequestBranch(body);
@@ -10969,20 +11004,22 @@ async function getAccountingOverview(env, body = {}) {
   const pagedFinance = body.FinancePagination === 'paged';
   const pagedJournals = pagedFinance || body.JournalPagination === 'paged';
   // Leave a small clock-skew margin so Firestore never sees a future readTime.
-  const reportReadTime = pagedJournals ? new Date(Date.now() - 2000).toISOString() : '';
+  const reportReadTime = pagedJournals ? new Date(Date.now() - 2000).toISOString() : webLedger ? nowIso() : '';
   const snapshotQuery = reportReadTime ? { query: `readTime=${encodeURIComponent(reportReadTime)}` } : undefined;
   const branchSettings = new Set(['chartOfAccounts', 'accountingPeriods', 'accountingApprovalLimits', 'accountingCloseChecklist']);
   const sharedCollections = new Set([
     PAYROLL_TAX_COLLECTIONS.profiles, PAYROLL_TAX_COLLECTIONS.components, PAYROLL_TAX_COLLECTIONS.bands,
     PAYROLL_TAX_COLLECTIONS.reliefs, PAYROLL_TAX_COLLECTIONS.mappings]);
-  const listSnapshot = (collection) => branchSettings.has(collection)
+  const listSnapshot = (collection) => webLedger && (sharedCollections.has(collection) || /^payroll/i.test(collection))
+    ? Promise.resolve([])
+    : branchSettings.has(collection)
     ? accountingSettingRows(env, collection, branchId, snapshotQuery)
     : sharedCollections.has(collection)
     ? listCollection(env, collection, snapshotQuery)
     : loadBranchFinanceRows(env, collection, branchId, { readTime: reportReadTime });
   const reportSnapshot = collection => loadBranchFinanceRows(env, collection, branchId, { report: true, readTime: reportReadTime });
   const optionalSnapshot = (collection) => listSnapshot(collection).catch((error) => {
-    if (pagedFinance) throw error; // Never silently omit a financial source in a complete snapshot.
+    if (pagedFinance || webLedger) throw error; // Never silently omit a financial source in a complete snapshot.
     return [];
   });
   const [chart, journals, expenses, budgets, banks, reconciliations, periods, audit, vendors, supplierBills, supplierPayments, imprests, assets, adjustments, approvalLimits, closeChecklist, bankStatementItems, invoices, payments, formSales, gatewayCharges, payrollProfiles, payrollRuns, payrollItems, payrollPayments, payrollAudit, payrollTaxProfiles, payrollTaxOverrides, payrollSalaryComponents, payrollTaxBands, payrollTaxReliefs, payrollLedgerMappings, donations] = await Promise.all([
@@ -11017,7 +11054,7 @@ async function getAccountingOverview(env, body = {}) {
   const scopedPayments = branchRows(payments);
   const scopedFormSales = branchRows(formSales);
   const scopedGatewayCharges = branchRows(gatewayCharges);
-  const scopedPayrollProfiles = (await withStaffEmployment(env, branchRows(payrollProfiles)))
+  const scopedPayrollProfiles = webLedger ? [] : (await withStaffEmployment(env, branchRows(payrollProfiles)))
     .map(row => employmentPayrollProfile(row, row));
   const scopedPayrollRuns = branchRows(payrollRuns);
   const scopedPayrollItems = branchRows(payrollItems);

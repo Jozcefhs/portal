@@ -1,3 +1,4 @@
+import { checkDesktopBranches } from "../functions/lib/branch-retirements.js";
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -59,6 +60,7 @@ async function fixture({ edition = 'school', role = 'Super Admin', branch = 'ann
   let verified = 0;
   const backend = await load('functions/api/backend.js', {
     ...db.io, ...school, ...conduct, ...clinic,
+    checkDesktopBranches:(env,action,body)=>checkDesktopBranches(env,action,body,db.io.getDocument),
     staffAccessFor: async () => access,
     resolveAuthoritativeDesktopActorForEnv: async () => { verified++; return actor; },
     verifyDesktopSecret: () => ({ type: 'legacy-secret' }),

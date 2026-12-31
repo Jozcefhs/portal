@@ -1,3 +1,4 @@
+import { inactiveBranchIds } from "../functions/lib/branch-retirements.js";
 import * as branchAccess from '../functions/lib/staff-branch-access.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -50,6 +51,7 @@ function fixture(edition = 'school') {
   const common = { ...branchAccess,
     TextEncoder, TextDecoder, Request, Response, Headers, URL, crypto, btoa, atob, console,
     ...roles, ...organization, ...branches, ...database,
+    inactiveBranchIds:(env,ids)=>inactiveBranchIds(env,ids,database.getDocument),
     EXTERNAL_AUDITOR_ROLE: 'External Auditor',
     externalAuditAccessExpired: () => false, requisitionEditGrant: () => false,
     accountingCodeAllowedForEdition: () => true,

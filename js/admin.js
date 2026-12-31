@@ -24271,9 +24271,26 @@ function renderFinanceWorkflow() {
     ${imprestReportDialog}
   `;
   const financeLists = [...panelEl.querySelectorAll(':scope > .workflow-list-section')];
+  const ledgerTabs = [];
+  if (['Super Admin','Accounts Officer','Management'].includes(currentUser?.assignedRole||currentUser?.role)) {
+    const ledger = document.createElement('section');
+    const scope = financeWorkflowScope();
+    ledgerTabs.push({key:'accounting',label:'Finance & Accounting',icon:'▤',nodes:[ledger]});
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      import('./staff-ledger.js').then(({mountLedger}) => {
+        if (ledger.isConnected) mountLedger(ledger,{staffFetch,escapeHtml,money,newIdempotencyKey,
+          active:()=>ledger.isConnected && scope===financeWorkflowScope() && activeSection==='financeRequests'});
+      }).catch(()=>{ ledger.textContent='Unable to open accounting. Refresh this workspace.'; });
+    });
+    ledger.textContent='Loading accounting…';
+    observer.observe(ledger);
+  }
   mountWorkspaceTabs('financeRequests', [
     { key: 'overview', label: 'Overview', icon: '\u25A6', nodes: [[...panelEl.querySelectorAll(':scope > p.status')], panelEl.querySelector(':scope > .workflow-kpis'), panelEl.querySelector(':scope > .workflow-ledger-heading')] },
     ...salesCashOfficeTab(),
+    ...ledgerTabs,
     { key: 'requisitions', label: 'Requisitions', icon: '\u{1F4CB}', count: requisitions.length, nodes: financeLists[0] },
     { key: 'bills', label: 'Supplier bills', icon: '\u{1F9FE}', count: bills.length, nodes: financeLists[1] },
     { key: 'imprest', label: 'Imprest & petty cash', icon: '\u{1F4B5}', count: imprests.length, nodes: [[panelEl.querySelector(':scope > .imprest-kpis')], financeLists[2]] }

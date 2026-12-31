@@ -361,7 +361,7 @@ test('scheduler invokes the correct announcement family and queue in all three e
   for (const name of [
     'processFeeReminderSchedule', 'processDueSchoolFeeCredits', 'retryFailedPushDeliveries',
     'processScheduledSchoolAnnouncements', 'processSchoolAnnouncementPushQueue', 'processScheduledChurchAnnouncements',
-    'processAttendancePresenceNotifications', 'processLibraryDueReminders', 'processAcademicCbtPaperRetention'
+    'processStaffPostings', 'processAttendancePresenceNotifications', 'processLibraryDueReminders', 'processAcademicCbtPaperRetention'
   ]) globalThis.__faithOrganizationSchedulerMocks[name] = async (_env, options) => {
     calls.push({ name, options }); return { processed: 1, sent: 1 };
   };

@@ -251,7 +251,7 @@ test('academic tutorial retry requires a new click before opening and never bloc
 
   let profileApplied = false, preloaded = false;
   const settings = vm.createContext({
-    settingsScopeField: { value: 'organisation' }, settingsBranchField: { value: '' }, activeSettingsEdition: 'school',
+    settingsProfileRequestSequence:0, academicPolicyRequestSequence:0, settingsScopeField: { value: 'organisation' }, settingsBranchField: { value: '' }, activeSettingsEdition: 'school',
     fetch: async () => ({ ok: true, json: async () => ({ ok: true, profile: { SchoolName: 'Example' } }) }),
     applyProfile: () => { profileApplied = true; }, loadAcademicPolicy: async () => {},
     preloadAcademicPolicyTutorial: () => { preloaded = true; return new Promise(() => {}); }, setStatus: () => {}

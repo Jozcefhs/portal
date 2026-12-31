@@ -167,5 +167,5 @@ test('complete financial query keeps the same snapshot while paging and fails ra
   assert.equal(calls[1].startAfterName, 'documents/1');
   assert.equal(calls[1].startAfterFieldValue, '2026-09-01');
   await assert.rejects(() => query({}, 'accountingJournals', { ...options, maxRows: 4 }), error => error.status === 413);
-  assert.match(source, /JSON\.stringify\(\{ structuredQuery, \.\.\.\(options\.readTime \? \{ readTime: options\.readTime \}/);
+  assert.match(source, /JSON\.stringify\(\{ structuredQuery, \.\.\.\(options\.transaction \? \{transaction:options\.transaction\}\s*: options\.readTime \? \{ readTime: options\.readTime \}/);
 });

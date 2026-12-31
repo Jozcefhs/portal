@@ -34,7 +34,7 @@ test('register loading completes all pages before exposing marks and propagates 
   const fn=extract(client,'academicManagementRequest');
   const calls=[],sig=new AbortController().signal;
   let fail=false;
-  const ctx={clean,selectedBranchId:'garden',academicManagementData:null,academicManagementView:'presence',
+  const ctx={clean,currentUser:{username:'register-tester'},selectedBranchId:'garden',academicManagementData:null,academicManagementView:'presence',
     staffWorkspaceReadScope:()=>'garden-user',staffSessionAbortController:{signal:sig},DOMException,
     mergeAcademicScorebookSnapshot:data=>data,
     staffFetch:async(url,options)=>{
