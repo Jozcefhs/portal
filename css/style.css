@@ -1895,6 +1895,18 @@ html[data-theme="dark"] .vertical-bar-track {
   margin: 1rem 0;
 }
 
+.giving-source-chart .vertical-bar-item {
+  min-width: max-content;
+  flex-basis: 104px;
+}
+
+.giving-source-chart .vertical-bar-track {
+  justify-self: center;
+  width: 32px;
+}
+
+.giving-source-chart .vertical-bar-track i { width: 100%; }
+
 .giving-source-chart .department-chart-card {
   min-height: 285px;
 }
