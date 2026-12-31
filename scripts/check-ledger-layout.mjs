@@ -18,7 +18,7 @@ ${modules}
 const result=document.querySelector('output');
 try {
  const root=document.querySelector('#fixture'),writes=[];
- const data={ok:true,branchId:'east',role:'Accounts Officer',reports:{dashboard:{NetRevenue:2255},trialBalance:[],incomeStatement:{revenue:[],expenses:[]},balanceSheet:{assets:[]}},gatewayReport:{summary:{},onlineTransactions:[]},chart:[{Code:'1020',Name:'Bank'},{Code:'4090',Name:'Income'}],journals:[],assets:[],banks:[],bankStatementItems:[],closeChecklist:[],supplierBills:[],audit:Array.from({length:48},(_,i)=>({Action:'Journal '+i}))};
+ const data={ok:true,branchId:'east',role:'Accounts Officer',reports:{dashboard:{NetRevenue:2255},trialBalance:[{AccountCode:'4140',Type:'Revenue',Debit:0,Credit:12237700,Balance:-12237700}],incomeStatement:{revenue:[],expenses:[]},balanceSheet:{assets:[]}},gatewayReport:{summary:{},onlineTransactions:[]},chart:[{Code:'1020',Name:'Bank'},{Code:'4090',Name:'Income'}],journals:[],assets:[],banks:[],bankStatementItems:[],closeChecklist:[],supplierBills:[],audit:Array.from({length:48},(_,i)=>({Action:'Journal '+i}))};
  const cache=window.DynamaxWorkspaceCache.create({context:()=>({scope:'main|superadmin'})});
  let reads=0;
  const notices=[];
@@ -44,6 +44,11 @@ try {
  const version=cache.version();
  const view=find('select');
  const select=k=>{view.value=k;view.onchange();};
+ select('trialBalance');
+ check(find('tbody tr').lastElementChild.textContent==='12237700','credit balance display');
+ find('[data-row]').click();
+ check(find('dialog').textContent.includes('12237700')&&!find('dialog').textContent.includes('-12237700'),'detail');
+ find('[data-close]').click();
  for(const k of Object.keys(titles)){
    select(k);
    check(find('h3')?.textContent===titles[k],k);

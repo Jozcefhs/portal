@@ -24281,7 +24281,7 @@ function renderFinanceWorkflow() {
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
-      import('./staff-ledger.js').then(({mountLedger}) => {
+      import('./staff-ledger.js?v=704').then(({mountLedger}) => {
         if (ledger.isConnected) mountLedger(ledger,{staffFetch,escapeHtml,money,newIdempotencyKey,
           active:()=>ledger.isConnected && !ledgerSignal.aborted && scope===staffWorkspaceReadScope() && activeSection==='financeRequests'});
       }).catch(()=>{ ledger.textContent='Unable to open accounting. Refresh this workspace.'; });
