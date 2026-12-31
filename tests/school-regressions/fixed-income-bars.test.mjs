@@ -10,11 +10,12 @@ test('Income Analytics keeps a single bar centred and the same width as multiple
  const read=file=>readFileSync(new URL('../../'+file,import.meta.url),'utf8');
  const admin=read('js/admin.js');
  const render=admin.match(/function renderIncomeBars\([\s\S]*?\n}/)[0];
- const chart=Function('escapeHtml','money','compactMoney',render+';return renderIncomeBars')(String,String,String);
+ const compact=admin.match(/function compactMoney\([\s\S]*?\n}/)[0];
+ const chart=Function('escapeHtml','money',compact+'\n'+render+';return renderIncomeBars')(String,String);
  const dir=mkdtempSync(join(tmpdir(),'income-bars-'));
  const html=join(dir,'test.html');
  const cases=[320,768,1550].flatMap(width=>[1,5,31].map(count=>
-  `<div class="income-chart-card" style="width:${width}px">${chart(Array.from({length:count},(_,i)=>({label:'Sep '+(i+1),value:12000/(i+1)})))}</div>`));
+  `<div class="income-chart-card" style="width:${width}px">${chart(Array.from({length:count},(_,i)=>({label:'Sep '+(i+1),value:12068700/(i+1)})))}</div>`));
  writeFileSync(html,`<style>${read('css/style.css')}</style>${cases.join('')}<output></output><script>
  const charts=[...document.querySelectorAll('.income-bar-chart')];
  const pass=charts.length===9&&charts.every(chart=>{
