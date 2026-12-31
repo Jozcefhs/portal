@@ -16,6 +16,7 @@
     let body = {};
     try { body = typeof init.body === 'string' ? JSON.parse(init.body) : {}; } catch (_) { return false; }
     const action = String(body.action || body.Action || body.mode || url.searchParams.get('action') || '').toLowerCase().replace(/[^a-z]/g, '');
+    if (url.pathname === '/api/staff-ledger' && action === 'overview') return false;
     if (url.pathname === '/api/staff-storekeeping' && storekeepingReads.has(action)) return false;
     if (url.pathname === '/api/staff-sales-counter' && action === 'catalogue') return false;
     if (readActions.has(action) || /^(?:get|list|search|lookup|preview|validate|check|download|export|poll|verify|prepare)/.test(action)) return false;

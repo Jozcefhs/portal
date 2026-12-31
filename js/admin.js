@@ -24274,14 +24274,16 @@ function renderFinanceWorkflow() {
   const ledgerTabs = [];
   if (['Super Admin','Accounts Officer','Management'].includes(currentUser?.assignedRole||currentUser?.role)) {
     const ledger = document.createElement('section');
-    const scope = financeWorkflowScope();
+    // A ledger write invalidates cached reports, but does not change the signed-in identity.
+    const scope = staffWorkspaceReadScope();
+    const ledgerSignal = staffSessionAbortController.signal;
     ledgerTabs.push({key:'accounting',label:'Finance & Accounting',icon:'▤',nodes:[ledger]});
     const observer = new IntersectionObserver(entries => {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
       import('./staff-ledger.js').then(({mountLedger}) => {
         if (ledger.isConnected) mountLedger(ledger,{staffFetch,escapeHtml,money,newIdempotencyKey,
-          active:()=>ledger.isConnected && scope===financeWorkflowScope() && activeSection==='financeRequests'});
+          active:()=>ledger.isConnected && !ledgerSignal.aborted && scope===staffWorkspaceReadScope() && activeSection==='financeRequests'});
       }).catch(()=>{ ledger.textContent='Unable to open accounting. Refresh this workspace.'; });
     });
     ledger.textContent='Loading accounting…';
