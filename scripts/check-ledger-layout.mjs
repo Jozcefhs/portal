@@ -18,14 +18,14 @@ ${modules}
 const result=document.querySelector('output');
 try {
  const root=document.querySelector('#fixture'),writes=[];
- const data={ok:true,branchId:'east',role:'Accounts Officer',reports:{dashboard:{NetRevenue:2255},trialBalance:[{AccountCode:'4140',Type:'Revenue',Debit:0,Credit:12237700,Balance:-12237700}],incomeStatement:{revenue:[],expenses:[]},balanceSheet:{assets:[]}},gatewayReport:{summary:{},onlineTransactions:[]},chart:[{Code:'1020',Name:'Bank'},{Code:'4090',Name:'Income'}],journals:[],assets:[],banks:[],bankStatementItems:[],closeChecklist:[],supplierBills:[],audit:Array.from({length:48},(_,i)=>({Action:'Journal '+i}))};
+ const data={ok:true,branchId:'east',role:'Accounts Officer',reports:{dashboard:{NetRevenue:2255},trialBalance:[{AccountCode:'4140',Type:'Revenue',Debit:0,Credit:12237700,Balance:-12237700}],incomeStatement:{revenue:[],expenses:[]},balanceSheet:{assets:[]}},gatewayReport:{summary:{},onlineTransactions:[{Currency:'USD',NetRevenue:1234.5,GrossCollection:1250,PaystackCharge:15.5}]},chart:[{Code:'1020',Name:'Bank'},{Code:'4090',Name:'Income'}],journals:[],assets:[],banks:[],bankStatementItems:[],closeChecklist:[],supplierBills:[],audit:Array.from({length:48},(_,i)=>({Action:'Journal '+i}))};
  const cache=window.DynamaxWorkspaceCache.create({context:()=>({scope:'main|superadmin'})});
  let reads=0;
  const notices=[];
  const ledger=root,staffSessionAbortController=new AbortController(),staffWorkspaceReadScope=()=> 'main|superadmin';
  const activeSection='financeRequests',financeWorkflowScope=()=>cache.version();
  ${read('js/admin.js').split("const ledger = document.createElement('section');")[1].split('ledgerTabs.push')[0]}
- mountLedger(root,{active:${read('js/admin.js').split('mountLedger(ledger,{')[1].split('active:')[1].split('});')[0]},newIdempotencyKey:()=>crypto.randomUUID(),escapeHtml:s=>String(s??''),money:String,staffFetch:async(_,opts)=>{
+ mountLedger(root,{active:${read('js/admin.js').split('mountLedger(ledger,{')[1].split('active:')[1].split('});')[0]},newIdempotencyKey:()=>crypto.randomUUID(),escapeHtml:s=>String(s??''),money:String,moneyInCurrency:(v,c)=>new Intl.NumberFormat('en-NG',{style:'currency',currency:c}).format(v),staffFetch:async(_,opts)=>{
    const url=new URL('https://example.test/api/staff-ledger');
    if(window.DynamaxStaffActionFeedback.isMutation(url,opts))notices.push(opts);
    return cache.fetch(url,opts,async()=>{
@@ -49,6 +49,16 @@ try {
  find('[data-row]').click();
  check(find('dialog').textContent.includes('12237700')&&!find('dialog').textContent.includes('-12237700'),'detail');
  find('[data-close]').click();
+ select('online');
+ const net=find('tbody tr').lastElementChild.textContent;
+ check(net.includes('1,234.50')&&net.includes('$'),'online currency '+net);
+ find('[data-row]').click();
+ check(find('dialog').textContent.includes(net),'formatted details');
+ find('[data-close]').click();
+ const open=window.open,preview=document.implementation.createHTMLDocument();
+ window.open=()=>({document:preview});
+ find('[data-print]').click();window.open=open;
+ check(preview.querySelector('tbody tr').lastElementChild.textContent===net,'formatted print preview');
  for(const k of Object.keys(titles)){
    select(k);
    check(find('h3')?.textContent===titles[k],k);

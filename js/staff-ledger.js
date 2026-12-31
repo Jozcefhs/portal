@@ -27,10 +27,17 @@ const columns={
 };
 const writeKeys={supplierBills:['postBill'],dashboard:['sync'],journals:['journals','opening','reverse'],assets:['assets','depreciation'],bankStatementItems:['bankStatementItems','match']};
 const safeFields=row=>Object.entries(row).filter(([k,v])=>!k.startsWith('_')&&v!=null&&typeof v!=='object'&&!/password|secret|proof|token|attachment|signature|base64/i.test(k));
-// Match the desktop account grid. Keep raw signed balances for calculations and CSV.
+// Explicit monetary fields only. Numeric identifiers, durations and rates stay untouched.
+const monetaryFields=new Set(`Debit Credit Balance TotalDebit TotalCredit Amount PaidAmount AmountRequested AmountApproved
+ AmountIssued ExpenseTotal ReturnedAmount OutstandingAmount Actual Variance OpeningBalance StatementBalance BookBalance
+ OutstandingDeposits UnpresentedPayments ChargesAndAdjustments AdjustedBookBalance AdjustedStatementBalance Difference
+ Cost ResidualValue AccumulatedDepreciation MonthlyDepreciation NetBookValue MaxAmount GrossCollection PaystackCharge
+ NetSettlement NetRevenue GrossAmount NetAmount OriginalAmount BalanceAmount BaseAmount RecognizedAmount`.split(/\s+/));
+// Only the desktop trial balance grid uses unsigned magnitudes. Preserve signed source rows for CSV.
+
 export function ledgerDisplay(view,field,value,money){
- if(view!=='trialBalance'||!['Debit','Credit','Balance'].includes(field)||value==null||value===''||!Number.isFinite(Number(value)))return value;
- return money(field==='Balance'?Math.abs(Number(value)):value);
+ if(!monetaryFields.has(field)||!['number','string'].includes(typeof value)||!String(value).trim()||!Number.isFinite(Number(value)))return value;
+ return money(view==='trialBalance'&&field==='Balance'?Math.abs(Number(value)):value);
 }
 export function register(data,key){
  const report=data.reports;
@@ -43,7 +50,7 @@ export function register(data,key){
  default:return data[key]||report[key]||[];
  }
 }
-export function mountLedger(root,{staffFetch,escapeHtml:e,money,newIdempotencyKey,active}){
+export function mountLedger(root,{staffFetch,escapeHtml:e,money,moneyInCurrency=money,newIdempotencyKey,active}){
  root.classList.add('staff-ledger');
  const find=s=>root.querySelector(s);
  root.innerHTML=`<form class="ledger-bar"><label>Accounting view<select name="view">${Object.entries(titles).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label>
@@ -89,17 +96,20 @@ export function mountLedger(root,{staffFetch,escapeHtml:e,money,newIdempotencyKe
   <div class="ledger-grid" role="region" aria-label="Accounting records" tabindex="0"><table><thead><tr><th>Record</th>${fields.map(f=>`<th>${human(f)}</th>`).join('')}</tr></thead><tbody></tbody></table></div>`);
   let page=0,matches=rows;
   const prev=find('[data-prev]'),next=find('[data-next]');
-  const display=(field,value)=>ledgerDisplay(key,field,value,money);
+  const display=(row,field)=>{
+   const value=key==='online'&&field==='NetSettlement' ? row.NetSettlement??row.NetRevenue : row[field];
+   return ledgerDisplay(key,field,value,row.Currency ? n=>moneyInCurrency(n,row.Currency) : money);
+  };
   function paint(){
    const start=page*30,visible=matches.slice(start,start+30);
    prev.disabled=!page;next.disabled=start+30>=matches.length;
    find('[aria-live]').textContent=matches.length?`${start+1}–${start+visible.length} of ${matches.length}`:'No matching records';
-   find('tbody').innerHTML=visible.map((r,i)=>`<tr><td><button data-row="${i}">View</button></td>${fields.map(k=>`<td>${e(String(display(k,r[k])??'—'))}</td>`).join('')}</tr>`).join('');
+   find('tbody').innerHTML=visible.map((r,i)=>`<tr><td><button data-row="${i}">View</button></td>${fields.map(k=>`<td>${e(String(display(r,k)??'—'))}</td>`).join('')}</tr>`).join('');
    find('.ledger-grid').scrollTop=0;
    content.querySelectorAll('[data-row]').forEach(btn=>btn.onclick=()=>{
     const r=visible[btn.dataset.row];
     const editable=allowed(key)&&actions[key]&&!['supplierPayments'].includes(key)&&!(key==='journals'&&(r.Status!=='Draft'||!r.__updateTime))&&!(key==='adjustments'&&r.Status==='Posted')&&key!=='bankStatementItems';
-    dialog.innerHTML=`<h3>${titles[key]}</h3><dl>${safeFields(r).map(([k,v])=>`<dt>${e(human(k))}</dt><dd>${e(String(display(k,v)))}</dd>`).join('')}</dl>
+    dialog.innerHTML=`<h3>${titles[key]}</h3><dl>${safeFields(r).map(([k,v])=>`<dt>${e(human(k))}</dt><dd>${e(String(display(r,k)))}</dd>`).join('')}</dl>
     ${(r.Lines||[]).map(l=>`<p>${e(l.AccountCode)} · ${e(l.Description)} · Debit ${e(money(l.Debit))} · Credit ${e(money(l.Credit))}</p>`).join('')}
     ${editable?'<button data-edit>Edit</button>':''} <button data-close>Close</button>`;
     find('[data-close]').onclick=()=>dialog.close();
@@ -107,7 +117,7 @@ export function mountLedger(root,{staffFetch,escapeHtml:e,money,newIdempotencyKe
     dialog.showModal();
    });
   }
-  find('[type=search]').oninput=event=>{const q=event.target.value.trim().toLowerCase();matches=rows.filter(r=>safeFields(r).some(([,v])=>String(v).toLowerCase().includes(q)));page=0;paint();};
+  find('[type=search]').oninput=event=>{const q=event.target.value.trim().toLowerCase();matches=rows.filter(r=>safeFields(r).some(([k,v])=>String(v).toLowerCase().includes(q)||(monetaryFields.has(k)&&String(display(r,k)).toLowerCase().includes(q))));page=0;paint();};
   prev.onclick=()=>{page--;paint();};next.onclick=()=>{page++;paint();};
   find('[data-print]').onclick=()=>{
    const preview=window.open('','_blank');
@@ -117,7 +127,7 @@ export function mountLedger(root,{staffFetch,escapeHtml:e,money,newIdempotencyKe
    doc.title=titles[key];
    doc.body.innerHTML=`<style>body{font:13px system-ui;color:#123654}table{width:100%;border-collapse:collapse}th,td{padding:5px;border:1px solid #bbcdda;text-align:left;overflow-wrap:anywhere}tr{break-inside:avoid}@page{size:landscape;margin:12mm}@media print{button{display:none}}</style>
     <button>Print / Save PDF</button><h1>${titles[key]}</h1><p>${e(data.branchId)} · ${matches.length} records · ${e(content.querySelector('p').textContent)}</p>
-    <table><thead><tr>${fields.map(f=>'<th>'+human(f)+'</th>').join('')}</tr></thead><tbody>${matches.map(r=>'<tr>'+fields.map(f=>'<td>'+e(String(display(f,r[f])??''))+'</td>').join('')+'</tr>').join('')}</tbody></table>`;
+    <table><thead><tr>${fields.map(f=>'<th>'+human(f)+'</th>').join('')}</tr></thead><tbody>${matches.map(r=>'<tr>'+fields.map(f=>'<td>'+e(String(display(r,f)??''))+'</td>').join('')+'</tr>').join('')}</tbody></table>`;
    doc.querySelector('button').onclick=()=>preview.print();
   };
   find('[data-export]').onclick=()=>{

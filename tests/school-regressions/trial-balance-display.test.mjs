@@ -12,6 +12,6 @@ test('Main Branch trial balance shows desktop magnitudes without changing signed
    assert.equal(ledgerDisplay('trialBalance',field,row[field],format),format(field==='Balance'?Math.abs(Balance):input[field]));
   }
   assert.equal(row.Balance,Balance);
-  assert.equal(ledgerDisplay('income','Balance',Balance,format),Balance);
+  assert.equal(ledgerDisplay('income','Balance',Balance,format),format(Balance));
  }
 });
