@@ -31,7 +31,7 @@ test('Offering Batches overview keeps a single bar centred and the same width as
    const box=chart.getBoundingClientRect(),first=bars[0].getBoundingClientRect();
    return bars.every(b=>b.offsetWidth===32&&b.offsetHeight>0)&&
     (bars.length===1?Math.abs(first.x+16-box.x-box.width/2)<1:first.height>bars[1].offsetHeight)
-    &&(bars.length!==16||chart.scrollWidth>chart.clientWidth);
+    &&(bars.length!==16||(chart.scrollWidth>chart.clientWidth)===(chart.clientWidth<1368));
  });
  document.querySelector('output').textContent=pass?'PASS':'FAIL';
  </script>`);

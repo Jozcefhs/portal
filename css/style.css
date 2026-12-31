@@ -1897,14 +1897,19 @@ html[data-theme="dark"] .vertical-bar-track {
 
 .currency-bars:is(.vertical-bar-chart,.income-bar-chart) {
   height: 310px;
+  display: flex;
+  justify-content: safe center;
+  gap: 4px;
   padding: 121px 46px 2px;
   overflow-x: auto;
   scrollbar-width: thin;
 }
-.currency-bars.income-bar-chart { grid-template-columns: repeat(var(--income-buckets),minmax(96px,1fr)); }
+.currency-bars small { font-size: 11px; overflow-wrap: anywhere; white-space: normal; }
 .currency-bars :is(.vertical-bar-item,.income-bar-item) {
-  grid-template-rows: minmax(0,1fr) 32px;
-  min-width: 96px;
+  grid-template-columns: minmax(0,1fr);
+  grid-template-rows: minmax(0,1fr) 40px;
+  flex: 0 0 76px;
+  min-width: 0;
 }
 .currency-bars .vertical-bar-track,.currency-bars .income-bar-item>div {
   width: 32px;
@@ -1915,7 +1920,7 @@ html[data-theme="dark"] .vertical-bar-track {
 .currency-bars .vertical-bar-track i { width: 100%; }
 .currency-bars i strong {
   position: absolute;
-  left: 50%;
+  left: 20%;
   bottom: calc(100% + 6px);
   transform-origin: left bottom;
   transform: rotate(-48deg);
@@ -1933,17 +1938,13 @@ html[data-theme="dark"] .vertical-bar-track {
     overflow: visible;
   }
   .currency-bars :is(.vertical-bar-item,.income-bar-item) {
-    flex: 1 0 96px;
     padding-top: 121px;
     height: 300px;
     break-inside: avoid;
   }
 }
 
-.giving-source-chart .vertical-bar-item {
-  min-width: max-content;
-  flex-basis: 104px;
-}
+.giving-source-chart .vertical-bar-item small { text-wrap: balance; }
 
 .giving-source-chart .department-chart-card {
   min-height: 285px;
