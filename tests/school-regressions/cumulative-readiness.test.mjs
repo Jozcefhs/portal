@@ -40,3 +40,34 @@ test('check component corrections even if totals match, ignore mid-term and pres
   reports[0].Status='Withdrawn';
   assert.deepEqual(check().ready,['P2']);
 });
+
+test('open readiness, cancel partial calculation, then confirm only the unaffected pupil', async()=>{
+  const {readFileSync}=await import('node:fs');
+  const source=readFileSync(new URL('../../js/admin.js',import.meta.url),'utf8');
+  const body=source.slice(source.indexOf('  async function previewCumulative(arm)'),source.indexOf("  panelEl.querySelectorAll('[data-academic-cumulative-status]"));
+  const calls=[], buttons=[], cells=[];
+  let accept=false;
+  const box={insertAdjacentHTML(){},querySelector:()=>({insertRow:()=>({insertCell:()=>{
+    const cell={append:b=>buttons.push(b)};cells.push(cell);return cell;
+  }})})};
+  const control={isConnected:true,addEventListener(name,cb){this[name]=cb;}};
+  const form={...control,elements:{ArmId:{value:'A'}},querySelector:key=>key==='[data-cumulative-check]'?box:control};
+  const arm={ClassId:'C',ArmId:'A'};
+  const {scores,check}=fixture();
+  scores[0].Percentage=85;
+  const env={cumulativeCalculator:form,selectedBranchId:'main',academicManagementFilters:{sessionId:'2027',section:'primary',termId:'Third'},
+    academicManagementData:{arms:[arm],permissions:{canReviewScores:true}},academicFind:()=>arm,academicLabel:(_,id)=>id,
+    document:{createElement:()=>({...control}),getElementById:()=>({})},runButtonAction:(_,label,cb)=>cb(),
+    window:{DynamaxDialogs:{confirm:async()=>accept}},renderAcademicManagement(){},
+    academicManagementRequest:async(action,payload)=>{calls.push({action,payload});return {readiness:check()};}};
+  Function(...Object.keys(env),body)(...Object.values(env));
+  await control.click();
+  assert.deepEqual(cells.slice(3,6).map(c=>c.textContent),[65,85,'Recalculation required']);
+  assert.deepEqual(buttons.map(b=>b.textContent),['View correction history','Open term results']);
+  await form.submit({preventDefault(){}});
+  assert.ok(calls.every(c=>c.action==='previewCumulativeReadiness'));
+  accept=true;
+  await form.submit({preventDefault(){}});
+  assert.equal(calls.at(-1).action,'calculateAcademicCumulativeResults');
+  assert.deepEqual(calls.at(-1).payload.ReadyRefs,['P2']);
+});

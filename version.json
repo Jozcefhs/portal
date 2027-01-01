@@ -3,6 +3,6 @@
   "channel": "stable",
   "release_status": "published",
   "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.93.exe",
-  "sha256": "3c353da10fd2c5d3499c9de364fe29c483bbba1c7773234f089ff850e5a72ab0",
-  "notes": "Check cumulative results against corrected term scores and calculate ready pupils separately. Remove funds and giving types while retaining transactions and audit history."
+  "sha256": "3221080e96868396a1ab65117b0da42e6a2bdc7689153f859110a10fe04aa1da",
+  "notes": "Check cumulative results against corrected term scores and calculate ready pupils separately. Remove funds and giving types while retaining transactions and audit history. Keeps CBT exam search visible on smaller screens."
 }
