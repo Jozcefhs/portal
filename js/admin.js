@@ -23214,7 +23214,7 @@ function renderSection(active) {
     );
     const payments = (accounts.payments || []).filter(matchesAccount);
     const invoices = (accounts.invoices || []).filter(matchesAccount);
-    panelEl.innerHTML = `<div class="workflow-intro"><div><p class="eyebrow">${learner.Singular} finance</p><h2>Accounts</h2><p class="muted">Payments, invoices and wallet cards from the shared accounting records.</p></div></div>` + recordsDeskHandoffBanner(handoff, reference) + renderAccountWalletSetupWorkspace() + table('Payments', payments, [
+    panelEl.innerHTML = `<div class="workflow-intro account-tools"><div><p class="eyebrow">${learner.Singular} finance</p><h2>Accounts</h2><p class="muted">Payments, invoices and wallet cards from the shared accounting records.</p></div></div>` + recordsDeskHandoffBanner(handoff, reference) + renderAccountWalletSetupWorkspace() + table('Payments', payments, [
       { label: 'Date', value: (row) => pick(row, ['PaidAt', 'Date']) },
       { label: 'Account', value: (row) => pick(row, ['AccountRef', 'AdmissionNo']) },
       { label: 'Fee', value: (row) => pick(row, ['FeeName', 'FeeCode']) },
