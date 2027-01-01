@@ -10975,19 +10975,24 @@ function renderHumanResources(data) {
     { key: 'exit', label: 'Exit', icon: '\u21AA', count: activeExits, nodes: capabilities.canManageExit || exits.length ? exitPanel : [] }
   ]);
   renderModuleSummary('humanResources', data);
+  const hrShortcuts = document.createElement('div');
+  hrShortcuts.className = 'hr-shortcuts';
+  if (capabilities.canViewDepartures || capabilities.canManagePostings || capabilities.canManageSalaryStructure) {
+    panelEl.querySelector('.workflow-intro > div').append(hrShortcuts);
+  }
 
   if (capabilities.canViewDepartures) {
     const departuresButton = document.createElement('button');
     departuresButton.type = 'button';
     departuresButton.textContent = 'Office departures';
     departuresButton.onclick = openOfficeDepartures;
-    panelEl.querySelector('.workflow-intro > div').append(departuresButton);
+    hrShortcuts.append(departuresButton);
   }
   if (capabilities.canManagePostings) {
     const postingButton = document.createElement('button');
     postingButton.type = 'button';
     postingButton.textContent = 'Staff transfers & posting history';
-    panelEl.querySelector('.workflow-intro > div').append(postingButton);
+    hrShortcuts.append(postingButton);
     postingButton.onclick = async () => {
       const signal = staffSessionAbortController.signal;
       try {
@@ -10999,7 +11004,7 @@ function renderHumanResources(data) {
     };
   }
   const onGradeChanged = bindHrWorkspaceSearch(panelEl, directory);
-  if (capabilities.canManageSalaryStructure) panelEl.querySelector('.workflow-intro > div').append(payGradeToolsPanel);
+  if (capabilities.canManageSalaryStructure) hrShortcuts.append(payGradeToolsPanel);
   if (hasEmploymentTools) window.DynamaxHrEmployment?.mount(employmentToolsPanel, {
     directory, capabilities, request: humanResourcesRequest, personPicker: hrPersonPicker,
     payGradeRoot: payGradeToolsPanel, workingBranch: selectedBranchId, branches: availableBranches, onGradeChanged,

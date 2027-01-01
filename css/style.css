@@ -4405,7 +4405,7 @@ html[data-theme="dark"] .external-audit-finding{background:#0d1a29}
 
 /* Shortcuts and report tools only. Keep form and decision controls distinct. */
 @media screen {
-  #adminPanel :is(.academic-toolbar-actions,.workflow-intro > .workflow-primary-actions,
+  #adminPanel :is(.hr-shortcuts,.academic-toolbar-actions,.workflow-intro > .workflow-primary-actions,
       .workflow-intro > .compact-row-actions,.ledger-buttons,.audit-report-actions,
       .procurement-toolbar .procurement-actions) {
     display:flex; flex-wrap:wrap; align-items:center; gap:0 14px; min-width:0;
@@ -4416,6 +4416,7 @@ html[data-theme="dark"] .external-audit-finding{background:#0d1a29}
   #adminPanel :is(.workflow-intro:has(> button[id^="refresh"]),.account-tools) > div:first-child { flex:1 1 320px; min-width:0; }
   .history-date-range .workflow-intro > #genericChurchGivingQr,
   #adminPanel :is(
+    .hr-shortcuts > button,.hr-shortcuts > div > .hr-pay-grade-launcher,
     .academic-toolbar-actions > :is(a.btn,button), #refreshAcademicManagement,
     button:is([data-academic-open-classroom],[data-academic-timetable-open-version],[data-student-attendance-preview],[data-view-conduct]),
     .account-tools > button,#configureRequisitionApprovals,
