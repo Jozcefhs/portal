@@ -93,7 +93,7 @@ export function collectPupilReasons(refs,pupilName,previous=[],message=''){
   });
 }
 
-export async function openScoreCorrectionHistory({request, pupilName,period='',branch=''}) {
+export async function openScoreCorrectionHistory({request, pupilName,period='',branch='',initialSearch=''}) {
   const dialog = document.createElement('dialog');
   dialog.className = 'score-layout-review';
   dialog.setAttribute('aria-labelledby','score-history-title');
@@ -113,6 +113,7 @@ export async function openScoreCorrectionHistory({request, pupilName,period='',b
   document.body.append(dialog);
   dialog.showModal();
   const status = dialog.querySelector('[role=status]'), search = dialog.querySelector('input');
+  search.value=initialSearch;
   const person = (name, at) => [escape(name || 'Unrecorded'), at && escape(time(at))].filter(Boolean).join('<br>');
   const form=dialog.querySelector('form'),scope=form.querySelector('select'),body=dialog.querySelector('tbody');
   const more=document.createElement('button');

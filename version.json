@@ -1,8 +1,8 @@
 {
-  "version": "3.1.92",
+  "version": "3.1.93",
   "channel": "stable",
   "release_status": "published",
-  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.92.exe",
-  "sha256": "24cb570ec4ca0b535cb7b9e75b914f4c73c3500b9991e7abfcdf9f7229cd7011",
-  "notes": "Student CBT Home displays the pupil name. Includes examination search on the school portal, branch finance settings and the signed Student CBT 0.4.0 Android app."
+  "installer_url": "https://github.com/Jozcefhs/portal/releases/download/desktop-stable/Dynamax_Setup_v3.1.93.exe",
+  "sha256": "3c353da10fd2c5d3499c9de364fe29c483bbba1c7773234f089ff850e5a72ab0",
+  "notes": "Check cumulative results against corrected term scores and calculate ready pupils separately. Remove funds and giving types while retaining transactions and audit history."
 }

@@ -111,7 +111,7 @@ import {
   academicTranscriptTransition,
   buildAcademicProbationResit,
   buildAcademicTranscriptDraft,
-  calculateAcademicCumulativeDrafts,
+  cumulativeReadiness, calculateAcademicCumulativeDrafts,
   evaluateAcademicPromotionDecision
 } from './academic-session-outcomes.js';
 
@@ -8364,6 +8364,20 @@ function academicCumulativeResultId(scope, sessionId, classId, armId, studentRef
   return academicId('cumulative-result', scope.branchId, scope.section, sessionId, classId, armId, studentRef);
 }
 
+async function checkCumulativeSources(env,scope,members,policy,existing = []) {
+  const refs = uniqueIds(members.map(row=>row.StudentRef));
+  const reports = [], readTime = nowIso();
+  for (let i=0; i<refs.length; i+=10) {
+    const rows = await queryCollectionPages(env, ACADEMIC_MANAGEMENT_COLLECTIONS.termResults, {
+      filters:[{field:'BranchId',op:'==',value:scope.branchId},{field:'SessionId',op:'==',value:members[0].SessionId},
+        {field:'StudentRef',op:'in',value:refs.slice(i,i+10)}],pageSize:500,maxRows:50000,readTime});
+    reports.push(...scopedAcademicRows(rows,scope).filter(row=>lower(row.ResultType)!=='mid-term'));
+  }
+  const subjects = reports.flatMap(row=>row.Subjects || []).filter(row=>row.SheetId);
+  const scores = subjects.length ? await loadAcademicCalculationScores(env,scope,subjects) : [];
+  return {reports,readiness:cumulativeReadiness(members,reports,scores,policy.Cumulative,existing)};
+}
+
 export async function calculateAcademicCumulativeResults(env, user = {}, input = {}) {
   const context = await academicTermResultContext(env, user, input, 'canCalculateCumulativeResults');
   const { scope, state, session, term, schoolClass, arm, policy, policyRevisionIds, policyFingerprint } = context;
@@ -8371,16 +8385,20 @@ export async function calculateAcademicCumulativeResults(env, user = {}, input =
   if (cumulativeIssues.length) {
     throw failure(`Complete the cumulative-result policy before calculating: ${cumulativeIssues[0].message}`, 409, 'ACADEMIC_CUMULATIVE_POLICY_INCOMPLETE');
   }
-  const memberships = state.studentMemberships.filter((row) => statusActive(row)
+  let memberships = state.studentMemberships.filter((row) => statusActive(row)
     && row.SessionId === session.SessionId && row.TermId === term.TermId
     && row.ClassId === schoolClass.ClassId && row.ArmId === arm.ArmId);
   if (memberships.length > 200) throw failure('Calculate at most 200 cumulative results in one classroom batch.');
   const existingResults = state.cumulativeResults.filter((row) => row.SessionId === session.SessionId
     && row.ClassId === schoolClass.ClassId && row.ArmId === arm.ArmId);
-  const immutable = existingResults.find((row) => lower(row.Status) !== 'calculated draft');
-  if (immutable) {
-    throw failure(`${immutable.StudentRef} already has a ${immutable.Status} cumulative result. Reopen the affected result before recalculating.`, 409, 'ACADEMIC_CUMULATIVE_IMMUTABLE');
-  }
+  const {reports, readiness} = await checkCumulativeSources(env,scope,memberships,policy,existingResults);
+  if (input.ReadinessOnly === true) return {ok:true, readiness};
+  if (readiness.issues.length && input.ProceedUnaffected !== true)
+    throw failure('Run the cumulative readiness check and resolve or exclude affected pupils.',409,'CUMULATIVE_NOT_READY');
+  memberships = memberships.filter(row => readiness.ready.includes(row.StudentRef));
+  if (!memberships.length) throw failure('No pupils are ready for cumulative calculation.',409);
+  if (input.ProceedUnaffected === true && JSON.stringify([...readiness.ready].sort()) !==
+      JSON.stringify([...(input.ReadyRefs || [])].sort())) throw failure('Readiness changed. Check the classroom again.',409);
   const ids = new Map();
   const references = new Map();
   for (const membership of memberships) {
@@ -8400,7 +8418,7 @@ export async function calculateAcademicCumulativeResults(env, user = {}, input =
     ArmId: arm.ArmId,
     ArmName: arm.Name,
     Memberships: memberships,
-    TermResults: state.termResults,
+    TermResults: reports,
     Subjects: state.subjects,
     ExistingResults: existingResults,
     Policy: policy,
@@ -8460,7 +8478,7 @@ export async function calculateAcademicCumulativeResults(env, user = {}, input =
   }, `${calculation.Results.length} Calculated Draft cumulative result(s); policy ${policyFingerprint}`));
   await commitAcademicBatch(env, writes, 'One or more cumulative results changed while the classroom was being calculated. Reload and try again.');
   return academicOperationalResponse(env, user, input, scope,
-    `${calculation.Results.length} cumulative result${calculation.Results.length === 1 ? '' : 's'} calculated as Draft from locked term results.`);
+    `${calculation.Results.length} cumulative result${calculation.Results.length === 1 ? '' : 's'} calculated as Draft from locked term results. ${readiness.total - memberships.length} excluded.`);
 }
 
 export async function changeAcademicCumulativeStatus(env, user = {}, input = {}) {
@@ -8474,6 +8492,24 @@ export async function changeAcademicCumulativeStatus(env, user = {}, input = {})
   const transitions = results.map((result) => academicCumulativeTransition(result.Status, target));
   if (transitions.some((transition) => !transition.Allowed)) {
     throw failure(`The selected cumulative results cannot move directly to ${target}.`, 409, 'ACADEMIC_CUMULATIVE_STATUS_INVALID');
+  }
+  // A draft can become stale between calculation and approval, even after a term was republished.
+  if (target !== 'Calculated Draft') {
+    const first = results[0];
+    if (results.some(row=>row.SessionId!==context.session.SessionId || row.ClassId!==first.ClassId ||
+        row.ArmId!==first.ArmId || row.FinalTermId!==context.term.TermId))
+      throw failure('Choose results from the selected final classroom and period.',409);
+    const source = await academicTermResultContext(env,user,{...input,View:'outcomes',ClassId:first.ClassId,ArmId:first.ArmId},'canCalculateCumulativeResults');
+    const {reports,readiness} = await checkCumulativeSources(env,context.scope,results,source.policy);
+    const current = new Map(reports.filter(row=>lower(row.Status)==='locked').map(row=>[row.ResultId,row]));
+    if (readiness.issues.length || results.some(row=>
+      (row.ContributingResultIds || []).some(id=>!current.has(id) || current.get(id).CalculatedAt > row.CalculatedAt) ||
+      (row.Subjects || []).some(subject=>(subject.Terms || []).some(term=>{
+        if (!term.ResultId || term.Missing) return false;
+        const saved = current.get(term.ResultId)?.Subjects?.find(s=>lower(s.SubjectId)===lower(subject.SubjectId));
+        return !saved || Math.abs(Number(saved.Total ?? saved.WeightedTotal)-Number(term.Total)) > 0.00501;
+      }))))
+      throw failure('Term marks or results need review. Run the cumulative readiness check and recalculate affected drafts.',409,'CUMULATIVE_STALE');
   }
   const reason = clean(input.Reason).slice(0, 500);
   if (transitions.some((transition) => transition.RequiresReason) && !reason) throw failure('Enter the approved reason for reopening these results.');
@@ -11627,6 +11663,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
   if (['changeacademictermresultstatus', 'changetermresultstatus'].includes(action)) return changeAcademicTermResultStatus(env, user, input);
   if (action === 'batchchangeacademicresultstatus') return batchChangeAcademicResultStatus(env, user, input);
   if (['saveacademictermresultremarks', 'savetermresultremarks'].includes(action)) return saveAcademicTermResultRemarks(env, user, input);
+  if (action === 'previewcumulativereadiness') return calculateAcademicCumulativeResults(env,user,{...input,View:'outcomes',ReadinessOnly:true});
   if (['calculateacademiccumulativeresults', 'calculatecumulativeresults'].includes(action)) return calculateAcademicCumulativeResults(env, user, input);
   if (['changeacademiccumulativestatus', 'changecumulativeresultstatus'].includes(action)) return changeAcademicCumulativeStatus(env, user, input);
   if (['saveacademiccumulativeresultremarks', 'savecumulativeresultremarks'].includes(action)) return saveAcademicCumulativeResultRemarks(env, user, input);

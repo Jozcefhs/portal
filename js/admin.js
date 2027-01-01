@@ -17508,6 +17508,8 @@ function academicSessionOutcomesWorkspace(data, rows) {
     <div class="academic-management-editor-heading"><div><small>Session result engine</small><h3>Calculate cumulative results</h3><p class="muted">Uses only Locked term results and the active policy's configured term weights. Existing reviewed or locked snapshots cannot be silently replaced.</p></div><strong>${cumulativeRows.length} results</strong></div>
     <input type="hidden" name="SessionId" value="${escapeHtml(academicManagementFilters.sessionId)}"><input type="hidden" name="TermId" value="${escapeHtml(academicManagementFilters.termId)}">
     <label>Final classroom<select name="ArmId" data-academic-outcome-classroom required>${academicSelectOptions(classrooms, selectedArm?.ArmId, classroomLabel, 'Choose classroom')}</select></label>
+    <button type="button" data-check-cumulative${selectedArm ? '' : ' disabled'}>Cumulative Result Readiness Check</button>
+    <section style="grid-column:1/-1;min-width:0" data-cumulative-check aria-live="polite"></section>
     <button type="submit"${selectedArm ? '' : ' disabled'}>${cumulativeRows.length ? 'Recalculate Draft cumulative results' : 'Calculate cumulative results'}</button>
   </form>` : '';
   const cumulativeRegister = table('Cumulative Result Workflow', cumulativeRows, [
@@ -21755,18 +21757,81 @@ function bindAcademicManagement() {
     academicOutcomeDraft.promotionDecisionId = '';
     renderAcademicManagement(academicManagementData || {});
   });
+  async function previewCumulative(arm) {
+    const branch=selectedBranchId, {section,sessionId,termId}=academicManagementFilters;
+    const current=()=>cumulativeCalculator.isConnected && selectedBranchId===branch &&
+      cumulativeCalculator.elements.ArmId.value===arm.ArmId && academicManagementFilters.termId===termId &&
+      academicManagementFilters.sessionId===sessionId && academicManagementFilters.section===section;
+    const box=cumulativeCalculator.querySelector('[data-cumulative-check]');
+    box.textContent='Checking saved results against current scorebooks…';
+    try {
+      const {readiness}=await academicManagementRequest('previewCumulativeReadiness',{
+        SchoolSection:section,SessionId:sessionId,TermId:termId,ClassId:arm.ClassId,ArmId:arm.ArmId});
+      if(!current())return;
+      const {issues,ready,total}=readiness;
+      box.innerHTML='<h3>Cumulative Result Readiness Check</h3><p>'+ready.length+' of '+total+' pupils ready. '+(total-ready.length)+' held for review.</p>';
+      if(issues.length) {
+        box.insertAdjacentHTML('beforeend','<p>For changed marks, open the term results, withdraw the affected publications, recalculate, then use Batch result actions to review, approve and republish. Lock the corrected results before checking again.</p><div class="admin-table-wrap"><table><thead><tr>'+
+          ['Pupil','Subject','Term','Saved result','Current score','Status','Actions'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody></tbody></table></div>');
+        for(const item of issues) {
+          const tr=box.querySelector('tbody').insertRow();
+          const name=academicLabel(academicManagementData.students || [],item.StudentRef,item.StudentName);
+          for(const value of [name===item.StudentRef?name:name+' · '+item.StudentRef,item.Subject,item.Term,item.Saved,item.Current,item.Reason])
+            tr.insertCell().textContent=value ?? '—';
+          const cell=tr.insertCell();
+          const link=(text,fn)=>{
+            const button=document.createElement('button');
+            button.type='button';button.className='secondary';button.textContent=text;
+            button.addEventListener('click',()=>{if(current())runButtonAction(button,'Opening…',fn).catch(e=>setStatus(document.getElementById('academicManagementStatus'),e.message,'bad'));});
+            cell.append(button);
+          };
+          if(item.SheetId && academicManagementData.permissions?.canReviewScores) link('View correction history',async()=>{
+            const {openScoreCorrectionHistory}=await import('./academic-audit-log.js?v=readiness717');
+            if(current())await openScoreCorrectionHistory({initialSearch:item.StudentRef,branch,period:item.Term,
+              pupilName:ref=>academicLabel(academicManagementData.students||[],ref,ref),
+              request:options=>{
+                if(!current())throw Error('Reopen the current classroom.');
+                return academicManagementRequest('getAcademicScoreCorrectionHistory',{View:'scorebook',SheetId:item.SheetId,
+                  SessionId:sessionId,SchoolSection:section,TermId:item.TermId,...options});
+              }});
+          });
+          if(item.TermId) link('Open term results',async()=>{
+            academicManagementFilters.termId=item.TermId;
+            academicResultDraft={armId:item.ArmId,workflowFilters:{status:'All',type:'End of Term'}};
+            academicManagementTaskViews.results='workflow';
+            academicManagementView='results';
+            await loadAcademicManagement({records:true,classId:item.ClassId});
+          });
+        }
+      }
+      return readiness;
+    } catch(error) {if(current())box.textContent=error.message;}
+  }
+  const checkButton=cumulativeCalculator?.querySelector('[data-check-cumulative]');
+  checkButton?.addEventListener('click',()=>runButtonAction(checkButton,'Checking…',async()=>{
+    const arm=academicFind(academicManagementData.arms,cumulativeCalculator.elements.ArmId.value);
+    if(arm)await previewCumulative(arm);
+  }));
   cumulativeCalculator?.addEventListener('submit', async (event) => {
     event.preventDefault();
     const button = cumulativeCalculator.querySelector('button[type="submit"]');
     const arm = academicFind(academicManagementData?.arms || [], cumulativeCalculator.elements.ArmId.value);
     if (!arm) return;
-    const existing = (academicManagementData?.cumulativeResults || []).filter((row) => row.SessionId === academicManagementFilters.sessionId
+    const readiness=await previewCumulative(arm);
+    if(!readiness?.ready.length)return;
+    if(readiness.issues.length && !await window.DynamaxDialogs.confirm({
+      title:'Calculate only unaffected pupils?',
+      message:readiness.ready.length+' ready. '+(readiness.total-readiness.ready.length)+' will be excluded from this calculation and its class statistics.',
+      confirmText:'Proceed with unaffected pupils'
+    }))return;
+    const existing = (academicManagementData?.cumulativeResults || []).filter((row) => readiness.ready.includes(row.StudentRef) && row.SessionId === academicManagementFilters.sessionId
       && row.ClassId === arm.ClassId && row.ArmId === arm.ArmId);
     if (existing.length && !await window.DynamaxDialogs.confirm({
       title: 'Recalculate Draft cumulative results',
       message: 'Replace the current Calculated Draft snapshots using the latest Locked term results and active cumulative policy?',
       confirmText: 'Recalculate Drafts'
     })) return;
+    if(!button.isConnected || cumulativeCalculator.elements.ArmId.value!==arm.ArmId)return;
     await runButtonAction(button, 'Calculating...', async () => {
       const status = document.getElementById('academicManagementStatus');
       try {
@@ -21776,6 +21841,7 @@ function bindAcademicManagement() {
           TermId: academicManagementFilters.termId,
           ClassId: arm.ClassId,
           ArmId: arm.ArmId,
+          ProceedUnaffected:true, ReadyRefs:readiness.ready,
           RevisionTokens: Object.fromEntries(existing.map((row) => [row.CumulativeResultId, row.RevisionToken]))
         });
         renderAcademicManagement(data, data.message);

@@ -154,6 +154,65 @@ export function academicTranscriptTransition(currentValue, targetValue) {
   return { Allowed: false, RequiresReason: false };
 }
 
+// Only compare components captured in the original report. Older reports may contain totals alone.
+function marksDiffer(saved, current, key = 'ComponentId') {
+  return (saved || []).some(mark => {
+    const live = (current || []).find(item => lower(item[key]) === lower(mark[key]));
+    const raw = value => value == null || value === '' ? null : Number(value);
+    return !live || raw(mark.RawScore) !== raw(live.RawScore)
+      || (mark.State && lower(mark.State) !== lower(live.State))
+      || marksDiffer(mark.Parts, live.Parts, 'PartId');
+  });
+}
+
+export function cumulativeReadiness(members, reports, scores, policy, existing = []) {
+  const index = new Map();
+  for (const score of scores) {
+    const key = JSON.stringify([lower(score.SheetId), lower(score.StudentRef)]);
+    index.set(key, index.has(key) ? null : score);
+  }
+  const issues = [], ready = [];
+  for (const member of members) {
+    const start = issues.length;
+    const same = row => lower(row.StudentRef) === lower(member.StudentRef);
+    const prior = existing.find(same);
+    const pupil = {StudentRef:member.StudentRef, StudentName:member.StudentName || member.StudentRef};
+    if (prior && lower(prior.Status) !== 'calculated draft')
+      issues.push({...pupil, Reason:'Existing cumulative result is ' + prior.Status});
+    const available = reports.filter(row => same(row) && row.SessionId === member.SessionId
+      && lower(row.ResultType) !== 'mid-term' && (policy.IncludeTransferredResults ||
+        (row.ClassId === member.ClassId && row.ArmId === member.ArmId)));
+    for (const term of policy.Terms) {
+      const candidates = available.filter(row => matchesConfiguredTerm(row,term));
+      const locked = candidates.filter(row => lower(row.Status) === 'locked');
+      const report = locked[0] || candidates.find(row=>lower(row.Status)==='published') || candidates[0];
+      const base = {...pupil, Term:report?.Term || term.TermName, TermId:report?.TermId || term.TermId,
+        ClassId:report?.ClassId || member.ClassId, ArmId:report?.ArmId || member.ArmId};
+      if (!report) {
+        if (term.Required && policy.MissingTermMode === 'block') issues.push({...base,Reason:'Missing required term result'});
+        continue;
+      }
+      if (locked.length > 1) { issues.push({...base,Reason:'Multiple locked results. Review before calculating.'}); continue; }
+      const before = issues.length;
+      for (const subject of report.Subjects || []) {
+        const score = index.get(JSON.stringify([lower(subject.SheetId), lower(member.StudentRef)]));
+        const saved = subject.Total ?? subject.WeightedTotal;
+        const current = score?.Percentage ?? score?.WeightedTotal;
+        const reason = !subject.SheetId || !score || current == null || !Number.isFinite(Number(current))
+          ? 'Cannot verify score' : score.CompletionStatus && lower(score.CompletionStatus) !== 'complete'
+          ? 'Incomplete score' : saved == null || Number(saved) !== Number(current)
+            || marksDiffer(subject.ComponentScores,score.ComponentScores) ? 'Recalculation required' : '';
+        if (reason) issues.push({...base, Subject:subject.SubjectName || subject.SubjectId, SheetId:subject.SheetId,
+          Saved:saved, Current:current, Reason:reason});
+      }
+      if (!locked.length && issues.length === before && (term.Required || lower(report.Status)==='published'))
+        issues.push({...base,Reason:report.Status + ' · lock the completed result first'});
+    }
+    if (start === issues.length) ready.push(member.StudentRef);
+  }
+  return {issues, ready, total:members.length};
+}
+
 export function calculateAcademicCumulativeDrafts(input = {}) {
   const policy = normalizeAcademicPolicy(input.Policy || {});
   const policyIssues = academicCumulativePolicyIssues(policy);
