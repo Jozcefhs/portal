@@ -4414,8 +4414,14 @@ html[data-theme="dark"] .external-audit-finding{background:#0d1a29}
     display:flex; flex-wrap:wrap; justify-content:flex-start; align-items:center; gap:0 14px;
   }
   #adminPanel :is(.workflow-intro:has(> button[id^="refresh"]),.account-tools) > div:first-child { flex:1 1 320px; min-width:0; }
+  #adminPanel :is(.actions,.toolbar,[role="toolbar"],[class*="-actions"],[class*="-shortcuts"]):has(> [data-compact-tool]) {
+    flex-wrap:wrap; column-gap:14px; row-gap:2px;
+  }
+  #adminPanel :is(td,.workflow-intro) > [data-compact-tool] + :is(button,a.btn) { margin-inline-start:10px; }
+  #adminPanel :is(td,.workflow-intro) > button:not([data-compact-tool]) + [data-compact-tool] { margin-inline-start:10px; }
   .history-date-range .workflow-intro > #genericChurchGivingQr,
   #adminPanel :is(
+    [data-compact-tool],
     .hr-shortcuts > button,.hr-shortcuts > div > .hr-pay-grade-launcher,
     .academic-toolbar-actions > :is(a.btn,button), #refreshAcademicManagement,
     button:is([data-academic-open-classroom],[data-academic-timetable-open-version],[data-student-attendance-preview],[data-view-conduct]),
@@ -4429,7 +4435,7 @@ html[data-theme="dark"] .external-audit-finding{background:#0d1a29}
     .procurement-heading > button,.procurement-toolbar .procurement-actions > button,
     .vendor-workspace > .vendor-header > button,
     button:is([data-history-close],[data-export],[data-print-preview])
-  ):not(.danger,.delete,[type="submit"],[hidden],[aria-haspopup="menu"]) {
+  ):not(.danger,.delete,[data-commit-action],[type="submit"],[hidden],[aria-haspopup="menu"]) {
     width:auto; min-width:0; max-width:100%; height:auto; min-height:34px; flex:0 1 auto;
     margin:0; padding:4px 0; background:transparent; box-shadow:none; border:0; border-radius:3px;
     color:var(--shortcut-ink,#075da8); font:600 13px/1.3 system-ui,sans-serif;

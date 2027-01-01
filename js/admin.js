@@ -45,6 +45,43 @@ const dashboardClockEl = document.getElementById('staffDashboardClock');
 const dashboardChartsEl = document.getElementById('dashboardCharts');
 const tabsEl = document.getElementById('adminTabs');
 const panelEl = document.getElementById('adminPanel');
+
+// Classify only staff workspace shortcuts, including rows inserted after filtering.
+function watchWorkspaceActions(root) {
+  const controls = 'button,a.btn';
+  const groups = '.workflow-intro,.workflow-primary-actions,.compact-row-actions,.actions,.toolbar,[role="toolbar"],[class*="-toolbar"],[class*="-actions"],[class*="-shortcuts"],.vendor-header,.procurement-heading,.account-tools';
+  const routine = /^(open|view|edit|show|hide|details|history|preview|print|download|export|import|copy|refresh|reload|load|search|filter|clear filters|reset filters|find|manage|configure|settings|setup|report|reports|new|add|create|assign|select|choose|review|inspect|attach|upload|back|csv|pdf|excel|register|generate report|audit|track|lookup|list|compare|expand|collapse|see|read|display|check|update details)\b/i;
+  const decision = /^(save|submit|approve|reject|decline|delete|remove|archive|confirm|cancel|close|post|publish|pay|send|record|apply|withdraw|reverse|lock|unlock|restore|reset|disable|enable|deactivate|activate|revoke|grant|return|sign|update|process|complete|finalise|finalize|issue|refund|void|retry|mark|transfer|allocate payment|deduct|settle|clear|change password)\b/i;
+  function classify(el) {
+    const label = el.textContent.replace(/^[^a-z0-9]+/i,'').trim();
+    const protectedAction = /^(save|submit|resubmit)\b/i.test(label);
+    el.toggleAttribute('data-commit-action', protectedAction);
+    const group = el.parentElement?.closest(groups);
+    const shortcut = group && !group.matches('[class*="form-actions"],[class*="dialog-actions"]') &&
+      (group === el.parentElement || group.matches('.workflow-intro') && !el.closest('form'));
+    const compact = label && !protectedAction && !decision.test(label) &&
+      !el.matches('[type="submit"],[type="reset"],.danger,.delete,.primary,[aria-haspopup="menu"],[aria-pressed],[role="tab"],[class*="icon-button"]') &&
+      !el.closest('nav,[role="tablist"],.table-icon-actions,thead') &&
+      !(el.type === 'submit' && el.form) &&
+      (shortcut || (el.closest('td') && routine.test(label)));
+    el.toggleAttribute('data-compact-tool', Boolean(compact));
+  }
+  function scan(node) {
+    if (node.nodeType !== 1) return;
+    if (node.matches(controls)) classify(node);
+    node.querySelectorAll(controls).forEach(classify);
+  }
+  scan(root);
+  new MutationObserver(records => {
+    for (const record of records) {
+      const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      const control = target?.closest(controls);
+      if (control) classify(control);
+      else record.addedNodes.forEach(scan);
+    }
+  }).observe(root, {childList:true, subtree:true, characterData:true});
+}
+if (panelEl && typeof MutationObserver !== 'undefined') watchWorkspaceActions(panelEl);
 const historyDateWorkspace = window.DynamaxHistoryDates.createHistoryDateWorkspace({
   panel: panelEl, scope: () => JSON.stringify([currentUser?.username, selectedBranchId]),
   title: module => module === 'formPurchases' ? 'Purchase history' : staffTabLabel(module, module),
