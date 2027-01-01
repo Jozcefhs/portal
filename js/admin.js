@@ -9010,7 +9010,7 @@ async function loadChurchDonations() {
         <div>
           <p class="eyebrow">Giving counter</p>
           <h2>Church Donations</h2>
-          <p class="muted">Branch ${escapeHtml(data.branchId || 'main')} � ${summary.count || 0} entries � ${summary.paid || 0} paid � ${summary.pending || 0} pending</p>
+          <p class="muted">Branch ${escapeHtml(data.branchId || 'main')} &middot; ${summary.count || 0} entries &middot; ${summary.paid || 0} paid &middot; ${summary.pending || 0} pending</p>
         </div>
         <span class="compact-row-actions">${capabilities.canCollect ? '<button type="button" id="syncChurchDonationAccounting">Sync paid giving</button>' : ''}<button type="button" id="refreshChurchDonations">Refresh</button></span>
       </div>
@@ -11212,7 +11212,7 @@ async function loadChurchOfferings() {
       </section>
     `;
     panelEl.innerHTML = `
-      <div class="workflow-intro"><div><p class="eyebrow">Giving control</p><h2>Offering Batches</h2><p class="muted">Branch ${escapeHtml(data.branchId || 'main')} Ã‚Â· ${summary.count || 0} batches Ã‚Â· ${summary.reconciled || 0} reconciled</p></div><button type="button" id="refreshChurchOfferings">Refresh</button></div>
+      <div class="workflow-intro"><div><p class="eyebrow">Giving control</p><h2>Offering Batches</h2><p class="muted">Branch ${escapeHtml(data.branchId || 'main')} &middot; ${summary.count || 0} batches &middot; ${summary.reconciled || 0} reconciled</p></div><button type="button" id="refreshChurchOfferings">Refresh</button></div>
       <div class="workflow-kpis">
         <div><small>Total offerings</small><strong>${escapeHtml(money(summary.total || 0))}</strong><span>All captured methods</span></div>
         <div><small>Cash</small><strong>${escapeHtml(money(summary.cash || 0))}</strong><span>Counted by denomination</span></div>

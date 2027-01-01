@@ -4414,6 +4414,7 @@ html[data-theme="dark"] .external-audit-finding{background:#0d1a29}
     display:flex; flex-wrap:wrap; justify-content:flex-start; align-items:center; gap:0 14px;
   }
   #adminPanel :is(.workflow-intro:has(> button[id^="refresh"]),.account-tools) > div:first-child { flex:1 1 320px; min-width:0; }
+  .history-date-range .workflow-intro > #genericChurchGivingQr,
   #adminPanel :is(
     .academic-toolbar-actions > :is(a.btn,button), #refreshAcademicManagement,
     button:is([data-academic-open-classroom],[data-academic-timetable-open-version],[data-student-attendance-preview],[data-view-conduct]),
@@ -4437,5 +4438,5 @@ html[data-theme="dark"] .external-audit-finding{background:#0d1a29}
     &:disabled { opacity:.55; cursor:not-allowed; text-decoration:none; }
     @media (max-width:600px) { min-height:36px; font-size:12px; }
   }
-  html[data-theme="dark"] #adminPanel { --shortcut-ink:#90ceff; }
+  html[data-theme="dark"] :is(#adminPanel,.history-date-range) { --shortcut-ink:#90ceff; }
 }
