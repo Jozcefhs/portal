@@ -7335,15 +7335,18 @@ function chartMoney(value, currency = 'NGN') {
   }
 }
 
-function verticalBars(title, rows, labelKey, valueKey, tone = 'blue') {
+function verticalBars(title, rows, labelKey, valueKey, tone = 'blue', metric = null) {
   const financial = valueKey === 'Amount' || valueKey === 'PaidAmount';
+  const compact = financial || Boolean(metric);
   const maximum = Math.max(1, ...rows.map((row) => Number(row[valueKey] || 0)));
-  return `<section class="department-chart-card"><h3>${escapeHtml(title)}</h3><div class="vertical-bar-chart${financial ? ' currency-bars' : ''}" role="img" aria-label="${escapeHtml(title)}">${
+  return `<section class="department-chart-card"><h3>${escapeHtml(title)}</h3><div class="vertical-bar-chart${compact ? ' currency-bars' : ''}" role="img" aria-label="${escapeHtml(title)}">${
     rows.length ? rows.map((row) => {
       const value = Number(row[valueKey] || 0);
       const height = Math.max(value ? 12 : 2, Math.round((value / maximum) * 100));
-      if (financial) {
-        const amount = chartMoney(value, row.Currency);
+      if (compact) {
+        const amount = financial || ['currency', 'money'].includes(metric?.format)
+          ? chartMoney(value, row.Currency || metric?.currency)
+          : value.toLocaleString('en-NG') + (['percentage', 'percent'].includes(metric?.format) ? '%' : '');
         return `<div class="vertical-bar-item"><span class="vertical-bar-track"><i class="${tone}" style="height:${height}%"><strong>${escapeHtml(amount)}</strong></i></span><small>${escapeHtml(row[labelKey] || 'Unassigned')}</small></div>`;
       }
       return `<div class="vertical-bar-item"><strong>${escapeHtml(value)}</strong><span class="vertical-bar-track"><i class="${tone}" style="height:${height}%"></i></span><small>${escapeHtml(row[labelKey] || 'Unassigned')}</small></div>`;
@@ -7568,6 +7571,7 @@ function departmentWorkspace(data) {
 
 function organizedDepartmentWorkspace(data) {
   const departments = data.departments || [];
+  const departmentNames = new Map(departments.map(row => [row.DepartmentId || row.__id, row.Name]));
   const positions = data.departmentPositions || [];
   const members = data.members || [];
   const assignablePeople = data.assignablePeople || members.map((row) => ({
@@ -7602,7 +7606,7 @@ function organizedDepartmentWorkspace(data) {
   const memberOptions = members.length
     ? `<option value="">Choose member</option>${members.map((row) => `<option value="${escapeHtml(row.MemberId || row.__id)}">${escapeHtml(row.DisplayName || row.MemberId)}</option>`).join('')}`
     : '<option value="">No registered members — create one first</option>';
-  const meetingOptions = `<option value="">Choose meeting</option>${meetings.map((row) => `<option value="${escapeHtml(row.MeetingId)}">${escapeHtml(`${row.Date || ''} · ${row.Title || row.MeetingId}`)}</option>`).join('')}`;
+  const meetingOptions = `<option value="">Choose meeting</option>${meetings.map((row) => `<option value="${escapeHtml(row.MeetingId)}">${escapeHtml(`${row.Date || ''} · ${row.Title || row.MeetingId} · ${row.AreaZone || row.Location || row.MeetingId}`)}</option>`).join('')}`;
   const positionOptions = `<option value="">No position</option>${positions.map((row) => `<option value="${escapeHtml(row.PositionId)}" data-department-id="${escapeHtml(row.DepartmentId)}">${escapeHtml(row.Name)}</option>`).join('')}`;
   const batchPeopleOptions = assignablePeople.map((row) => `
     <label class="department-batch-person check-row" data-batch-person-row data-person-search="${escapeHtml(lower(`${row.DisplayName || ''} ${row.PersonType || ''} ${row.Detail || ''} ${row.PersonId || ''} ${row.PersonKey || ''}`))}">
@@ -7721,19 +7725,19 @@ function organizedDepartmentWorkspace(data) {
         ...(canManageMembers ? [{ label: 'Actions', render: (row) => `<span class="compact-row-actions"><button type="button" class="compact-icon-action compact-edit-action" data-edit-member="${escapeHtml(row.MemberId || row.__id)}" title="Edit member" aria-label="Edit ${escapeHtml(row.DisplayName || row.MemberId || 'member')}">✎</button><button type="button" class="compact-icon-action compact-delete-action" data-delete-member="${escapeHtml(row.MemberId || row.__id)}" data-member-name="${escapeHtml(row.DisplayName || row.MemberId || 'member')}" title="Delete member profile" aria-label="Delete ${escapeHtml(row.DisplayName || row.MemberId || 'member')}">✕</button></span>` }] : [])
       ])}
       ${table('Department positions', positions, [
-        { label: 'Department', value: (row) => row.DepartmentName || row.DepartmentId },
+        { label: 'Department', value: (row) => row.DepartmentName || departmentNames.get(row.DepartmentId) || row.DepartmentId },
         { label: 'Position', value: (row) => row.Name || row.PositionName || row.PositionId },
         { label: 'Status', value: (row) => row.Active },
         ...(canManageDepartments ? [{ label: 'Actions', render: (row) => `<span class="compact-row-actions"><button type="button" class="compact-icon-action compact-edit-action" data-edit-position="${escapeHtml(row.PositionId || row.__id)}" data-position-department="${escapeHtml(row.DepartmentId)}" title="Edit position" aria-label="Edit ${escapeHtml(row.Name || row.PositionName || row.PositionId || 'position')}">✎</button><button type="button" class="compact-icon-action compact-delete-action" data-delete-position="${escapeHtml(row.PositionId || row.__id)}" data-position-department="${escapeHtml(row.DepartmentId)}" data-position-name="${escapeHtml(row.Name || row.PositionName || row.PositionId || 'position')}" title="Delete position" aria-label="Delete ${escapeHtml(row.Name || row.PositionName || row.PositionId || 'position')}">✕</button></span>` }] : [])
       ])}
       ${table('Department members and positions', departmentMembers, [
-        { label: 'Department', value: (row) => row.DepartmentName || row.DepartmentId },
+        { label: 'Department', value: (row) => row.DepartmentName || departmentNames.get(row.DepartmentId) || row.DepartmentId },
         { label: 'Person', value: (row) => row.DisplayName || row.MemberId || row.StaffUsername },
         { label: 'Type', value: (row) => typeof genericOrganizationText === 'function' ? genericOrganizationText(row.PersonType || (row.StaffId ? 'Staff' : 'Member')) : (row.PersonType || (row.StaffId ? 'Staff' : 'Member')) },
         { label: 'Position', value: (row) => row.PositionName || row.PositionId },
         { label: 'Status', value: (row) => row.Status },
         ...(canManageMembers ? [
-          { label: 'Actions', render: (row) => `<button type="button" class="compact-icon-action compact-delete-action" data-remove-department-member="${escapeHtml(row.MembershipId || row.__id || `${row.DepartmentId || ''}--${row.MemberId || ''}`)}" data-member-name="${escapeHtml(row.DisplayName || row.MemberId || 'member')}" data-department-name="${escapeHtml(row.DepartmentName || row.DepartmentId || 'department')}" title="Remove from department" aria-label="Remove ${escapeHtml(row.DisplayName || row.MemberId || 'member')} from ${escapeHtml(row.DepartmentName || row.DepartmentId || 'department')}">&times;</button>` }
+          { label: 'Actions', render: (row) => `<button type="button" class="compact-icon-action compact-delete-action" data-remove-department-member="${escapeHtml(row.MembershipId || row.__id || `${row.DepartmentId || ''}--${row.MemberId || ''}`)}" data-member-name="${escapeHtml(row.DisplayName || row.MemberId || 'member')}" data-department-name="${escapeHtml(row.DepartmentName || departmentNames.get(row.DepartmentId) || row.DepartmentId || 'department')}" title="Remove from department" aria-label="Remove ${escapeHtml(row.DisplayName || row.MemberId || 'member')} from ${escapeHtml(row.DepartmentName || departmentNames.get(row.DepartmentId) || row.DepartmentId || 'department')}">&times;</button>` }
         ] : [])
       ])}
     </section>
@@ -7744,8 +7748,9 @@ function organizedDepartmentWorkspace(data) {
         <form class="workflow-card compact-form" data-department-action="saveMeeting"><h3>Create a meeting</h3><select name="DepartmentId" required>${departmentOptions(departments)}</select><input name="MeetingId" value="MTG-${Date.now()}" required><input name="Title" placeholder="Meeting title"><input name="Date" type="date" required><input name="AreaZone" placeholder="Area / zone"><input name="Location" placeholder="Location"><button type="submit">Save meeting</button></form>
         <form class="workflow-card compact-form" data-department-action="recordAttendance"><h3>Record attendance</h3><select name="MeetingId" required>${meetingOptions}</select><select name="MemberId"><option value="">Visitor / manual name</option>${memberOptions.replace('<option value="">Choose member</option>', '')}</select><input name="DisplayName" placeholder="Attendee name"><button type="submit">Record attendance</button></form>
       </div>
+      <p class="muted">To find saved records, choose dates under History by date above and click Load selected period.</p>
       ${table('Meeting register', meetings, [
-        { label: 'Date', value: (row) => row.Date }, { label: 'Department', value: (row) => row.DepartmentName || row.DepartmentId },
+        { label: 'Date', value: (row) => row.Date }, { label: 'Department', value: (row) => row.DepartmentName || departmentNames.get(row.DepartmentId) || row.DepartmentId },
         { label: 'Meeting', value: (row) => row.Title || row.MeetingId }, { label: 'Area / zone', value: (row) => row.AreaZone }, { label: 'Location', value: (row) => row.Location }
       ])}
       ${table('Attendance register', attendance, [
@@ -7757,13 +7762,14 @@ function organizedDepartmentWorkspace(data) {
     <section class="organization-workspace-panel" data-organization-workspace-panel="offerings"${panelState('offerings')}>
       <div class="department-panel-heading"><div><small>Department finance</small><h3>Offerings & Remittance</h3></div><p>Submit meeting offerings and track their remittance to Accounts.</p></div>
       <div class="department-form-grid department-single-form-grid">
-        <form class="workflow-card compact-form" data-department-action="saveOffering"><h3>Submit departmental offering</h3><select name="DepartmentId" required>${departmentOptions(departments)}</select><select name="MeetingId"><option value="">No linked meeting</option>${meetings.map((row) => `<option value="${escapeHtml(row.MeetingId)}">${escapeHtml(row.Title || row.MeetingId)}</option>`).join('')}</select><input name="OfferingId" value="DOF-${Date.now()}" required><input name="Date" type="date" required><input name="Amount" type="number" min="0.01" step="0.01" placeholder="Amount" data-finance-input required><select name="PaymentMethod"><option>Cash</option><option>Online</option><option>Transfer</option><option>Card</option></select><input name="PaymentReference" placeholder="Payment / remittance reference"><button type="submit">Submit offering</button></form>
+        <form class="workflow-card compact-form" data-department-action="saveOffering"><h3>Submit departmental offering</h3><select name="DepartmentId" required>${departmentOptions(departments)}</select><select name="MeetingId"><option value="">No linked meeting</option>${meetings.map((row) => `<option value="${escapeHtml(row.MeetingId)}">${escapeHtml([row.Date, row.Title, row.AreaZone || row.Location || row.MeetingId].filter(Boolean).join(' · '))}</option>`).join('')}</select><input name="OfferingId" value="DOF-${Date.now()}" required><input name="Date" type="date" required><input name="Amount" type="number" min="0.01" step="0.01" placeholder="Amount" data-finance-input required><select name="PaymentMethod"><option>Cash</option><option>Online</option><option>Transfer</option><option>Card</option></select><input name="PaymentReference" placeholder="Payment / remittance reference"><button type="submit">Submit offering</button></form>
       </div>
+      <p class="muted">To find saved records, choose dates under History by date above and click Load selected period.</p>
       ${table('Department offerings and remittance', offerings, [
-        { label: 'Date', value: (row) => row.Date }, { label: 'Department', value: (row) => row.DepartmentName || row.DepartmentId },
+        { label: 'Date', value: (row) => row.Date }, { label: 'Department', value: (row) => row.DepartmentName || departmentNames.get(row.DepartmentId) || row.DepartmentId },
         { label: 'Amount', value: (row) => money(row.Amount) }, { label: 'Method', value: (row) => row.PaymentMethod },
         { label: 'Status', value: (row) => row.RemittanceStatus },
-        { label: 'Accounting', render: (row) => lower(row.RemittanceStatus) === 'paid' ? '<span class="status good">✓ Paid</span>' : `<button class="compact-icon-action" data-mark-offering-paid="${escapeHtml(row.OfferingId)}" title="Confirm remittance" aria-label="Mark offering paid">✓</button>` }
+        { label: 'Accounting', render: (row) => lower(row.RemittanceStatus) === 'paid' ? '<span class="status good">✓ Paid</span>' : capabilities.canConfirmRemittance ? `<button type="button" data-mark-offering-paid="${escapeHtml(row.OfferingId)}">Confirm remittance</button>` : 'Awaiting Accounts' }
       ])}
     </section>
 
@@ -8018,7 +8024,12 @@ async function loadOrganizationDepartments() {
       if (submitButton) setButtonLoading(submitButton, true, loadingText, normalText);
       try {
         setStatus(status, 'Saving...');
-        const result = await organizationDepartmentAction(form.dataset.departmentAction, departmentFormPayload(form));
+        const payload = departmentFormPayload(form);
+        const branch = selectedBranchId;
+        const action = form.dataset.departmentAction;
+        const result = await organizationDepartmentAction(action, payload);
+        if (branch !== selectedBranchId || !panelEl.contains(form)) return;
+        if (['saveMeeting', 'saveOffering'].includes(action)) historyDateWorkspace.includeDate('members', payload.Date);
         setStatus(status, result.message || 'Saved.', 'good');
         if (form.matches('[data-record-id-field]')) resetOrganizationRecordEditor(form);
         await loadOrganizationDepartments();
@@ -8139,7 +8150,7 @@ async function loadOrganizationDepartments() {
       }
     }));
     panelEl.querySelectorAll('[data-mark-offering-paid]').forEach((button) => button.addEventListener('click', async () => {
-      const reference = await window.DynamaxDialogs.prompt({ title: 'Post remittance', message: 'Enter the bank or payment reference for this remittance.', label: 'Remittance reference', required: true, confirmText: 'Post remittance' });
+      const reference = await window.DynamaxDialogs.prompt({ title: 'Post remittance', message: 'Confirm only after Accounts receives the funds. Enter the bank or payment reference. This does not transfer money.', label: 'Remittance reference', required: true, confirmText: 'Post remittance' });
       if (reference === null) return;
       try {
         await runButtonAction(button, 'Posting...', async () => {
@@ -12661,7 +12672,7 @@ function executiveMetricCharts() {
           Value: Number(point.value ?? point.total ?? point.count ?? point.y ?? 0)
         };
       });
-      return verticalBars(metric.label, rows, 'Label', 'Value', ['blue', 'emerald', 'purple', 'gold', 'coral'][index % 5]);
+      return verticalBars(metric.label, rows, 'Label', 'Value', ['blue', 'emerald', 'purple', 'gold', 'coral'][index % 5], metric);
     });
 }
 

@@ -48,7 +48,7 @@ function createHistoryDateWorkspace({ panel, scope, load, title, header }) {
     // Current registers do not require a date choice. Opening this disclosure
     // is a local UI action; only submitting its dates requests history.
     const dateControls = !config.required && !config.pending
-      ? `<details data-history-options${validHistoryDates(selected) ? ' open' : ''}><summary>History by date</summary>${fields}</details>`
+      ? `<details data-history-options${module === 'members' || validHistoryDates(selected) ? ' open' : ''}><summary>History by date</summary>${fields}</details>`
       : fields;
     toolbar.innerHTML = (header?.(module) || '') + dateControls;
     if (module === 'payroll') toolbar.querySelector('[role="status"]').textContent = 'Payroll includes the selected months. Year-to-date totals include earlier months in the same year.';
@@ -88,7 +88,14 @@ function createHistoryDateWorkspace({ panel, scope, load, title, header }) {
     }
     return true;
   }
-  return { range, show, clear() { ranges.clear(); toolbar?.remove(); toolbar = null; } };
+  function includeDate(module, date) {
+    const selected = range(module);
+    const day = {fromDate: date, toDate: date};
+    if (!validHistoryDates(day) || (selected.fromDate <= date && date <= selected.toDate)) return;
+    ranges.set(key(module), day);
+    show(module);
+  }
+  return { range, show, includeDate, clear() { ranges.clear(); toolbar?.remove(); toolbar = null; } };
 }
 
 window.DynamaxHistoryDates = { HISTORY_MODULES, validHistoryDates, datedHistoryBody, createHistoryDateWorkspace };

@@ -1,6 +1,6 @@
 import { modulePermissionRole } from './module-authority.js';
 import { loadDatedHistory } from './history-date-range.js';
-import { getDocument, listCollection, upsertDocument } from './firestore.js';
+import { batchCommitDocuments, getDocument, listCollection, upsertDocument } from './firestore.js';
 import {
   CHURCH_COLLECTIONS,
   churchCollectionPath,
@@ -345,9 +345,9 @@ export async function listChurchFunds(env, user, body = {}) {
     ok: true,
     branchId,
     capabilities,
-    funds: funds.sort((a, b) => clean(a.Name).localeCompare(clean(b.Name))),
+    funds: funds.filter(row => !row.DeletedAt).sort((a, b) => clean(a.Name).localeCompare(clean(b.Name))),
     mappings: visibleMappings.sort((a, b) => clean(a.FundId).localeCompare(clean(b.FundId))),
-    givingTypes: visibleGivingTypes,
+    givingTypes: visibleGivingTypes.filter(row => !row.DeletedAt),
     chart: publicChart,
     audit: audit.sort((a, b) => clean(b.Timestamp).localeCompare(clean(a.Timestamp))).slice(0, 100)
   };
@@ -368,7 +368,8 @@ export async function saveGivingType(env, user, body = {}) {
   const validated = validateGivingTypeAccount(givingType, scopedChart, givingTypes);
   const path = churchCollectionPath(CHURCH_COLLECTIONS.givingTypes, branchId);
   const id = safeChurchDocumentId(validated.GivingTypeId);
-  const existing = await getDocument(env, path, id).catch(() => null);
+  const existing = await getDocument(env, path, id);
+  if (existing?.DeletedAt) throw inputError('This ID belongs to a deleted item. Choose a new ID.');
   const payload = {
     ...(existing || {}),
     ...validated,
@@ -378,7 +379,7 @@ export async function saveGivingType(env, user, body = {}) {
     UpdatedBy: actorName(user)
   };
   delete payload.__id; delete payload.__name;
-  await upsertDocument(env, path, id, payload);
+  await upsertDocument(env, path, id, payload, existing ? {updateTime: existing.__updateTime} : {exists: false});
   await writeFundAudit(
     env,
     branchId,
@@ -402,7 +403,8 @@ export async function saveChurchFund(env, user, body = {}) {
   const fund = normalizeChurchFund(body.fund || body.Fund || body, branchId);
   const path = churchCollectionPath(CHURCH_COLLECTIONS.funds, branchId);
   const id = safeChurchDocumentId(fund.FundId);
-  const existing = await getDocument(env, path, id).catch(() => null);
+  const existing = await getDocument(env, path, id);
+  if (existing?.DeletedAt) throw inputError('This ID belongs to a deleted item. Choose a new ID.');
   const payload = {
     ...(existing || {}), ...fund,
     CreatedAt: existing?.CreatedAt || nowIso(),
@@ -410,7 +412,7 @@ export async function saveChurchFund(env, user, body = {}) {
     UpdatedAt: nowIso(), UpdatedBy: actorName(user)
   };
   delete payload.__id; delete payload.__name;
-  await upsertDocument(env, path, id, payload);
+  await upsertDocument(env, path, id, payload, existing ? {updateTime: existing.__updateTime} : {exists: false});
   await writeFundAudit(env, branchId, user, existing ? 'UPDATE' : 'CREATE', 'Fund', fund.FundId, `${fund.Name} | ${fund.FundType}`);
   return { ok: true, message: existing ? 'Fund updated.' : 'Fund created.', fund: payload };
 }
@@ -425,7 +427,7 @@ export async function saveFundMapping(env, user, body = {}) {
     churchCollectionPath(CHURCH_COLLECTIONS.funds, branchId),
     safeChurchDocumentId(mapping.FundId)
   ).catch(() => null);
-  if (!fund) throw inputError('The selected fund does not exist in this branch.');
+  if (!fund || fund.DeletedAt) throw inputError('The selected fund does not exist in this branch.');
   const chart = accountingChartForEdition(
     await listCollection(env, 'chartOfAccounts').catch(() => []),
     organization.Edition
@@ -450,8 +452,41 @@ export async function saveFundMapping(env, user, body = {}) {
   return { ok: true, message: existing ? 'Fund accounting mapping updated.' : 'Fund accounting mapping created.', mapping: payload };
 }
 
+export function fundDeletionWrites(user, branchId, giving, id, row) {
+  requireCapability(user, giving ? 'canManageGivingTypes' : 'canManageFunds');
+  const field = giving ? 'GivingTypeId' : 'FundId';
+  if (!id || !row?.__updateTime || row.DeletedAt || row[field] !== id ||
+      (row.BranchId && row.BranchId !== branchId)) throw inputError('Item unavailable. Refresh and select again.');
+  const now = nowIso();
+  const actor = actorName(user);
+  const data = {Active: 'NO', AllowOnline: 'NO', DeletedAt: now, DeletedBy: actor, UpdatedAt: now, UpdatedBy: actor};
+  const auditId = 'FUND-' + crypto.randomUUID();
+  return [
+    {collectionPath: churchCollectionPath(giving ? CHURCH_COLLECTIONS.givingTypes : CHURCH_COLLECTIONS.funds, branchId),
+      documentId: safeChurchDocumentId(id), updateTime: row.__updateTime, data, updateMask: Object.keys(data)},
+    {collectionPath: churchCollectionPath(CHURCH_COLLECTIONS.fundAudit, branchId), documentId: auditId, exists: false,
+      data: {AuditId: auditId, Timestamp: now, Action: 'DELETE', EntityType: giving ? 'Giving Type' : 'Fund',
+        EntityId: id, BranchId: branchId, Actor: actor, ActorUsername: clean(user.username || user.Username),
+        ActorRole: clean(user.role || user.Role), Details: clean(row.Name) + ' removed from active setup. History retained.'}}
+  ];
+}
+
+async function deleteFundItem(env, user, body, giving) {
+  await requireFundsEdition(env);
+  requireCapability(user, giving ? 'canManageGivingTypes' : 'canManageFunds');
+  const branchId = resolveMembershipBranch(user, body.BranchId || body.branchId);
+  const id = clean(giving ? body.GivingTypeId : body.FundId);
+  if (!id) throw inputError('Select an item first.');
+  const path = churchCollectionPath(giving ? CHURCH_COLLECTIONS.givingTypes : CHURCH_COLLECTIONS.funds, branchId);
+  const row = await getDocument(env, path, safeChurchDocumentId(id));
+  await batchCommitDocuments(env, fundDeletionWrites(user, branchId, giving, id, row));
+  return {ok: true, message: 'Removed from active setup. History retained.'};
+}
+
 export async function handleChurchFundAction(env, user, body = {}) {
   const action = lower(body.Action || body.action || 'list');
+  if (action === 'deletechurchfund' || action === 'deletechurchgivingtype')
+    return deleteFundItem(env, user, body, action === 'deletechurchgivingtype');
   if (['list', 'getchurchfunds'].includes(action)) return listChurchFunds(env, user, body);
   if (['savefund', 'savechurchfund'].includes(action)) return saveChurchFund(env, user, body);
   if (['savemapping', 'savechurchfundmapping'].includes(action)) return saveFundMapping(env, user, body);

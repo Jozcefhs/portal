@@ -924,7 +924,7 @@ const VERIFIED_ACTOR_ACTIONS = new Set([
   'getHotelServices', 'saveHotelRoom', 'saveHotelReservation', 'changeHotelReservationStatus',
   'saveHotelRoomMedia', 'saveHotelKeyDevice', 'saveHotelKeySlot', 'resolveHotelKeyCommand',
   'recordHotelCharge', 'recordHotelPayment', 'setHotelHousekeepingStatus',
-  'getChurchFunds', 'saveChurchFund', 'saveChurchFundMapping',
+  'getChurchFunds', 'saveChurchGivingType', 'deleteChurchGivingType', 'deleteChurchFund', 'saveChurchFund', 'saveChurchFundMapping',
   'getChurchOfferings', 'saveChurchOffering', 'reconcileChurchOffering',
   'approveChurchOffering', 'rejectChurchOffering', 'postChurchOffering',
   // Backward compatibility for desktop builds that emitted lowercase action names.
@@ -1041,7 +1041,7 @@ const BRANCH_BOUND_DEVICE_ACTIONS = new Set([
   'sendOfficialCorrespondence', 'saveExecutiveDashboardPreferences',
   'getChurchMembership', 'saveChurchMember', 'saveChurchHousehold', 'importChurchMembers',
   'getChurchServices', 'saveChurchService', 'saveChurchServiceOccurrence', 'recordChurchAttendance',
-  'getChurchFunds', 'saveChurchFund', 'saveChurchFundMapping',
+  'getChurchFunds', 'saveChurchGivingType', 'deleteChurchGivingType', 'deleteChurchFund', 'saveChurchFund', 'saveChurchFundMapping',
   'getChurchOfferings', 'saveChurchOffering', 'reconcileChurchOffering',
   'approveChurchOffering', 'rejectChurchOffering', 'postChurchOffering',
   'approvechurchoffering', 'rejectchurchoffering', 'postchurchoffering',
@@ -12465,6 +12465,9 @@ async function routeAction(env, action, body = {}, deploymentIdentity = null, pu
         branchId: clean(body.UserBranchId)
       }, body);
     case 'getChurchFunds':
+    case 'deleteChurchFund':
+    case 'deleteChurchGivingType':
+    case 'saveChurchGivingType':
     case 'saveChurchFund':
     case 'saveChurchFundMapping':
       return handleChurchFundAction(env, {
