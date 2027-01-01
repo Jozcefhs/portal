@@ -63,6 +63,7 @@ function fixture({ edition = 'school', role = 'HR Manager', branch = 'north', pr
     },
     batchCommitLiteralDocuments: commit,
     createDocumentIfAbsent: async (_env, collection, id, data) => {
+      if (state.beforeDraftCreate) await state.beforeDraftCreate();
       if (state.failDraftCreate) throw new Error('Draft persistence outcome unknown');
       if (records.has(`${collection}/${id}`)) return { created: false, document: clone(records.get(`${collection}/${id}`)) };
       await commit({}, [{ collectionPath: collection, documentId: id, data, exists: false }]);
@@ -461,6 +462,13 @@ test('private PDF ownership, existence and content integrity are checked before 
 
 test('concurrent immutable draft creation cleans only the confirmed losing object', async () => {
   const f = fixture(); f.state.uniquePdfs = true;
+  // Force both requests past the initial lookup before either can persist.
+  let arrived = 0, release;
+  const both = new Promise(resolve => { release = resolve; });
+  f.state.beforeDraftCreate = () => {
+    if (++arrived === 2) release();
+    return both;
+  };
   const drafts = await Promise.all([f.draft(), f.draft()]);
   assert.equal(drafts[0].LetterId, drafts[1].LetterId); assert.equal(drafts[0].PdfBase64, drafts[1].PdfBase64);
   assert.equal(f.objects.size, 1); assert.equal(f.storageCalls.filter(([operation]) => operation === 'delete').length, 1);
