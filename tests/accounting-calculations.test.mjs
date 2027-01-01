@@ -946,6 +946,7 @@ test('receivables card can use outstanding invoices when journals are not yet sy
     AcademicSession: '2026/2027',
     Term: 'First Term',
     Date: '2026-09-01',
+    CreditUpdatedAt: '2026-10-01',
     Debit: 100000,
     Credit: 30000,
     Balance: 70000
@@ -957,6 +958,7 @@ test('receivables card can use outstanding invoices when journals are not yet sy
     AcademicSession: '2026/2027',
     Term: 'First Term',
     Date: '2026-09-10',
+    CreditUpdatedAt: '2026-10-01',
     Debit: 5000,
     Credit: 7000,
     Balance: 0
@@ -1011,6 +1013,7 @@ test('overpayment beyond invoice balance moves to overpayment liability not nega
     AcademicSession: '2026/2027',
     Term: 'First Term',
     Date: '2026-09-01',
+    CreditUpdatedAt: '2026-10-01',
     Debit: 100000,
     Credit: 100000,
     Balance: 0
@@ -1039,6 +1042,7 @@ test('receivables card uses outstanding invoices when receivables ledger has no 
     AcademicSession: '2026/2027',
     Term: 'First Term',
     Date: '2026-09-10',
+    CreditUpdatedAt: '2026-10-01',
     Debit: 25000,
     Credit: 10000,
     Balance: 15000
