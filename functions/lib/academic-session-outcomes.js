@@ -207,7 +207,9 @@ export function cumulativeReadiness(members, reports, scores, policy, existing =
           ? 'Incomplete score' : saved == null || Number(saved) !== Number(current)
             || marksDiffer(subject.ComponentScores,score.ComponentScores) ? 'Recalculation required' : '';
         if (reason) issues.push({...base, Subject:subject.SubjectName || subject.SubjectId, SheetId:subject.SheetId,
-          Saved:saved, Current:current, Reason:reason});
+          Saved:saved, Current:current, Reason:reason,
+          ...(reason==='Recalculation required' && final.length && report.ResultId && subject.SubjectId
+            && saved!=null && Number.isFinite(Number(saved)) ? {ResultId:report.ResultId,SubjectId:subject.SubjectId} : {})});
       }
 
     }

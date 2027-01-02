@@ -21770,8 +21770,48 @@ function bindAcademicManagement() {
       if(!current())return;
       const {issues,ready,total}=readiness;
       box.innerHTML='<h3>Cumulative Result Readiness Check</h3><p>'+ready.length+' of '+total+' pupils ready. '+(total-ready.length)+' held for review.</p>';
+      for(const row of readiness.decisions||[]){
+        const note=document.createElement('p');
+        note.textContent=[row.StudentRef,row.Term,row.Subject,'Published '+row.Saved+' / current '+row.Current,
+          row.Decision==='retain'?'Published score retained':'Correction accepted, awaiting republication',
+          row.Officer,row.DecidedAt,row.DecisionReason].join(' · ');
+        box.append(note);
+      }
+      const choices=academicManagementData.permissions?.canPublishResults?issues.filter(x=>x.DecisionId):[];
+      const selected=new Set();
+      if(choices.length){
+        box.insertAdjacentHTML('beforeend','<p>Tick one or more discrepancies in this classroom (up to 100). A decision applies only to the displayed versions of the marks.</p><div data-decisions><button type="button">Select all</button> <button type="button">Retain published scores</button> <button type="button">Accept corrected scores</button> <span aria-live="polite"></span></div>');
+        const toolbar=box.querySelector('[data-decisions]');
+        const [all,retain,accept]=toolbar.querySelectorAll('button');
+        const refresh=()=>{
+          retain.disabled=accept.disabled=!selected.size||selected.size>100;
+          all.textContent=selected.size===choices.length?'Clear selection':'Select all';
+          toolbar.querySelector('span').textContent=selected.size+' selected';
+        };
+        all.onclick=()=>{
+          const on=selected.size!==choices.length;
+          for(const cb of box.querySelectorAll('[data-pick-mark]')){cb.checked=on;cb.onchange();}
+        };
+        refresh();
+        for(const [button,Decision] of [[retain,'retain'],[accept,'accept']]){
+          button.onclick=()=>runButtonAction(button,'Reviewing…',async()=>{
+            const picked=choices.filter(x=>selected.has(x.DecisionId));
+            const message=Decision==='retain'?'Use the published marks for cumulative calculation. Scorebook edits remain visible.':
+              'Keep these pupils on hold until you recalculate and republish. This decision alone leaves published results unchanged.';
+            const reason=await window.DynamaxDialogs.prompt({title:Decision==='retain'?'Retain published scores':'Accept corrected scores',
+              message:message+' Selected marks ('+picked.length+'). '+picked.map(x=>[x.StudentRef,x.Term,x.Subject,x.Saved+' / '+x.Current].join(' ')).join(' · '),
+              label:'Reason for all selected marks (required, up to 500 characters)',required:true,confirmText:'Record decision'});
+            if(reason==null||!current()||!toolbar.isConnected)return;
+            if(!reason.trim()||reason.trim().length>500)throw Error('Enter a reason of up to 500 characters.');
+            await academicManagementRequest('decideCumulativeDiscrepancies',{SchoolSection:section,SessionId:sessionId,TermId:termId,
+              ClassId:arm.ClassId,ArmId:arm.ArmId,Decision,DecisionReason:reason.trim(),DecisionIds:picked.map(x=>x.DecisionId)});
+            if(current())await previewCumulative(arm);
+          }).catch(e=>{toolbar.querySelector('span').textContent=e.message;});
+        }
+        toolbar.updateCount=refresh;
+      }
       if(issues.length) {
-        box.insertAdjacentHTML('beforeend','<p>For changed marks, open the term results, withdraw the affected publications, recalculate, then use Batch result actions to review, approve and republish. Check again after republication. Manual locking is optional for unchanged published results.</p><div class="admin-table-wrap"><table><thead><tr>'+
+        box.insertAdjacentHTML('beforeend','<p>For accepted corrections, open the term results, withdraw the affected publications, recalculate, then use Batch result actions to review, approve and republish. Check again after republication. Manual locking is optional for unchanged published results.</p><div class="admin-table-wrap"><table><thead><tr>'+
           ['Pupil','Subject','Term','Saved result','Current score','Status','Actions'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody></tbody></table></div>');
         for(const item of issues) {
           const tr=box.querySelector('tbody').insertRow();
@@ -21779,6 +21819,16 @@ function bindAcademicManagement() {
           for(const value of [name===item.StudentRef?name:name+' · '+item.StudentRef,item.Subject,item.Term,item.Saved,item.Current,item.Reason])
             tr.insertCell().textContent=value ?? '—';
           const cell=tr.insertCell();
+          if(choices.includes(item)){
+            const cb=document.createElement('input');
+            cb.type='checkbox';cb.dataset.pickMark='';
+            cb.setAttribute('aria-label','Select '+item.StudentRef+' '+item.Term+' '+item.Subject);
+            cb.onchange=()=>{
+              if(cb.checked)selected.add(item.DecisionId);else selected.delete(item.DecisionId);
+              box.querySelector('[data-decisions]').updateCount();
+            };
+            tr.cells[0].prepend(cb);
+          }
           const link=(text,fn)=>{
             const button=document.createElement('button');
             button.type='button';button.className='secondary';button.textContent=text;

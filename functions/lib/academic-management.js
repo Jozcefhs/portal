@@ -8364,6 +8364,53 @@ function academicCumulativeResultId(scope, sessionId, classId, armId, studentRef
   return academicId('cumulative-result', scope.branchId, scope.section, sessionId, classId, armId, studentRef);
 }
 
+
+const decisionCollection='academicCumulativeDecisions';
+export async function applyCumulativeDecisions(scope,members,reports,scores,readiness,load){
+  const items=readiness.issues.filter(x=>x.ResultId && x.Reason==='Recalculation required');
+  if(!items.length)return readiness;
+  const ids=await Promise.all(items.map(async x=>{
+    const r=reports.find(r=>r.ResultId===x.ResultId);
+    const s=scores.find(s=>lower(s.SheetId)===lower(x.SheetId)&&lower(s.StudentRef)===lower(x.StudentRef));
+    const material=JSON.stringify([scope.branchId,scope.section,r.SessionId,x.TermId,x.StudentRef,x.ResultId,x.SubjectId,x.SheetId,
+      r.__updateTime,r.CalculatedAt,r.PublishedAt,s.__updateTime,s.UpdatedAt,x.Saved,x.Current,
+      r.Subjects.find(t=>t.SubjectId===x.SubjectId)?.ComponentScores,s.ComponentScores]);
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(material));
+    return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+  }));
+  const rows=await load(ids),decisions=[];
+  items.forEach((x,i)=>{
+    const row=rows[i];
+    if(!row){x.DecisionId=ids[i];return;}
+    if(row.DecisionId!==ids[i] || !['retain','accept'].includes(row.Decision))throw failure('Invalid cumulative decision.',409);
+    x.Decision=row.Decision;
+    decisions.push(row);
+    if(row.Decision==='accept')x.Reason='Correction accepted - recalculate and republish';
+  });
+  const issues=readiness.issues.filter(x=>x.Decision!=='retain');
+  const held=new Set(issues.map(x=>lower(x.StudentRef)));
+  return {...readiness,issues,decisions,ready:members.map(m=>m.StudentRef).filter(ref=>!held.has(lower(ref)))};
+}
+
+export function cumulativeDecisionWrites(user,scope,sessionId,readiness,input){
+  requireCapability(user,'canPublishResults');
+  const {Decision,DecisionIds:ids}=input;
+  const reason=typeof input.DecisionReason==='string'?input.DecisionReason.trim():'';
+  if(!reason || reason.length>500)throw failure('Enter a reason of up to 500 characters.');
+  if(!['retain','accept'].includes(Decision)||!Array.isArray(ids)||!ids.length||ids.length>100||new Set(ids).size!==ids.length)
+    throw failure('Choose a decision and 1 to 100 different discrepancies.');
+  const BatchId=crypto.randomUUID(),DecidedAt=nowIso();
+  return ids.flatMap(id=>{
+    const item=readiness.issues.find(x=>x.DecisionId && x.DecisionId===id);
+    if(!item)throw failure('This selection changed or was already decided. Refresh readiness.',409);
+    const data={...item,BranchId:scope.branchId,SchoolSection:scope.section,SessionId:sessionId,
+      Decision,DecisionReason:reason,BatchId,DecidedAt,Officer:actorName(user),Username:actorUsername(user),Role:clean(user.role||user.Role)};
+    return [{collectionPath:decisionCollection,documentId:id,exists:false,data},
+      auditWrite(user,Decision==='retain'?'RETAIN_PUBLISHED':'ACCEPT_CORRECTED','cumulativeDecision',{...data,RecordId:id},
+        [BatchId,item.Term,item.Subject,'Published '+item.Saved,'Scorebook '+item.Current,reason].join(' | '))];
+  });
+}
+
 async function checkCumulativeSources(env,scope,members,policy,existing = []) {
   const refs = uniqueIds(members.map(row=>row.StudentRef));
   const reports = [], readTime = nowIso();
@@ -8375,10 +8422,13 @@ async function checkCumulativeSources(env,scope,members,policy,existing = []) {
   }
   const subjects = reports.flatMap(row=>row.Subjects || []).filter(row=>row.SheetId);
   const scores = subjects.length ? await loadAcademicCalculationScores(env,scope,subjects) : [];
-  return {reports,readiness:cumulativeReadiness(members,reports,scores,policy.Cumulative,existing)};
+  const readiness=cumulativeReadiness(members,reports,scores,policy.Cumulative,existing);
+  return {reports,readiness:await applyCumulativeDecisions(scope,members,reports,scores,readiness,
+    ids=>getDocuments(env,decisionCollection,ids))};
 }
 
-export async function calculateAcademicCumulativeResults(env, user = {}, input = {}) {
+export async function calculateAcademicCumulativeResults(env, user = {}, input = {}, decide=false) {
+  if(decide)requireCapability(user,'canPublishResults');
   const context = await academicTermResultContext(env, user, input, 'canCalculateCumulativeResults');
   const { scope, state, session, term, schoolClass, arm, policy, policyRevisionIds, policyFingerprint } = context;
   const cumulativeIssues = academicCumulativePolicyIssues(policy);
@@ -8392,6 +8442,11 @@ export async function calculateAcademicCumulativeResults(env, user = {}, input =
   const existingResults = state.cumulativeResults.filter((row) => row.SessionId === session.SessionId
     && row.ClassId === schoolClass.ClassId && row.ArmId === arm.ArmId);
   const {reports, readiness} = await checkCumulativeSources(env,scope,memberships,policy,existingResults);
+  if(decide){
+    const writes=cumulativeDecisionWrites(user,scope,session.SessionId,readiness,input);
+    await commitAcademicBatch(env,writes,'A decision already exists. Refresh readiness.');
+    return {ok:true,recorded:writes.length/2};
+  }
   if (input.ReadinessOnly === true) return {ok:true, readiness};
   if (readiness.issues.length && input.ProceedUnaffected !== true)
     throw failure('Run the cumulative readiness check and resolve or exclude affected pupils.',409,'CUMULATIVE_NOT_READY');
@@ -11664,6 +11719,7 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
   if (['changeacademictermresultstatus', 'changetermresultstatus'].includes(action)) return changeAcademicTermResultStatus(env, user, input);
   if (action === 'batchchangeacademicresultstatus') return batchChangeAcademicResultStatus(env, user, input);
   if (['saveacademictermresultremarks', 'savetermresultremarks'].includes(action)) return saveAcademicTermResultRemarks(env, user, input);
+  if (action === 'decidecumulativediscrepancies') return calculateAcademicCumulativeResults(env,user,{...input,View:'outcomes'},true);
   if (action === 'previewcumulativereadiness') return calculateAcademicCumulativeResults(env,user,{...input,View:'outcomes',ReadinessOnly:true});
   if (['calculateacademiccumulativeresults', 'calculatecumulativeresults'].includes(action)) return calculateAcademicCumulativeResults(env, user, input);
   if (['changeacademiccumulativestatus', 'changecumulativeresultstatus'].includes(action)) return changeAcademicCumulativeStatus(env, user, input);

@@ -953,7 +953,7 @@ const VERIFIED_ACTOR_ACTIONS = new Set([
   'previewAcademicCbtLateEntry', 'createAcademicCbtLateEntry',
   'calculateAcademicTermResults', 'calculateAcademicMidTermResults', 'previewAcademicTermResultWithdrawal',
   'changeAcademicTermResultStatus', 'saveAcademicTermResultRemarks',
-  'previewCumulativeReadiness', 'calculateAcademicCumulativeResults', 'changeAcademicCumulativeStatus', 'saveAcademicCumulativeResultRemarks',
+  'decideCumulativeDiscrepancies', 'previewCumulativeReadiness', 'calculateAcademicCumulativeResults', 'changeAcademicCumulativeStatus', 'saveAcademicCumulativeResultRemarks',
   'calculateAcademicPromotionDecisions', 'saveAcademicPromotionOutcome', 'saveAcademicProbationResit',
   'changeAcademicPromotionStatus', 'createAcademicTranscriptDraft', 'changeAcademicTranscriptStatus',
   'getAccountingRequisitionDocument', 'syncAccountingRevenue', 'saveChartAccount',
@@ -1030,7 +1030,7 @@ const BRANCH_BOUND_DEVICE_ACTIONS = new Set([
   'acknowledgeAcademicCbtImport', 'prepareLocalCbtIdentityPackage',
   'calculateAcademicTermResults', 'calculateAcademicMidTermResults', 'previewAcademicTermResultWithdrawal',
   'changeAcademicTermResultStatus', 'saveAcademicTermResultRemarks',
-  'previewCumulativeReadiness', 'calculateAcademicCumulativeResults', 'changeAcademicCumulativeStatus', 'saveAcademicCumulativeResultRemarks',
+  'decideCumulativeDiscrepancies', 'previewCumulativeReadiness', 'calculateAcademicCumulativeResults', 'changeAcademicCumulativeStatus', 'saveAcademicCumulativeResultRemarks',
   'calculateAcademicPromotionDecisions', 'saveAcademicPromotionOutcome', 'saveAcademicProbationResit',
   'changeAcademicPromotionStatus', 'createAcademicTranscriptDraft', 'changeAcademicTranscriptStatus',
   'moveAcademicStudentMembership', 'withdrawAcademicStudentMembership', 'reinstateAcademicStudentMembership',
@@ -12312,6 +12312,7 @@ async function routeAction(env, action, body = {}, deploymentIdentity = null, pu
     case 'previewAcademicTermResultWithdrawal':
     case 'changeAcademicTermResultStatus':
     case 'saveAcademicTermResultRemarks':
+    case 'decideCumulativeDiscrepancies':
     case 'previewCumulativeReadiness':
     case 'calculateAcademicCumulativeResults':
     case 'changeAcademicCumulativeStatus':
