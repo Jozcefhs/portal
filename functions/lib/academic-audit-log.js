@@ -111,12 +111,39 @@ export function termCorrectionRows(scope,sheets,events,ref,names){
     groups.get(row.RecordId).push(key?{...row,ScoreCorrections:(row.ScoreCorrections||[]).filter(selected),Changes:(row.Changes||[]).filter(selected)}:row);
   }
   return sheets.filter(s=>matches(s)&&s.TermId===scope.TermId&&s.SessionId===scope.SessionId).flatMap(s=>
-    scoreCorrectionHistory(groups.get(s.__id||s.SheetId)||[],s.AssessmentComponents)
+    scoreCorrectionHistory(groups.get(s.__id||s.SheetId)||[],s.AssessmentComponents,s)
       .map(row=>({...row,subject:names.get(s.SubjectId)||s.SubjectName||'Unnamed subject'})))
     .sort((a,b)=>String(b.changedAt).localeCompare(String(a.changedAt)));
 }
 
-export function scoreCorrectionHistory(events, components = []) {
+export function scoreCorrectionHistory(events, components = [], sheet = {}) {
+  // Track the latest event even when a change is hidden as a duplicate or initial entry.
+  const latest=new Map();
+  const keyFor=(ref,id)=>JSON.stringify([clean(ref).toLowerCase(),id]);
+  const fields=new Map();
+  for(const component of components||[]){
+    for(const part of component.ScoreParts?.length?component.ScoreParts:[null]){
+      const label=[component.Name||component.Id,part?.Id].filter(Boolean).join(' / ');
+      fields.set(label,fields.has(label)?null:[component.Id,part?.Id].filter(Boolean).join(':'));
+    }
+  }
+  function track(event,ref,id){
+    if(!id)return;
+    const key=keyFor(ref,id),stamp=event.__createTime||event.Timestamp;
+    const old=latest.get(key);
+    if(!old||stamp>old.stamp)latest.set(key,{stamp});
+  }
+  for(const event of events){
+    for(const pupil of event.ScoreCorrections||[])for(const cell of pupil.Cells||[])track(event,pupil.StudentRef,cell.CellId);
+    for(const c of event.Changes||[])track(event,c.StudentRef,fields.get(c.Field));
+  }
+  function candidate(event,ref,id,before,after){
+    const stamp=event.__createTime||event.Timestamp;
+    if(!id||!stamp||!event.AuditId||!sheet.__updateTime||sheet.Status!=='Draft'||sheet.ScoreEditingReactivated!==true||
+      latest.get(keyFor(ref,id))?.stamp!==stamp || !Number.isFinite(before)||!Number.isFinite(after)||before===after)return {};
+    return {reversal:{SheetId:sheet.SheetId,SheetRevisionToken:sheet.__updateTime,ClassId:sheet.ClassId,ArmId:sheet.ArmId,
+      SubjectId:sheet.SubjectId,StudentRef:ref,CellId:id,AuditId:event.AuditId,Before:before,After:after}};
+  }
   const identity = value => clean(value).toLowerCase();
   const reactivations = new Map();
   for (const event of events) {
@@ -141,6 +168,7 @@ export function scoreCorrectionHistory(events, components = []) {
           detailed.set(key,(detailed.get(key)||0)+1);
         }
         history.push({
+          ...candidate(event,pupil.StudentRef,cell.CellId,cell.Before?.RawScore,cell.After?.RawScore),
           studentRef:pupil.StudentRef, assessment:[label,part].filter(Boolean).join(' · '),
           before:cell.Before?.RawScore ?? cell.Before?.State ?? 'Unrecorded',
           after:cell.After?.RawScore ?? cell.After?.State ?? 'Unrecorded',
@@ -162,7 +190,7 @@ export function scoreCorrectionHistory(events, components = []) {
       if(!c.StudentRef||!c.Field||(!c.Reason&&(c.Before==null||['','missing'].includes(identity(c.Before))))||String(c.Before)===String(c.After)) continue;
       const key=batchKey(event,c.StudentRef,c.Before,c.After);
       if(detailed.get(key)){detailed.set(key,detailed.get(key)-1);continue;}
-      history.push({studentRef:c.StudentRef,assessment:c.Field,before:c.Before,after:c.After??'Missing',
+      history.push({...candidate(event,c.StudentRef,fields.get(c.Field),c.Before,c.After),studentRef:c.StudentRef,assessment:c.Field,before:c.Before,after:c.After??'Missing',
         reason:c.Reason,reactivatedBy:c.ReactivatedBy,reactivatedAt:c.ReactivatedAt,reactivationReason:c.ReactivationReason,
         changedBy:event.Actor||event.ActorUsername,changedAt:event.Timestamp,source:'Activity log · '+event.Action.split('_')[0].toLowerCase()});
     }

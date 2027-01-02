@@ -21134,10 +21134,25 @@ function bindAcademicManagement() {
   const historyButton = scorebookForm?.querySelector('[data-academic-score-history]');
   historyButton?.addEventListener('click', async () => {
     try {
-      const {openScoreCorrectionHistory} = await import('./academic-audit-log.js?v=published-reasons');
+      const {openScoreCorrectionHistory} = await import('./academic-audit-log.js?v=history722');
       const historyScope=staffWorkspaceReadScope();
       const {section,sessionId,termId}=academicManagementFilters;
       if (historyButton.isConnected) openScoreCorrectionHistory({
+        reverse:academicManagementData.permissions?.canManageScoreCorrections?async(action,payload)=>{
+          if(!historyButton.isConnected||historyScope!==staffWorkspaceReadScope()||academicManagementFilters.termId!==termId||
+            academicManagementFilters.sessionId!==sessionId||academicManagementFilters.section!==section)throw Error('Reopen the current scorebook.');
+          if(scorebookForm?.dataset.scoreDirty==='true')throw Error('Save or discard your other score edits first.');
+          return academicManagementRequest(action,{...payload,SchoolSection:section,SessionId:sessionId,TermId:termId});
+        }:null,
+        refreshSheet:async()=>{
+          if(!historyButton.isConnected||historyScope!==staffWorkspaceReadScope())return;
+          try{
+            const sheet=(academicManagementData.scoreSheets||[]).find(s=>s.SheetId===historyButton.dataset.academicScoreHistory)||academicManagementData.scorebookSnapshot?.sheet;
+            if(sheet?.SheetId!==historyButton.dataset.academicScoreHistory)throw Error('Reload the selected sheet.');
+            const data=await academicManagementRequest('getAcademicScorebookContext',academicScoreSheetRequestPayload(sheet));
+            if(historyButton.isConnected&&historyScope===staffWorkspaceReadScope()&&scorebookForm.dataset.scoreDirty!=='true')renderAcademicManagement(data,data.message);
+          }catch{setStatus(document.getElementById('academicManagementStatus'),'Reload the scorebook to confirm the latest marks.','bad');}
+        },
         branch:document.getElementById('staffBranchSearch')?.value||selectedBranchId,
         period:[academicFind(academicRecordRows('term'),termId)?.Name,academicFind(academicRecordRows('session'),sessionId)?.Name].filter(Boolean).join(' · '),
         request: async (options) => {

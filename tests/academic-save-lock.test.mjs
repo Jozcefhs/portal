@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {scoreCorrectionHistory} from '../functions/lib/academic-audit-log.js';
 import assert from 'node:assert/strict';
 import vm from './helpers/module-policy-vm.mjs';
 import {readFile} from 'node:fs/promises';
@@ -194,4 +195,42 @@ test('reactivated scorebook previews and reverses only one verified published ra
   assert.equal(f.rows(collections.termResults)[0].Status,'Published');
   assert.equal(f.rows(collections.audit).find(x=>x.Action==='REVERSE_SCORE_CHANGE').Details,'Verified original script');
   await assert.rejects(restore('Verified original script'),/changed/);
+});
+
+test('preview three corrections on one sheet, reject invalid selections and commit with history intact',async()=>{
+ const f=fixture();
+ await f.save([['one',[cell('ca1',97),cell('exam',76)]],['two',[cell('ca1',65)]]]);
+ const admin=f.ctx.academicWebActor({...f.teacher,role:'Super Admin'});
+ f.ctx.scoreCorrectionHistory=scoreCorrectionHistory;
+ f.put(collections.scoreSheets,'sheet',{...f.sheet(),ScoreEditingReactivated:true,ScoreEditingReactivationReason:'Reopen for review'});
+ const sheet=f.sheet();
+ const one=f.score('one');
+ f.put(collections.studentScores,one.ScoreId,{...one,CbtScoreSources:[{CellId:'ca1',AttemptId:'attempt',SourceTestId:'test'}]});
+ const event={...scope,RecordType:'scoreSheet',RecordId:'sheet',AuditId:'edit',Action:'ENTER_SCORE_CHANGES',
+   Timestamp:'2026-11-12',Changes:[{StudentRef:'one',Field:'CA1',Before:71,After:97},
+   {StudentRef:'one',Field:'Exam',Before:62,After:76},{StudentRef:'two',Field:'CA1',Before:0,After:65}]};
+ f.put(collections.audit,'edit',event);
+ f.ctx.queryCollectionPages=async(env,col)=>col===collections.audit?[event]:[];
+ const selection=scoreCorrectionHistory([event],sheet.AssessmentComponents,sheet).map(r=>r.reversal);
+ const call=(Selection,mode='historyPreview',Reason='',user=admin)=>f.ctx.saveAcademicScoreDraft({},user,{...f.payload(),Reason,Selection},mode);
+ const n=f.commits.length;
+ await assert.rejects(call(selection,'historyPreview','',f.teacher),/permitted/);
+ await assert.rejects(call([selection[0],selection[0]]),/only one/);
+ await assert.rejects(call([selection[0],{...selection[1],Before:99}]),/current/);
+ const {targets}=await call(selection);
+ assert.equal(targets.length,3);
+ await assert.rejects(call(targets,'historyRestore','   '),/reason/);
+ await assert.rejects(call([{...targets[0],RevisionToken:'old'}],'historyRestore','Review script'),/preview/);
+ assert.equal(f.commits.length,n);
+ const response=await call(targets,'historyRestore','Checked original score sheets');
+ assert.equal(response.reversed,3);
+ assert.equal(f.commits.length,n+1);
+ assert.deepEqual(plain(f.score('one').ComponentScores.map(x=>x.RawScore)),[71,62]);
+ assert.equal(f.score('two').ComponentScores[0].RawScore,0);
+ assert.equal(f.score('one').ManualScoreCorrections[0].Kind,'CbtCorrection');
+ assert.equal(f.score('one').CbtScoreSources[0].AttemptId,'attempt');
+ const entries=f.rows(collections.audit).filter(e=>e.Action==='REVERSE_SCORE_CHANGE');
+ assert.equal(entries.length,3);
+ assert.ok(entries.every(e=>e.SourceAuditId==='edit'&&e.BatchId===entries[0].BatchId&&e.Details==='Checked original score sheets'));
+ await assert.rejects(call(targets,'historyRestore','Review script'),/current|changed/);
 });

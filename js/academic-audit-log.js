@@ -93,7 +93,18 @@ export function collectPupilReasons(refs,pupilName,previous=[],message=''){
   });
 }
 
-export async function openScoreCorrectionHistory({request, pupilName,period='',branch='',initialSearch=''}) {
+export function reversalGroups(rows){
+  const groups=new Map();
+  for(const row of rows){
+    if(!row.reversal)continue;
+    const {SheetId,ClassId,ArmId,SubjectId,SheetRevisionToken}=row.reversal;
+    if(!groups.has(SheetId))groups.set(SheetId,{SheetId,ClassId,ArmId,SubjectId,SheetRevisionToken,Selection:[]});
+    groups.get(SheetId).Selection.push(row.reversal);
+  }
+  return [...groups.values()];
+}
+
+export async function openScoreCorrectionHistory({request, pupilName,period='',branch='',initialSearch='',reverse,refreshSheet}) {
   const dialog = document.createElement('dialog');
   dialog.className = 'score-layout-review';
   dialog.setAttribute('aria-labelledby','score-history-title');
@@ -123,6 +134,87 @@ export async function openScoreCorrectionHistory({request, pupilName,period='',b
   more.onclick=()=>{limit+=100;render();};
   const all=()=>scope.value==='term';
   const preview=dialog.querySelector('[data-preview]');
+  const selected=new Set();
+  let busy=false,changed=false,tools,selectAll,review,count;
+  function clearSelection(){
+    selected.clear();
+    if(tools){tools.hidden=true;review.disabled=true;}
+  }
+  function updateSelection(){
+    const eligible=printable.filter(c=>c.reversal);
+    review.disabled=busy||!selected.size;
+    selectAll.disabled=busy||!eligible.length;
+    selectAll.textContent=eligible.length&&selected.size===eligible.length?'Clear selection':'Select all eligible';
+    count.textContent=selected.size+' selected · '+eligible.length+' eligible';
+  }
+  if(reverse){
+    tools=document.createElement('div');
+    tools.hidden=true;
+    tools.innerHTML='<button type="button">Select all eligible</button> <button type="button" disabled>Reverse selected changes</button> <span aria-live="polite"></span><p>Only the latest numeric changes on reactivated draft sheets can be selected. Review up to 100 per sheet. Restores the earlier mark in history, which may differ from the published result.</p>';
+    preview.after(tools);
+    [selectAll,review]=tools.querySelectorAll('button');
+    count=tools.querySelector('span');
+    selectAll.onclick=()=>{
+      const list=printable.filter(c=>c.reversal),clear=selected.size===list.length;
+      selected.clear();
+      if(!clear)list.forEach(c=>selected.add(c));
+      render();
+    };
+    dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
+    dialog.addEventListener('close',()=>{if(changed)refreshSheet?.();});
+    review.onclick=async()=>{
+      if(busy||!selected.size)return;
+      const list=printable.filter(r=>selected.has(r)),groups=reversalGroups(list);
+      if(groups.some(g=>g.Selection.length>100)){status.textContent='Choose at most 100 corrections per sheet.';return;}
+      busy=true;
+      const controls=[...dialog.querySelectorAll('button,select,input')].filter(c=>!c.disabled);
+      controls.forEach(c=>c.disabled=true);
+      let saved=0,attempted=false,notice='';
+      try{
+        status.textContent='Checking selected marks against the scorebooks…';
+        for(const group of groups){
+          const result=await reverse('previewHistoryReversal',group);
+          if(result.targets?.length!==group.Selection.length)throw Error('Could not verify all marks. Refresh history.');
+          group.Selection=result.targets;
+        }
+        if(!dialog.open)return;
+        const confirm=document.createElement('dialog');
+        confirm.className='score-layout-review';
+        confirm.innerHTML='<h2>Review score reversals</h2><p>'+list.length+' marks across '+groups.length+' sheet(s). Each sheet saves separately. Published reports stay unchanged. This action is recorded in the audit log.</p>'+
+          '<div class="layout-comparison" style="max-height:40vh;overflow:auto"><table><thead><tr><th>Pupil</th><th>Subject</th><th>Assessment</th><th>Current</th><th>Restore</th></tr></thead><tbody>'+
+          list.map(c=>'<tr>'+[c.name+' · '+c.studentRef,c.subject||'Current sheet',c.assessment,c.after,c.before].map(v=>'<td>'+escape(v)+'</td>').join('')+'</tr>').join('')+
+          '</tbody></table></div><form><label>Reason for every selected reversal (5–500 characters)<textarea required minlength="5" maxlength="500"></textarea></label><button type="button">Cancel</button> <button type="submit">Confirm reversal of '+list.length+' mark(s)</button></form>';
+        document.body.append(confirm);
+        const reason=await new Promise(resolve=>{
+          const field=confirm.querySelector('textarea');
+          confirm.querySelector('button').onclick=()=>confirm.close();
+          confirm.onclose=()=>{confirm.remove();resolve(null);};
+          confirm.querySelector('form').onsubmit=e=>{
+            e.preventDefault();
+            if(field.value.trim().length<5){field.setCustomValidity('Explain the reversal in at least five characters.');field.reportValidity();return;}
+            resolve(field.value.trim());confirm.close();
+          };
+          field.oninput=()=>field.setCustomValidity('');
+          confirm.showModal();
+        });
+        if(!reason){notice='Cancelled. No scores were changed.';return;}
+        for(const group of groups){
+          attempted=true;
+          status.textContent='Reversed '+saved+' of '+list.length+' marks…';
+          const result=await reverse('reverseHistoryMarks',{...group,Reason:reason});
+          if(result.reversed!==group.Selection.length)throw Error('Save could not be confirmed.');
+          saved+=result.reversed;
+        }
+        notice=saved+' marks reversed. Lock recorded scores before submitting.';
+      }catch(error){
+        notice=saved+' of '+list.length+' reversals confirmed. '+error.message+' Check history before retrying.';
+      }finally{
+        busy=false;controls.forEach(c=>c.disabled=false);
+        if(attempted){changed=true;await load();}
+        if(notice)status.textContent=notice+(attempted?' '+status.textContent:'');
+      }
+    };
+  }
   let printable=[];
   preview.onclick=()=>{
     if(!printable.length)return;
@@ -139,6 +231,7 @@ export async function openScoreCorrectionHistory({request, pupilName,period='',b
     doc.querySelector('nav button:last-child').onclick=()=>win.close();
   };
   async function load(){
+    clearSelection();
     const ticket=++generation;
     rows=[];body.replaceChildren();more.hidden=true;loaded=false;limit=100;preview.disabled=true;printable=[];
     status.textContent='Loading recorded corrections…';
@@ -166,6 +259,20 @@ export async function openScoreCorrectionHistory({request, pupilName,period='',b
       if(all()&&Number.isInteger(checked))status.textContent+=' Sheets checked: '+checked+'.';
       printable=matches;preview.disabled=!matches.length;
       body.innerHTML = matches.slice(0,limit).map(rowHtml).join('');
+      if(tools){
+        tools.hidden=false;
+        [...body.rows].forEach((tr,i)=>{
+          const row=matches[i];
+          if(!row.reversal)return;
+          const cb=document.createElement('input');
+          cb.type='checkbox';cb.checked=selected.has(row);
+          cb.style.cssText='display:inline-block;width:15px!important;height:15px!important;min-height:0!important;margin:0 6px 0 0;vertical-align:middle';
+          cb.setAttribute('aria-label','Select '+row.studentRef+' '+row.assessment);
+          cb.onchange=()=>{if(cb.checked)selected.add(row);else selected.delete(row);updateSelection();};
+          tr.cells[0].prepend(cb);
+        });
+        updateSelection();
+      }
     }
     function rowHtml(c){
       return `<tr><td>${escape(c.name)}${c.name !== c.studentRef ? '<br>'+escape(c.studentRef) : ''}</td>
@@ -176,12 +283,12 @@ export async function openScoreCorrectionHistory({request, pupilName,period='',b
   form.onsubmit=e=>{e.preventDefault();load();};
   form.querySelector('[data-refresh]').onclick=load;
   function reset(){
-    generation++;rows=[];body.replaceChildren();more.hidden=true;loaded=false;preview.disabled=true;printable=[];
+    clearSelection();generation++;rows=[];body.replaceChildren();more.hidden=true;loaded=false;preview.disabled=true;printable=[];
     status.textContent='Leave the search field blank and click Search to see all corrections for this term.';
   }
   scope.onchange=()=>{
     if(all()) reset();else load();
   };
-  search.oninput=()=>{if(loaded){limit=100;render();}};
+  search.oninput=()=>{if(loaded){clearSelection();limit=100;render();}};
   await load();
 }
