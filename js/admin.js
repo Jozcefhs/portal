@@ -14803,7 +14803,7 @@ function academicTaskDefinitions(view, root) {
       { key: 'history', label: 'Lifecycle history', title: 'Result audit history', description: 'Review every calculation, status change, withdrawal and draft-comment update.', nodes: nodes(register('Result Lifecycle History')) }
     ],
     outcomes: [
-      { key: 'cumulative', label: 'Cumulative results', title: 'Session cumulative results', description: 'Combine locked term results with the configured term weights, then review and lock the annual snapshots.', nodes: nodes(form('[data-academic-cumulative-calculator]'), register('Cumulative Result Workflow')) },
+      { key: 'cumulative', label: 'Cumulative results', title: 'Session cumulative results', description: 'Combine verified published or locked term results with the configured term weights, then review and lock the annual snapshots.', nodes: nodes(form('[data-academic-cumulative-calculator]'), register('Cumulative Result Workflow')) },
       { key: 'promotions', label: 'Promotions', title: 'Promotion decisions', description: 'Calculate policy-based recommendations, approve final outcomes, and create next-session placements without rewriting history.', nodes: nodes(form('[data-academic-promotion-calculator]'), form('[data-academic-promotion-editor]'), register('Promotion Decisions')) },
       { key: 'transcripts', label: 'Transcripts', title: 'Official transcripts', description: 'Create versioned transcript snapshots from locked session results, then review, approve, issue and print them.', nodes: nodes(form('[data-academic-transcript-builder]'), register('Official Transcripts')) },
       { key: 'history', label: 'History', title: 'Session-outcome audit history', description: 'Review cumulative, promotion and transcript lifecycle events.', nodes: nodes(register('Session Outcome History')) }
@@ -17505,7 +17505,7 @@ function academicSessionOutcomesWorkspace(data, rows) {
   ]).values()].sort((left, right) => left.Name.localeCompare(right.Name));
 
   const cumulativeCalculator = data.permissions?.canCalculateCumulativeResults ? `<form class="academic-management-editor academic-management-editor-wide" data-academic-cumulative-calculator>
-    <div class="academic-management-editor-heading"><div><small>Session result engine</small><h3>Calculate cumulative results</h3><p class="muted">Uses only Locked term results and the active policy's configured term weights. Existing reviewed or locked snapshots cannot be silently replaced.</p></div><strong>${cumulativeRows.length} results</strong></div>
+    <div class="academic-management-editor-heading"><div><small>Session result engine</small><h3>Calculate cumulative results</h3><p class="muted">Uses only verified published or locked term results and the active policy's configured term weights. Existing reviewed or locked snapshots cannot be silently replaced.</p></div><strong>${cumulativeRows.length} results</strong></div>
     <input type="hidden" name="SessionId" value="${escapeHtml(academicManagementFilters.sessionId)}"><input type="hidden" name="TermId" value="${escapeHtml(academicManagementFilters.termId)}">
     <label>Final classroom<select name="ArmId" data-academic-outcome-classroom required>${academicSelectOptions(classrooms, selectedArm?.ArmId, classroomLabel, 'Choose classroom')}</select></label>
     <button type="button" data-check-cumulative${selectedArm ? '' : ' disabled'}>Cumulative Result Readiness Check</button>
@@ -21771,7 +21771,7 @@ function bindAcademicManagement() {
       const {issues,ready,total}=readiness;
       box.innerHTML='<h3>Cumulative Result Readiness Check</h3><p>'+ready.length+' of '+total+' pupils ready. '+(total-ready.length)+' held for review.</p>';
       if(issues.length) {
-        box.insertAdjacentHTML('beforeend','<p>For changed marks, open the term results, withdraw the affected publications, recalculate, then use Batch result actions to review, approve and republish. Lock the corrected results before checking again.</p><div class="admin-table-wrap"><table><thead><tr>'+
+        box.insertAdjacentHTML('beforeend','<p>For changed marks, open the term results, withdraw the affected publications, recalculate, then use Batch result actions to review, approve and republish. Check again after republication. Manual locking is optional for unchanged published results.</p><div class="admin-table-wrap"><table><thead><tr>'+
           ['Pupil','Subject','Term','Saved result','Current score','Status','Actions'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody></tbody></table></div>');
         for(const item of issues) {
           const tr=box.querySelector('tbody').insertRow();
@@ -21828,7 +21828,7 @@ function bindAcademicManagement() {
       && row.ClassId === arm.ClassId && row.ArmId === arm.ArmId);
     if (existing.length && !await window.DynamaxDialogs.confirm({
       title: 'Recalculate Draft cumulative results',
-      message: 'Replace the current Calculated Draft snapshots using the latest Locked term results and active cumulative policy?',
+      message: 'Replace the current Calculated Draft snapshots using the latest verified published or locked term results and active cumulative policy?',
       confirmText: 'Recalculate Drafts'
     })) return;
     if(!button.isConnected || cumulativeCalculator.elements.ArmId.value!==arm.ArmId)return;

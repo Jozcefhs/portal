@@ -171,7 +171,7 @@ test('cumulative missing-term and missing-subject behavior follows policy choice
   ];
   const blocked = calculate({ TermResults: termResults });
   assert.equal(blocked.Ready, false);
-  assert.ok(blocked.Issues.some((issue) => issue.includes('missing locked results')));
+  assert.ok(blocked.Issues.some((issue) => issue.includes('missing published or locked results')));
 
   const configured = policy();
   configured.Cumulative.MissingTermMode = 'manual-review';

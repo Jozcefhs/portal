@@ -13,18 +13,17 @@ function fixture(){
     Subjects:[{SubjectId:'math',SubjectName:'Maths',SheetId:Id,Total:[65,70,90][i]}]})));
   const scores=reports.map(r=>({StudentRef:r.StudentRef,SheetId:r.TermId,Percentage:r.Subjects[0].Total,CompletionStatus:'Complete'}));
   const check=(existing=[])=>cumulativeReadiness(members,reports,scores,Policy.Cumulative,existing);
-  const calculate=()=>calculateAcademicCumulativeDrafts({...scope,Policy,TermResults:reports,Memberships:members.filter(m=>check().ready.includes(m.StudentRef))});
+  const calculate=()=>calculateAcademicCumulativeDrafts({...scope,Policy,TermResults:reports,VerifiedPublishedResults:new Set(reports.filter(r=>check().ready.includes(r.StudentRef))),Memberships:members.filter(m=>check().ready.includes(m.StudentRef))});
   return {members,reports,scores,check,calculate};
 }
-test('correct first and second term after publication, hold affected pupil until recalculation, republication and locking',()=>{
+test('correct first and second term after publication, hold affected pupil until recalculation, republication without locking',()=>{
   const {scores,reports,check,calculate}=fixture();
   scores[0].Percentage=85;scores[1].Percentage=80;
   assert.deepEqual(check().issues.map(x=>[x.Term,x.Saved,x.Current]),[['First',65,85],['Second',70,80]]);
   assert.deepEqual(calculate().Results.map(x=>[x.StudentRef,x.OverallAverage]),[['P2',76.5]]);
   reports[0].Subjects[0].Total=85;reports[1].Subjects[0].Total=80;
   reports[0].Status='Published';
-  assert.deepEqual(check().ready,['P2']);
-  reports[0].Status='Locked';
+  assert.deepEqual(check().ready,['P1','P2']);
   assert.equal(calculate().Results.find(x=>x.StudentRef==='P1').OverallAverage,85.5);
 });
 test('check component corrections even if totals match, ignore mid-term and preserve existing approvals',()=>{

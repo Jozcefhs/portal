@@ -8419,6 +8419,7 @@ export async function calculateAcademicCumulativeResults(env, user = {}, input =
     ArmName: arm.Name,
     Memberships: memberships,
     TermResults: reports,
+    VerifiedPublishedResults: new Set(reports.filter(row => readiness.ready.some(ref => lower(ref) === lower(row.StudentRef)))),
     Subjects: state.subjects,
     ExistingResults: existingResults,
     Policy: policy,
@@ -8466,7 +8467,7 @@ export async function calculateAcademicCumulativeResults(env, user = {}, input =
       'CUMULATIVE',
       result,
       existing ? 'RECALCULATED' : 'CALCULATED',
-      `${result.SubjectCount} subject(s); ${result.ContributingResultIds.length} locked term result(s); policy ${policyFingerprint}`
+      `${result.SubjectCount} subject(s); ${result.ContributingResultIds.length} published or locked term result(s); policy ${policyFingerprint}`
     ));
   });
   writes.push(auditWrite(user, existingResults.length ? 'RECALCULATE' : 'CALCULATE', 'cumulativeResult', {
@@ -8478,7 +8479,7 @@ export async function calculateAcademicCumulativeResults(env, user = {}, input =
   }, `${calculation.Results.length} Calculated Draft cumulative result(s); policy ${policyFingerprint}`));
   await commitAcademicBatch(env, writes, 'One or more cumulative results changed while the classroom was being calculated. Reload and try again.');
   return academicOperationalResponse(env, user, input, scope,
-    `${calculation.Results.length} cumulative result${calculation.Results.length === 1 ? '' : 's'} calculated as Draft from locked term results. ${readiness.total - memberships.length} excluded.`);
+    `${calculation.Results.length} cumulative result${calculation.Results.length === 1 ? '' : 's'} calculated as Draft from published or locked term results. ${readiness.total - memberships.length} excluded.`);
 }
 
 export async function changeAcademicCumulativeStatus(env, user = {}, input = {}) {
@@ -8501,7 +8502,7 @@ export async function changeAcademicCumulativeStatus(env, user = {}, input = {})
       throw failure('Choose results from the selected final classroom and period.',409);
     const source = await academicTermResultContext(env,user,{...input,View:'outcomes',ClassId:first.ClassId,ArmId:first.ArmId},'canCalculateCumulativeResults');
     const {reports,readiness} = await checkCumulativeSources(env,context.scope,results,source.policy);
-    const current = new Map(reports.filter(row=>lower(row.Status)==='locked').map(row=>[row.ResultId,row]));
+    const current = new Map(reports.filter(row=>['locked','published'].includes(lower(row.Status))).map(row=>[row.ResultId,row]));
     if (readiness.issues.length || results.some(row=>
       (row.ContributingResultIds || []).some(id=>!current.has(id) || current.get(id).CalculatedAt > row.CalculatedAt) ||
       (row.Subjects || []).some(subject=>(subject.Terms || []).some(term=>{

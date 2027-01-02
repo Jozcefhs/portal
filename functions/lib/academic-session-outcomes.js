@@ -184,16 +184,20 @@ export function cumulativeReadiness(members, reports, scores, policy, existing =
         (row.ClassId === member.ClassId && row.ArmId === member.ArmId)));
     for (const term of policy.Terms) {
       const candidates = available.filter(row => matchesConfiguredTerm(row,term));
-      const locked = candidates.filter(row => lower(row.Status) === 'locked');
-      const report = locked[0] || candidates.find(row=>lower(row.Status)==='published') || candidates[0];
+      const final = candidates.filter(row => ['published','locked'].includes(lower(row.Status)));
+      const report = final[0] || candidates[0];
       const base = {...pupil, Term:report?.Term || term.TermName, TermId:report?.TermId || term.TermId,
         ClassId:report?.ClassId || member.ClassId, ArmId:report?.ArmId || member.ArmId};
       if (!report) {
         if (term.Required && policy.MissingTermMode === 'block') issues.push({...base,Reason:'Missing required term result'});
         continue;
       }
-      if (locked.length > 1) { issues.push({...base,Reason:'Multiple locked results. Review before calculating.'}); continue; }
-      const before = issues.length;
+      if (final.length > 1) { issues.push({...base,Reason:'Multiple published or locked results. Review before calculating.'}); continue; }
+      if (!final.length && (term.Required || lower(report.Status)==='withdrawn')) {
+        issues.push({...base,Reason:report.Status + ' · publish the completed result first'});
+        continue;
+      }
+      if (final.length && !report.Subjects?.length) issues.push({...base,Reason:'Cannot verify score'});
       for (const subject of report.Subjects || []) {
         const score = index.get(JSON.stringify([lower(subject.SheetId), lower(member.StudentRef)]));
         const saved = subject.Total ?? subject.WeightedTotal;
@@ -205,8 +209,7 @@ export function cumulativeReadiness(members, reports, scores, policy, existing =
         if (reason) issues.push({...base, Subject:subject.SubjectName || subject.SubjectId, SheetId:subject.SheetId,
           Saved:saved, Current:current, Reason:reason});
       }
-      if (!locked.length && issues.length === before && (term.Required || lower(report.Status)==='published'))
-        issues.push({...base,Reason:report.Status + ' · lock the completed result first'});
+
     }
     if (start === issues.length) ready.push(member.StudentRef);
   }
@@ -221,13 +224,14 @@ export function calculateAcademicCumulativeDrafts(input = {}) {
   if (!memberships.length) return { Ready: false, Issues: ['No active students are assigned to this final classroom.'], Results: [] };
   const terms = policy.Cumulative.Terms || [];
   const configuredTerms = terms.map((term) => ({ ...term, WeightPercentage: Number(term.WeightPercentage || 0) }));
-  const lockedResults = (input.TermResults || []).filter((row) => lower(row.Status) === 'locked'
+  const eligibleResults = (input.TermResults || []).filter((row) => (lower(row.Status) === 'locked'
+    || (lower(row.Status) === 'published' && input.VerifiedPublishedResults?.has(row)))
     && lower(row.ResultType || 'End of Term') !== 'mid-term'
     && (!clean(input.SessionId) || clean(row.SessionId) === clean(input.SessionId)));
   const issues = [];
   const results = memberships.map((membership) => {
     const studentRef = clean(membership.StudentRef);
-    const available = lockedResults.filter((row) => lower(row.StudentRef) === lower(studentRef)
+    const available = eligibleResults.filter((row) => lower(row.StudentRef) === lower(studentRef)
       && (policy.Cumulative.IncludeTransferredResults
         || (clean(row.ClassId) === clean(input.ClassId) && clean(row.ArmId) === clean(input.ArmId))));
     const byTerm = configuredTerms.map((term) => ({
@@ -237,7 +241,7 @@ export function calculateAcademicCumulativeDrafts(input = {}) {
     const missingRequiredTerms = byTerm.filter(({ term, result }) => term.Required && !result).map(({ term }) => term.TermName || term.TermId);
     const manualReviewReasons = [];
     if (missingRequiredTerms.length && policy.Cumulative.MissingTermMode === 'block') {
-      issues.push(`${studentRef} is missing locked results for ${missingRequiredTerms.join(', ')}.`);
+      issues.push(`${studentRef} is missing published or locked results for ${missingRequiredTerms.join(', ')}.`);
     }
     if (missingRequiredTerms.length && policy.Cumulative.MissingTermMode === 'manual-review') {
       manualReviewReasons.push(`Missing term: ${missingRequiredTerms.join(', ')}`);
@@ -246,7 +250,7 @@ export function calculateAcademicCumulativeDrafts(input = {}) {
       ...(membership.SubjectIds || []),
       ...byTerm.flatMap(({ result }) => (result?.Subjects || []).map((subject) => subject.SubjectId))
     ]);
-    if (!subjectIds.length) issues.push(`${studentRef} has no subjects in the locked term results.`);
+    if (!subjectIds.length) issues.push(`${studentRef} has no subjects in the eligible term results.`);
     const Subjects = subjectIds.map((subjectId) => {
       const termRows = [];
       let subjectName = academicSubjectName({ SubjectId: subjectId }, input.Subjects || []) || 'Subject';
