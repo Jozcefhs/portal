@@ -16868,7 +16868,7 @@ function academicScorebookWorkspace(data, rows) {
       <button type="submit" ${canEdit && roster.length && editableCellCount ? '' : 'disabled'}>Save scores</button>
       <button type="button" class="secondary" data-academic-lock-scores ${canEdit && scoreActions.recorded && (scoreActions.unlocked || correctionActive) ? '' : 'disabled'}>Lock recorded scores</button>
       ${sheet?.Status === 'Draft' && data.permissions?.canEnterScores ? `<button type="button" class="secondary" data-academic-submit-midterm ${scoreActions.canSubmit && scoreActions.midTermEnabled ? '' : 'disabled'}>Submit mid-term scores</button><button type="button" class="secondary" data-academic-score-status="Submitted" data-academic-id="${escapeHtml(sheet.SheetId)}" data-academic-revision="${escapeHtml(sheet.RevisionToken)}" ${scoreActions.canSubmit ? '' : 'disabled'}>Submit full-term sheet</button>` : ''}
-      ${sheet && data.permissions?.canEnterScores ? `<button type="button" class="secondary" data-academic-test-review="${escapeHtml(sheet.SheetId)}">Review individual tests</button>` : ''}${sheet && data.permissions?.canReviewScores ? `<button type="button" class="secondary" data-academic-score-history="${escapeHtml(sheet.SheetId)}">Score correction history</button>` : ''}${reactivateButton}
+      ${sheet && data.permissions?.canEnterScores ? `<button type="button" class="secondary" data-academic-test-review="${escapeHtml(sheet.SheetId)}">Review individual tests</button>` : ''}${sheet && data.permissions?.canReviewScores ? `<button type="button" class="secondary" data-academic-score-history="${escapeHtml(sheet.SheetId)}">Score correction history</button>` : ''}${sheet && correctionActive && data.permissions?.canManageScoreCorrections ? '<button type="button" class="secondary" data-preview-reversals>Reverse score change</button>' : ''}${reactivateButton}
     </div>
     ${subjectUnlock}${layoutPicker}
     <p class="muted" data-score-action-hint>${scoreActions.midTermEnabled ? `Mid-term tests: ${escapeHtml(midTermNames)}. ` : 'Mid-term submission requires an active mid-term policy. '}Save changes, lock recorded scores, then submit. Incomplete students remain pending.</p>
@@ -18769,7 +18769,7 @@ async function academicManagementRequest(action, payload = {}, requestOptions = 
     window.DynamaxAcademicWorkflow?.clearBranchSummary();
   }
   if (data.refreshAcademicManagement === true && clean(action).toLowerCase() !== 'bootstrap') {
-    if (['saveacademicscoredraft','lockacademicrecordedscores','submitacademicmidtermscores','reactivateacademicscoreediting','applyreviewedacademicscorelayout','restoreacademicscorelayout'].includes(normalizedAction)) {
+    if (['reversepublishedscorechange','saveacademicscoredraft','lockacademicrecordedscores','submitacademicmidtermscores','reactivateacademicscoreediting','applyreviewedacademicscorelayout','restoreacademicscorelayout'].includes(normalizedAction)) {
       const refreshed = await academicManagementRequest('getAcademicScorebookContext', {...payload, SheetId:data.SheetId || payload.SheetId}, requestOptions);
       return {...refreshed, refreshAcademicManagement:false, message:data.message};
     }
@@ -21152,6 +21152,56 @@ function bindAcademicManagement() {
       });
     } catch (error) { setStatus(document.getElementById('academicManagementStatus'), error.message, 'bad'); }
   });
+  const reversalButton=scorebookForm?.querySelector('[data-preview-reversals]');
+  reversalButton?.addEventListener('click',()=>runButtonAction(reversalButton,'Checking published marks…',async()=>{
+    const workspace=staffWorkspaceReadScope();
+    const classroom=academicFind(academicManagementData.arms,scorebookForm.elements.ArmId.value);
+    const [SubjectId,TeacherUsername]=clean(scorebookForm.elements.AllocationId.value).split('::',2);
+    const payload={SchoolSection:academicManagementFilters.section,SessionId:academicManagementFilters.sessionId,
+      TermId:academicManagementFilters.termId,ClassId:classroom.ClassId,ArmId:classroom.ArmId,SubjectId,TeacherUsername,
+      SheetId:scorebookForm.elements.SheetId.value,SheetRevisionToken:scorebookForm.elements.SheetRevisionToken.value};
+    const checkScope=()=>{
+      if(!reversalButton.isConnected||workspace!==staffWorkspaceReadScope()||payload.SheetId!==scorebookForm.elements.SheetId.value)
+        throw Error('Reopen the current score sheet.');
+      if(scorebookForm.dataset.scoreDirty==='true')throw Error('Save or discard your other edits before reversing a mark.');
+    };
+    checkScope();
+    const {options}=await academicManagementRequest('previewScoreReversals',payload);
+    checkScope();
+    const dialog=document.createElement('dialog');
+    dialog.className='score-layout-review';
+    dialog.setAttribute('aria-label','Reverse score change');
+    dialog.innerHTML='<header><h2>Reverse score change</h2><button type="button">Close</button></header>'+
+      '<p>Restore one raw mark from the published end-of-term result. Only verified differences with matching assessment limits appear here. The report stays published. The reversal and reason will be recorded.</p>'+
+      '<div class="layout-comparison"><table><thead><tr><th>Pupil</th><th>Assessment</th><th>Scorebook</th><th>Published</th><th>Action</th></tr></thead><tbody></tbody></table></div>'+
+      '<p role="status"></p>';
+    const message=dialog.querySelector('[role=status]');
+    if(!options.length)message.textContent='No reversible published marks found for this sheet.';
+    dialog.querySelector('button').onclick=()=>dialog.close();
+    dialog.onclose=()=>dialog.remove();
+    for(const item of options){
+      const row=dialog.querySelector('tbody').insertRow();
+      const name=academicLabel(academicManagementData.students||[],item.StudentRef,item.StudentRef);
+      for(const value of [[...new Set([name,item.StudentRef])].join(' · '),item.Assessment,item.Current,item.Published])
+        row.insertCell().textContent=value;
+      const restore=document.createElement('button');
+      restore.type='button';restore.textContent='Restore '+item.Published;
+      row.insertCell().append(restore);
+      restore.onclick=()=>runButtonAction(restore,'Reviewing…',async()=>{
+        checkScope();
+        const reason=await window.DynamaxDialogs.prompt({title:'Confirm score reversal',
+          message:[name,item.StudentRef,item.Assessment,item.Current+' → '+item.Published].join(' · '),
+          label:'Reason for reversal (5–500 characters)',required:true,confirmText:'Reverse score change'});
+        if(reason==null||!dialog.open)return;
+        if(clean(reason).length<5||clean(reason).length>500)throw Error('Enter a reason of 5 to 500 characters.');
+        checkScope();
+        const data=await academicManagementRequest('reversePublishedScoreChange',{...payload,Reversal:item,Reason:clean(reason)});
+        dialog.close();
+        if(reversalButton.isConnected&&workspace===staffWorkspaceReadScope())renderAcademicManagement(data,data.message);
+      }).catch(e=>{message.textContent=e.message;});
+    }
+    document.body.append(dialog);dialog.showModal();
+  }).catch(e=>setStatus(document.getElementById('academicManagementStatus'),e.message,'bad')));
   bindAcademicSubjectUnlock(scorebookForm);
   bindAcademicSubjectLayouts(scorebookForm);
   scorebookForm?.querySelector('[data-academic-scorebook-classroom]')?.addEventListener('change', (event) => {
@@ -21812,9 +21862,10 @@ function bindAcademicManagement() {
       }
       if(issues.length) {
         box.insertAdjacentHTML('beforeend','<p>For accepted corrections, open the term results, withdraw the affected publications, recalculate, then use Batch result actions to review, approve and republish. Check again after republication. Manual locking is optional for unchanged published results.</p><div class="admin-table-wrap"><table><thead><tr>'+
-          ['Pupil','Subject','Term','Saved result','Current score','Status','Actions'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody></tbody></table></div>');
+          [...(choices.length?['Select']:[]),'Pupil','Subject','Term','Saved result','Current score','Status','Actions'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody></tbody></table></div>');
         for(const item of issues) {
           const tr=box.querySelector('tbody').insertRow();
+          const pickCell=choices.length?tr.insertCell():null;
           const name=academicLabel(academicManagementData.students || [],item.StudentRef,item.StudentName);
           for(const value of [name===item.StudentRef?name:name+' · '+item.StudentRef,item.Subject,item.Term,item.Saved,item.Current,item.Reason])
             tr.insertCell().textContent=value ?? '—';
@@ -21827,7 +21878,7 @@ function bindAcademicManagement() {
               if(cb.checked)selected.add(item.DecisionId);else selected.delete(item.DecisionId);
               box.querySelector('[data-decisions]').updateCount();
             };
-            tr.cells[0].prepend(cb);
+            pickCell.prepend(cb);
           }
           const link=(text,fn)=>{
             const button=document.createElement('button');

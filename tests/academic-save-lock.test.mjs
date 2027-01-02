@@ -170,3 +170,28 @@ test('allocation shortcut loads only on explicit click and reuses an already ope
   assert.equal(calls.length,0);await ctx.openAcademicStudentAllocation();assert.deepEqual(calls,[{records:true}]);
   assert.equal(ctx.academicManagementTaskViews.students,'allocate');await ctx.openAcademicStudentAllocation();assert.equal(calls.length,1);assert.deepEqual(tasks,[['students','allocate']]);
 });
+
+test('reactivated scorebook previews and reverses only one verified published raw mark with a separate reason and audit',async()=>{
+  const f=fixture();
+  await f.save([['one',[cell('ca1',97),cell('exam',76)]]]);
+  const admin=f.ctx.academicWebActor({...f.teacher,role:'Super Admin'});
+  const published={...scope,StudentRef:'one',ResultId:'result',ResultType:'End of Term',Status:'Published',
+    Subjects:[{SubjectId:'math',SheetId:'sheet',ComponentScores:[{...cell('ca1',71),MaximumScore:100}]}]};
+  f.put(collections.termResults,'result',published);
+  f.ctx.queryCollectionPages=async(env,col)=>f.rows(col);
+  const preview=(actor=admin)=>f.ctx.saveAcademicScoreDraft({},actor,f.payload(),'preview');
+  await assert.rejects(preview(),/Reactivate/);
+  f.put(collections.scoreSheets,'sheet',{...f.sheet(),ScoreEditingReactivated:true,ScoreEditingReactivationReason:'Approved for review'});
+  await assert.rejects(preview(f.teacher),/permitted/);
+  const {options}=await preview();
+  assert.equal(options.length,1);
+  assert.equal(options[0].Published,71);
+  const restore=(Reason,Reversal=options[0])=>f.ctx.saveAcademicScoreDraft({},admin,{...f.payload(),Reason,Reversal},'restore');
+  await assert.rejects(restore('  '),/reason/);
+  await assert.rejects(restore('Verified script',{...options[0],Published:90}),/changed/);
+  await restore('Verified original script');
+  assert.deepEqual(plain(f.score('one').ComponentScores.map(x=>x.RawScore)),[71,76]);
+  assert.equal(f.rows(collections.termResults)[0].Status,'Published');
+  assert.equal(f.rows(collections.audit).find(x=>x.Action==='REVERSE_SCORE_CHANGE').Details,'Verified original script');
+  await assert.rejects(restore('Verified original script'),/changed/);
+});

@@ -7068,13 +7068,67 @@ export function academicManualScoreCorrection(scheme, previous, nextScores, shee
   return corrections;
 }
 
-export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
-  const correctionRequest = input.RecordedCbtCorrection;
-  const capability = correctionRequest ? 'canManageScoreCorrections' : 'canEnterScores';
+// Resolve the target from the published snapshot, never a replacement value from the browser.
+export function publishedScoreReversals(sheet,reports,scores){
+  if(!sheet?.ScoreEditingReactivated || lower(sheet.Status)!=='draft')throw failure('Reactivate score editing for this sheet first.',409);
+  const eligible=reports.filter(r=>['published','locked'].includes(lower(r.Status)) && lower(r.ResultType)!=='mid-term'
+    && ['BranchId','SchoolSection','SessionId','TermId','ClassId','ArmId'].every(k=>r[k]===sheet[k]));
+  const changes=[];
+  for(const r of eligible){
+    const same=x=>lower(x.StudentRef)===lower(r.StudentRef);
+    if(eligible.filter(same).length!==1 || !r.__updateTime || !r.ResultId)continue;
+    const subjects=(r.Subjects||[]).filter(x=>x.SheetId===sheet.SheetId && x.SubjectId===sheet.SubjectId);
+    const records=scores.filter(x=>same(x)&&x.SheetId===sheet.SheetId);
+    if(subjects.length!==1 || records.length!==1 || !records[0].__updateTime)continue;
+    const score=records[0],saved=academicScoreCells(subjects[0].ComponentScores||[]),live=academicScoreCells(score.ComponentScores||[]);
+    for(const mark of saved){
+      const matches=x=>x.CellId===mark.CellId;
+      const now=live.find(matches);
+      if(!now || live.filter(matches).length!==1 || saved.filter(matches).length!==1 ||
+        mark.State!=='Numeric' || mark.RawScore==null || mark.RawScore==='' || !Number.isFinite(Number(mark.RawScore)) ||
+        !(Number(mark.MaximumScore)>0) || Number(mark.MaximumScore)!==Number(now.MaximumScore) ||
+        (now.State==='Numeric' && now.RawScore!=null && Number(mark.RawScore)===Number(now.RawScore)))continue;
+      const label=(sheet.AssessmentComponents||[]).find(x=>x.Id===mark.ComponentId)?.Name || mark.ComponentId;
+      changes.push({StudentRef:r.StudentRef,CellId:mark.CellId,Assessment:[label,mark.PartId].filter(Boolean).join(' / '),
+        Current:now.RawScore??now.State,Published:Number(mark.RawScore),ResultId:r.ResultId,ResultRevision:r.__updateTime,
+        RevisionToken:score.__updateTime});
+    }
+  }
+  return changes;
+}
+
+export function reversalInput(options,input){
+  const target=options.find(x=>['StudentRef','CellId','ResultId','ResultRevision','RevisionToken','Current','Published']
+    .every(k=>x[k]===input.Reversal?.[k]));
+  if(!target)throw failure('This mark or publication changed. Refresh the scorebook and review it again.',409);
+  const reason=typeof input.Reason==='string'?input.Reason.trim():'';
+  if(reason.length<5||reason.length>500)throw failure('Give a reversal reason of 5 to 500 characters.');
+  const [ComponentId,PartId]=target.CellId.split(':');
+  const mark={State:'Numeric',RawScore:target.Published};
+  return {target,reason,row:{StudentRef:target.StudentRef,RevisionToken:target.RevisionToken,
+    ComponentScores:[PartId?{ComponentId,Parts:[{PartId,...mark}]}:{ComponentId,...mark}]}};
+}
+
+export async function saveAcademicScoreDraft(env, user = {}, input = {}, reversalMode='') {
+  let correctionRequest = input.RecordedCbtCorrection;
+  let reversal;
+  const capability = correctionRequest || reversalMode ? 'canManageScoreCorrections' : 'canEnterScores';
   const context = await academicScoreSheetContext(env, user, input, capability,
     ACADEMIC_SCOREBOOK_STATE_KEYS.filter(key => !['scoreImports', 'scoreSyncBatches'].includes(key)));
   const { scope, state, SheetId, existing, roster, scheme } = context;
   if (existing && lower(existing.Status) !== 'draft') throw failure('Only a Draft score sheet can be edited.', 409, 'ACADEMIC_SCORE_SHEET_LOCKED');
+  if(reversalMode){
+    if(!existing || existing.SheetId!==SheetId || existing.ScoreEditingReactivated!==true)throw failure('Reactivate score editing first.',409);
+    writePrecondition(existing,input.SheetRevisionToken);
+    const reports=await queryCollectionPages(env,ACADEMIC_MANAGEMENT_COLLECTIONS.termResults,{
+      filters:['BranchId','SessionId','TermId','ClassId','ArmId'].map(field=>({field,op:'==',value:existing[field]})),readTime:nowIso()});
+    const options=publishedScoreReversals(existing,reports,state.studentScores).filter(x=>roster.some(m=>lower(m.StudentRef)===lower(x.StudentRef)));
+    if(reversalMode==='preview')return {ok:true,options};
+    reversal=reversalInput(options,input);
+    if(lower(reversal.reason)===lower(existing.ScoreEditingReactivationReason))throw failure('Explain the reversal separately from the reactivation reason.');
+    correctionRequest=null;
+    input={...input,RecordedCbtCorrection:null,Rows:[reversal.row],CorrectionReasons:[{StudentRef:reversal.target.StudentRef,Reason:reversal.reason}]};
+  }
   const suppliedRows = academicScoreRowsInput(input.Rows);
   if (correctionRequest && (clean(correctionRequest.Reason).length < 5 || !clean(correctionRequest.CellId)
       || suppliedRows.length !== 1 || !clean(suppliedRows[0].RevisionToken))) {
@@ -7102,6 +7156,13 @@ export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
     const lockedChanges = academicLockedScoreChanges(previous, normalizedScores, existing?.ScoreEditingReactivated === true);
     if (lockedChanges.length) {
       throw failure('One or more saved score cells are locked. Ask an Admin or Management user to reactivate this subject and arm before editing them.', 409, 'ACADEMIC_SCORE_CELL_LOCKED');
+    }
+    if(reversal){
+      const cells=academicScoreCells(academicChangedComponentScores(previous.ComponentScores,normalizedScores));
+      if(cells.length!==1 || cells[0].CellId!==reversal.target.CellId || cells[0].RawScore!==reversal.target.Published)
+        throw failure('The assessment layout has changed. Review the score sheet.',409);
+      if(academicConfirmedCbtCells(previous,receipts).has(reversal.target.CellId))
+        correctionRequest={CellId:reversal.target.CellId,Reason:reversal.reason};
     }
     const corrections = academicManualScoreCorrection(scheme, previous, normalizedScores, existing || {}, correctionRequest, 'manual', receipts)
       .map(correction => ({ ...correction, CorrectedAt: timestamp, CorrectedBy: actorName(user), CorrectedByUsername: actorUsername(user),
@@ -7164,6 +7225,13 @@ export async function saveAcademicScoreDraft(env, user = {}, input = {}) {
     documentId: SheetId, data: withoutMetadata(sheet), ...writePrecondition(existing, input.SheetRevisionToken)
   });
   writes.push(auditWrite(user, 'SAVE_DRAFT', 'scoreSheet', sheet, `${updatedScores.length} student score${updatedScores.length === 1 ? '' : 's'}`));
+  if(reversal){
+    const x=reversal.target;
+    const event=auditWrite(user,'REVERSE_SCORE_CHANGE','scoreSheet',sheet,reversal.reason);
+    Object.assign(event.data,{StudentRef:x.StudentRef,CellId:x.CellId,ResultId:x.ResultId,ResultRevision:x.ResultRevision,
+      Before:x.Current,After:x.Published,SubjectId:sheet.SubjectId,ClassId:sheet.ClassId,ArmId:sheet.ArmId});
+    writes.push(event);
+  }
   appendMarkHistory(writes, user, 'ENTER_SCORE_CHANGES', sheet, updatedScores);
   const corrected = updatedScores.filter(item => item.corrections.length);
   // Structured audit chunks retain complete before/after evidence without
@@ -11688,6 +11756,8 @@ export async function handleAcademicManagementAction(env, user = {}, input = {})
   if (['changeacademictimetableversionstatus', 'changetimetableversionstatus'].includes(action)) return changeAcademicTimetableVersionStatus(env, user, input);
   if (['saveacademicstudentattendance', 'saveacademicattendance'].includes(action)) return saveAcademicStudentAttendance(env, user, input);
   if (['decideacademicattendancecorrection', 'decideattendancecorrection'].includes(action)) return decideAcademicAttendanceCorrection(env, user, input);
+  if(action==='previewscorereversals')return saveAcademicScoreDraft(env,user,input,'preview');
+  if(action==='reversepublishedscorechange')return saveAcademicScoreDraft(env,user,input,'restore');
   if (['saveacademicscoredraft', 'saveacademicstudentscores'].includes(action)) return saveAcademicScoreDraft(env, user, input);
   if (action === 'lockacademicrecordedscores') return lockAcademicRecordedScores(env, user, input);
   if (action === 'submitacademicmidtermscores') return submitAcademicMidTermScores(env, user, input);

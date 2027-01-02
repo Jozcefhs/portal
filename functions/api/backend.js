@@ -1018,7 +1018,7 @@ const BRANCH_BOUND_DEVICE_ACTIONS = new Set([
   'copyAcademicTimetableSelection', 'saveAcademicTimetableEntry', 'bulkSaveAcademicTimetableEntries', 'deleteAcademicTimetableEntry',
   'saveAcademicTimetableSubstitution', 'cancelAcademicTimetableSubstitution',
   'changeAcademicTimetableVersionStatus', 'saveAcademicStudentAttendance', 'decideAcademicAttendanceCorrection',
-  'getAcademicScorebookContext', 'getAcademicClassScoreRegister', 'applyActiveAcademicScoreLayout', 'saveAcademicScoreDraft',
+  'previewScoreReversals', 'reversePublishedScoreChange', 'getAcademicScorebookContext', 'getAcademicClassScoreRegister', 'applyActiveAcademicScoreLayout', 'saveAcademicScoreDraft',
   'getAcademicSubmissionSettings', 'saveAcademicSubmissionSettings', 'listAcademicSubmissions','pardonAcademicSubmission','deductAcademicSubmission','completeRelievedSubmission', 'payAcademicSubmission', 'verifyAcademicSubmission',
   'getAcademicDiary', 'saveAcademicDiaryScheme', 'saveAcademicDiaryEntry', 'submitAcademicDiaryEntry',
   'returnAcademicDiaryEntry', 'submitAcademicDiary', 'approveAcademicDiary', 'returnAcademicDiary',
@@ -12269,6 +12269,8 @@ async function routeAction(env, action, body = {}, deploymentIdentity = null, pu
     case 'changeAcademicTimetableVersionStatus':
     case 'saveAcademicStudentAttendance':
     case 'decideAcademicAttendanceCorrection':
+    case 'previewScoreReversals':
+    case 'reversePublishedScoreChange':
     case 'getAcademicScorebookContext':
     case 'getAcademicClassScoreRegister':
     case 'getAcademicSubmissionSettings':

@@ -74,7 +74,7 @@ test('tick one row or select all, cancel or supply the reason and refresh withou
   const body=source.slice(source.indexOf('  async function previewCumulative(arm)'),source.indexOf("  panelEl.querySelectorAll('[data-academic-cumulative-status]"));
   const calls=[],buttons=[{},{},{}],checks=[],status={};
   const toolbar={isConnected:true,querySelectorAll:()=>buttons,querySelector:()=>status};
-  const table={insertRow:()=>({cells:[{prepend:cb=>checks.push(cb)}],insertCell:()=>({append(){}})})};
+  const table={insertRow:()=>({cells:[{prepend:cb=>checks.push(cb)}],insertCell:()=>({append(){},prepend:cb=>checks.push(cb)})})};
   const box={insertAdjacentHTML(){},querySelector:k=>k==='tbody'?table:toolbar,querySelectorAll:()=>checks};
   const control={isConnected:true,addEventListener(name,cb){this[name]=cb;}};
   const form={...control,elements:{ArmId:{value:'A'}},querySelector:key=>key==='[data-cumulative-check]'?box:control};

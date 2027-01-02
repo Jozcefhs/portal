@@ -242,3 +242,22 @@ html[data-theme="dark"] [data-academic-class-score-register] .class-score-regist
 .attendance-register-controls [data-report] summary { padding: .5rem 0; }
 .attendance-register-controls [data-report] th, .attendance-register-controls [data-report] td { padding: .35rem; }
 :is(.academic-attendance-days,.attendance-sidebar-calendar) [data-kind="register-closed"] { background: #e2e8ed; color: #354557; }
+
+/* Keep the readiness grid independent of the score-entry form controls. */
+[data-cumulative-check], [data-cumulative-check] :is(p,td,th,button,span) {
+  font-size: 12px !important; line-height: 1.45;
+}
+[data-cumulative-check] h3 { font-size:15px; }
+[data-cumulative-check] .admin-table-wrap {overflow-x:auto; max-width:100%}
+[data-cumulative-check] table { width:100%; border-collapse:collapse; min-width:780px; }
+[data-cumulative-check] :is(td,th) {padding:7px 9px; text-align:left; vertical-align:middle; border-bottom:1px solid #dce6ef;}
+[data-cumulative-check] th {background:#edf4fa; white-space:nowrap;}
+[data-cumulative-check] tbody tr:nth-child(even){background:#f7fafc;}
+[data-cumulative-check] [data-decisions] ~ div table :is(td,th):first-child {width:46px;text-align:center;}
+[data-cumulative-check] input[type=checkbox][data-pick-mark] {
+  display:inline-block!important; width:15px!important; height:15px!important; min-width:0!important; min-height:0!important;
+  padding:0!important; margin:0!important; vertical-align:middle; cursor:pointer;
+}
+[data-cumulative-check] td button {display:block; margin:2px 0; padding:2px 0; text-align:left; white-space:nowrap;}
+[data-cumulative-check] [data-decisions] {display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+[data-cumulative-check] [data-decisions] button {width:auto; min-height:30px; padding:5px 9px;}
